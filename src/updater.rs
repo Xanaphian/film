@@ -66,6 +66,10 @@ pub fn check() -> Result<Option<Release>> {
         .find(|a| a.get("name").and_then(Value::as_str) == Some(want))
         .and_then(|a| a.get("browser_download_url").and_then(Value::as_str))
         .map(String::from);
+    // Bu platformun dosyası henüz yüklenmediyse (derleme sürüyor) sonra tekrar bakılır
+    if asset_url.is_none() && asset_name() != "unsupported" {
+        return Ok(None);
+    }
     Ok(Some(Release {
         version: latest.to_string(),
         notes: v.get("body").and_then(Value::as_str).unwrap_or_default().to_string(),
