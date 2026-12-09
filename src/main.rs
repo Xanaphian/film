@@ -6,6 +6,7 @@ mod config;
 mod http;
 mod play;
 mod player;
+mod skip;
 mod sources;
 mod subs;
 mod torbox;
@@ -13,12 +14,23 @@ mod updater;
 mod history;
 mod theme;
 
+fn app_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/logo.png"))
+        .map(|i| i.to_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+    egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("torbank")
+            .with_title("Watch Naphian")
+            .with_icon(app_icon())
             .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([800.0, 500.0]),
+            .with_min_inner_size([800.0, 500.0])
+            // Windows başlık çubuğu yok: pencere düğmeleri uygulamanın üst çubuğunda
+            .with_decorations(false)
+            .with_resizable(true),
         ..Default::default()
     };
     eframe::run_native("torbank", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))

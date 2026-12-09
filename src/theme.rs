@@ -246,3 +246,95 @@ pub fn section_header(ui: &mut Ui, title: &str, note: Option<&str>) {
         }
     });
 }
+
+/// Açma/kapama anahtarı
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let size = Vec2::new(42.0, 24.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let off_bg = if resp.hovered() { SURFACE_3 } else { Color32::from_rgb(52, 52, 58) };
+    let bg = lerp_color(off_bg, Color32::from_rgb(240, 240, 242), t);
+    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
+    let r = rect.height() / 2.0 - 3.0;
+    let x = egui::lerp(rect.left() + 3.0 + r..=rect.right() - 3.0 - r, t);
+    let knob = lerp_color(TEXT, Color32::from_rgb(14, 14, 16), t);
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), r, knob);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// Parçalı seçim (Küçük | Orta | Büyük). Değişince true döner.
+pub fn segmented(ui: &mut Ui, value: &mut usize, items: &[&str]) -> bool {
+    let font = fm(13.0);
+    let pad = Vec2::new(14.0, 7.0);
+    let galleys: Vec<_> = items
+        .iter()
+        .map(|s| ui.painter().layout_no_wrap(s.to_string(), font.clone(), TEXT))
+        .collect();
+    let w: f32 = galleys.iter().map(|g| g.size().x + pad.x * 2.0).sum::<f32>() + 6.0;
+    let h = galleys.first().map(|g| g.size().y).unwrap_or(14.0) + pad.y * 2.0 + 6.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(255), SURFACE_2, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    let mut x = rect.left() + 3.0;
+    let mut changed = false;
+    for (i, g) in galleys.into_iter().enumerate() {
+        let iw = g.size().x + pad.x * 2.0;
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 3.0), Vec2::new(iw, h - 6.0));
+        let resp = ui.interact(r, ui.id().with(("seg", i, items[0])), Sense::click());
+        let sel = *value == i;
+        if sel {
+            ui.painter().rect_filled(r, CornerRadius::same(255), Color32::from_rgb(240, 240, 242));
+        } else if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(255), SURFACE_3);
+        }
+        let color = if sel { Color32::from_rgb(12, 12, 14) } else { TEXT_DIM };
+        let g2 = ui.painter().layout_no_wrap(items[i].to_string(), font.clone(), color);
+        ui.painter().galley(r.center() - g2.size() / 2.0, g2, color);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
+            *value = i;
+            changed = true;
+        }
+        x += iw;
+    }
+    changed
+}
+
+/// Sıralı seçim çipi: seçiliyse yanında öncelik numarası
+pub fn order_chip(ui: &mut Ui, text: &str, order: Option<usize>) -> Response {
+    let selected = order.is_some();
+    let font = fm(13.0);
+    let color = if selected { Color32::from_rgb(12, 12, 14) } else { TEXT_DIM };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let extra = if selected { 22.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(26.0 + extra, 14.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(240, 240, 242)
+    } else if resp.hovered() {
+        SURFACE_3
+    } else {
+        SURFACE_2
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(255),
+        fill,
+        if selected { Stroke::NONE } else { Stroke::new(1.0, BORDER) },
+        egui::StrokeKind::Inside,
+    );
+    let tx = rect.left() + 13.0;
+    ui.painter().galley(egui::pos2(tx, rect.center().y - galley.size().y / 2.0), galley, color);
+    if let Some(n) = order {
+        let c = egui::pos2(rect.right() - 16.0, rect.center().y);
+        ui.painter().circle_filled(c, 9.0, Color32::from_rgb(14, 14, 16));
+        ui.painter().text(c, egui::Align2::CENTER_CENTER, format!("{}", n + 1), fs(11.0), TEXT);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
