@@ -35,7 +35,7 @@ pub struct Config {
     pub backend_url: String,
 }
 
-pub const DEFAULT_BACKEND: &str = "https://45-87-173-18.sslip.io";
+pub const DEFAULT_BACKEND: &str = "https://film.45-87-173-18.sslip.io";
 
 pub const SUB_SCALES: [f32; 4] = [0.8, 1.0, 1.25, 1.55];
 pub const SUB_YELLOW: (u8, u8, u8) = (255, 228, 92);
