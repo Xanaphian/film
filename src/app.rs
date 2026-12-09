@@ -5,6 +5,7 @@ use crate::config::Config;
 use crate::play::{self, Outcome};
 use crate::sources::{self, human_size, Source};
 use crate::torbox::{TbFile, TbTorrent, TorBox};
+use crate::updater::{self, Release};
 use egui::{Color32, ColorImage, RichText, TextureHandle, Vec2};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,8 @@ enum Msg {
     WatchDone(Result<Outcome, String>),
     Library(Result<Vec<TbTorrent>, String>),
     KeyTest(Result<String, String>),
+    UpdateCheck(bool, Result<Option<Release>, String>),
+    UpdateInstalled(Result<std::path::PathBuf, String>),
 }
 
 enum Img {
@@ -81,6 +84,9 @@ pub struct App {
     langs_input: String,
     settings_msg: Option<String>,
     started: bool,
+    update: Option<Release>,
+    update_msg: Option<String>,
+    updating: bool,
 }
 
 fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, egui::Context)> {
@@ -147,6 +153,9 @@ impl App {
             lib_error: None,
             settings_msg: None,
             started: false,
+            update: None,
+            update_msg: None,
+            updating: false,
         }
     }
 
@@ -274,6 +283,63 @@ impl App {
         });
     }
 
+    /// `manual`: kullanıcı butona bastıysa "güncelsiniz" mesajı da gösterilir.
+    fn check_update(&mut self, ctx: &egui::Context, manual: bool) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        if manual {
+            self.update_msg = Some("Kontrol ediliyor…".into());
+        }
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::UpdateCheck(manual, updater::check()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn install_update(&mut self, ctx: &egui::Context) {
+        let Some(rel) = self.update.clone() else { return };
+        self.updating = true;
+        self.update_msg = Some(format!("v{} indiriliyor…", rel.version));
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::UpdateInstalled(updater::install(&rel)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(rel) = self.update.clone() else { return };
+        let ctx = ui.ctx().clone();
+        egui::Frame::new()
+            .fill(Color32::from_rgb(20, 70, 110))
+            .corner_radius(6.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("Yeni sürüm var: v{} (şu an v{})", rel.version, updater::CURRENT)).strong());
+                    if self.updating {
+                        ui.spinner();
+                    } else if rel.asset_url.is_some() {
+                        if ui.button("Şimdi güncelle").clicked() {
+                            self.install_update(&ctx);
+                        }
+                    } else {
+                        ui.hyperlink_to("Release sayfasını aç", &rel.page);
+                    }
+                    if let Some(m) = &self.update_msg {
+                        ui.label(m);
+                    }
+                    if !self.updating && ui.small_button("Sonra").clicked() {
+                        self.update = None;
+                    }
+                });
+                if !rel.notes.trim().is_empty() {
+                    ui.collapsing("Neler yeni?", |ui| ui.label(&rel.notes));
+                }
+            });
+    }
+
     fn texture(&mut self, url: &str, ctx: &egui::Context) -> Option<TextureHandle> {
         match self.images.get(url) {
             Some(Img::Ready(t)) => Some(t.clone()),
@@ -369,6 +435,29 @@ impl App {
                     match res {
                         Ok(l) => self.library = l,
                         Err(e) => self.lib_error = Some(e),
+                    }
+                }
+                Msg::UpdateCheck(manual, res) => match res {
+                    Ok(Some(rel)) => {
+                        self.update_msg = None;
+                        self.update = Some(rel);
+                    }
+                    Ok(None) => {
+                        if manual {
+                            self.update_msg = Some(format!("Güncelsiniz (v{}).", updater::CURRENT));
+                        }
+                    }
+                    Err(e) => {
+                        if manual {
+                            self.update_msg = Some(e);
+                        }
+                    }
+                },
+                Msg::UpdateInstalled(res) => {
+                    self.updating = false;
+                    match res {
+                        Ok(exe) => updater::restart(&exe),
+                        Err(e) => self.update_msg = Some(e),
                     }
                 }
                 Msg::KeyTest(res) => {
@@ -803,6 +892,19 @@ impl App {
         if let Some(p) = Config::path() {
             ui.label(RichText::new(format!("Ayar dosyası: {}", p.display())).weak().small());
         }
+        ui.add_space(12.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(format!("Sürüm: v{}", updater::CURRENT));
+            if ui.button("Güncellemeleri kontrol et").clicked() {
+                self.check_update(&ctx, true);
+            }
+            if self.update.is_none() {
+                if let Some(m) = &self.update_msg {
+                    ui.label(m);
+                }
+            }
+        });
     }
 }
 
@@ -810,6 +912,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.started {
             self.started = true;
+            self.check_update(ctx, false);
             if let Tab::Browse(_) = self.tab {
                 self.load_catalog(ctx);
             }
@@ -826,7 +929,16 @@ impl eframe::App for App {
         egui::Panel::bottom("status").show(ui, |ui| {
             self.status_bar(ui);
         });
-        egui::CentralPanel::default().show(ui, |ui| match self.tab {
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.update_banner(ui);
+            self.central(ui);
+        });
+    }
+}
+
+impl App {
+    fn central(&mut self, ui: &mut egui::Ui) {
+        match self.tab {
             Tab::Settings => self.settings_view(ui),
             Tab::Library => self.library_view(ui),
             Tab::Browse(_) => {
@@ -842,6 +954,6 @@ impl eframe::App for App {
                     self.grid(ui);
                 }
             }
-        });
+        }
     }
 }

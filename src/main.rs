@@ -9,6 +9,7 @@ mod player;
 mod sources;
 mod subs;
 mod torbox;
+mod updater;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

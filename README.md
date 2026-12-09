@@ -11,11 +11,33 @@ TorBox hesabınızla film, dizi ve anime arayıp **mevcut en yüksek kalitede** 
 5. **Altyazı**: OpenSubtitles'tan tercih ettiğiniz dillerde (varsayılan Türkçe, sonra İngilizce) altyazı indirilip oynatıcıya eklenir. Videonun içindeki gömülü altyazılar da mpv'de seçilebilir.
 6. **TorBox Kütüphanem**: Hesabınızdaki mevcut torrentleri listeler ve doğrudan oynatır.
 
-## Kurulum
+## İndirme (ilk kurulum)
 
-1. [Rust](https://rustup.rs) kurun (ya da GitHub Actions'ın ürettiği hazır dosyayı indirin: *Actions → build → Artifacts*).
-2. [mpv](https://mpv.io/installation/) kurun ve PATH'te olsun (Windows: `scoop install mpv` ya da `winget install mpv`; macOS: `brew install mpv`). VLC de yedek olarak denenir.
-3. Derleyip çalıştırın:
+1. [Releases sayfasından](https://github.com/Xanaphian/film/releases/latest) sisteminize uygun dosyayı indirin:
+   - Windows: `torbank-windows-x86_64.exe`
+   - Mac (M1/M2/M3/M4): `torbank-macos-aarch64` · Intel Mac: `torbank-macos-x86_64`
+   - Linux: `torbank-linux-x86_64`
+2. [mpv](https://mpv.io/installation/) kurun (videoyu oynatan program):
+   - Windows: `winget install mpv` (ya da `scoop install mpv`)
+   - macOS: `brew install mpv`
+   - Linux: `sudo apt install mpv`
+3. Uygulamayı açın:
+   - **Windows**: SmartScreen "Windows bilgisayarınızı korudu" derse *Ek bilgi → Yine de çalıştır*. Dosyayı kalıcı bir klasöre (ör. `C:\Program Files\torbank` veya Masaüstü) koyun.
+   - **macOS**: Terminal'de bir kez çalıştırın:
+     `chmod +x ~/Downloads/torbank-macos-aarch64 && xattr -d com.apple.quarantine ~/Downloads/torbank-macos-aarch64`
+     sonra dosyaya çift tıklayın (ya da sağ tık → Aç).
+   - **Linux**: `chmod +x torbank-linux-x86_64 && ./torbank-linux-x86_64`
+4. *Ayarlar* sekmesinde TorBox API anahtarınızı yapıştırıp *Kaydet*'e basın. Hepsi bu.
+
+## Otomatik güncelleme
+
+Uygulama her açılışta GitHub'daki son sürümü kontrol eder. Yeni sürüm varsa üstte mavi bir şerit çıkar: *Şimdi güncelle* yeni dosyayı indirir, eskisinin yerine koyar ve uygulamayı yeniden başlatır. *Ayarlar → Güncellemeleri kontrol et* ile elle de bakabilirsiniz.
+
+Yeni sürüm yayınlamak (geliştirici için): `Cargo.toml` içindeki `version` değerini artırıp `main`'e gönderin. `release` iş akışı tüm platformlar için derleyip `vX.Y.Z` adıyla release açar.
+
+## Kaynak koddan derleme
+
+[Rust](https://rustup.rs) kurulu olmalı:
 
 ```bash
 cargo run --release
