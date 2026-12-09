@@ -4,8 +4,10 @@
 use crate::http::{get_json, Result};
 use serde_json::Value;
 
-const CINEMETA: &str = "https://v3-cinemeta.strem.io";
-const KITSU: &str = "https://anime-kitsu.strem.fun";
+/// Geliştirme/test için adresler ortam değişkeniyle değiştirilebilir.
+fn env_or(key: &str, default: &'static str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -15,6 +17,22 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Movie => "movie",
+            Kind::Series => "series",
+            Kind::Anime => "anime",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Kind {
+        match k {
+            "series" => Kind::Series,
+            "anime" => Kind::Anime,
+            _ => Kind::Movie,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Kind::Movie => "Filmler",
@@ -33,6 +51,10 @@ pub struct Preview {
     pub name: String,
     pub poster: Option<String>,
     pub year: Option<String>,
+    pub background: Option<String>,
+    pub rating: Option<String>,
+    pub description: Option<String>,
+    pub genres: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +62,8 @@ pub struct Episode {
     pub season: u32,
     pub episode: u32,
     pub title: String,
+    pub thumbnail: Option<String>,
+    pub overview: Option<String>,
     /// Kaynak arama için hedef
     pub target: Target,
 }
@@ -47,6 +71,7 @@ pub struct Episode {
 #[derive(Debug, Clone)]
 pub struct Meta {
     pub preview: Preview,
+    pub logo: Option<String>,
     pub description: String,
     pub rating: Option<String>,
     pub genres: Vec<String>,
@@ -82,11 +107,19 @@ fn u(v: &Value, k: &str) -> Option<u32> {
     }
 }
 
-fn base(kind: Kind) -> (&'static str, &'static str) {
+fn str_list(v: &Value, k: &str) -> Vec<String> {
+    v.get(k)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|g| g.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+fn base(kind: Kind) -> (String, &'static str) {
+    let cinemeta = || env_or("TORBANK_CINEMETA", "https://v3-cinemeta.strem.io");
     match kind {
-        Kind::Movie => (CINEMETA, "movie"),
-        Kind::Series => (CINEMETA, "series"),
-        Kind::Anime => (KITSU, "anime"),
+        Kind::Movie => (cinemeta(), "movie"),
+        Kind::Series => (cinemeta(), "series"),
+        Kind::Anime => (env_or("TORBANK_KITSU", "https://anime-kitsu.strem.fun"), "anime"),
     }
 }
 
@@ -103,6 +136,10 @@ fn parse_previews(v: &Value, kind: Kind) -> Vec<Preview> {
                         name: s(m, "name")?,
                         poster: s(m, "poster"),
                         year: s(m, "releaseInfo").or_else(|| s(m, "year")),
+                        background: s(m, "background"),
+                        rating: s(m, "imdbRating"),
+                        description: s(m, "description"),
+                        genres: str_list(m, "genres"),
                     })
                 })
                 .collect()
@@ -168,25 +205,39 @@ pub fn meta(p: &Preview) -> Result<Meta> {
                     kitsu: None,
                 }
             };
-            episodes.push(Episode { season, episode, title: ep_title, target });
+            let overview = match vid.get("overview").or_else(|| vid.get("description")) {
+                Some(Value::String(x)) if !x.is_empty() => Some(x.clone()),
+                _ => None,
+            };
+            episodes.push(Episode {
+                season,
+                episode,
+                title: ep_title,
+                thumbnail: s(vid, "thumbnail"),
+                overview,
+                target,
+            });
         }
     }
     episodes.sort_by_key(|e| (e.season == 0, e.season, e.episode));
 
-    let genres = m
-        .get("genres")
-        .or_else(|| m.get("genre"))
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|g| g.as_str().map(String::from)).collect())
-        .unwrap_or_default();
+    let mut genres = str_list(m, "genres");
+    if genres.is_empty() {
+        genres = str_list(m, "genre");
+    }
 
     Ok(Meta {
         preview: Preview {
             poster: s(m, "poster").or_else(|| p.poster.clone()),
             year: s(m, "releaseInfo").or_else(|| p.year.clone()),
             name: title,
+            background: s(m, "background").or_else(|| p.background.clone()),
+            rating: s(m, "imdbRating").or_else(|| p.rating.clone()),
+            description: s(m, "description").or_else(|| p.description.clone()),
+            genres: genres.clone(),
             ..p.clone()
         },
+        logo: s(m, "logo"),
         description: s(m, "description").unwrap_or_default(),
         rating: s(m, "imdbRating"),
         genres,

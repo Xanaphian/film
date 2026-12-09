@@ -64,10 +64,28 @@ pub fn pick_file<'a>(files: &'a [TbFile], target: &Target, hint: Option<&str>) -
     pool.into_iter().max_by_key(|f| f.size)
 }
 
+/// İzleme sırasında arayüze giden olaylar.
+pub enum Event {
+    Status(String),
+    /// Oynatıcı açıldı
+    Playing { player: String, url: String, note: String },
+    /// Konum / süre (saniye)
+    Progress(f64, f64),
+}
+
 pub struct Outcome {
     pub url: String,
     pub player: Option<String>,
     pub note: String,
+    pub position: Option<f64>,
+    pub duration: Option<f64>,
+    /// Seçilen dosya adı (devam ederken aynı dosyayı bulmak için)
+    pub filename: Option<String>,
+}
+
+pub struct PlayOptions {
+    pub wid: Option<i64>,
+    pub start: Option<f64>,
 }
 
 pub fn watch(
@@ -75,10 +93,11 @@ pub fn watch(
     cfg: &Config,
     target: &Target,
     source: &Source,
+    opts: PlayOptions,
     cancel: Arc<AtomicBool>,
-    progress: impl Fn(String),
+    emit: impl Fn(Event),
 ) -> Result<Outcome, String> {
-    progress("TorBox'a ekleniyor…".into());
+    emit(Event::Status("TorBox'a ekleniyor…".into()));
     let id = tb.add_magnet(&source.magnet(), &source.hash)?;
 
     let start = Instant::now();
@@ -91,12 +110,11 @@ pub fn watch(
             break t;
         }
         let pct = if t.progress <= 1.0 { t.progress * 100.0 } else { t.progress };
-        progress(format!(
-            "TorBox hazırlıyor: {} %{:.0} · {}/s (önbellekte değildi, ilk kez indiriliyor)",
-            t.download_state,
+        emit(Event::Status(format!(
+            "TorBox hazırlıyor · %{:.0} · {}/s (önbellekte değildi, ilk kez indiriliyor)",
             pct,
             crate::sources::human_size(t.download_speed)
-        ));
+        )));
         if start.elapsed() > Duration::from_secs(60 * 60) {
             return Err("TorBox 1 saatte hazırlayamadı; daha fazla seed'li bir kaynak deneyin.".into());
         }
@@ -105,37 +123,111 @@ pub fn watch(
 
     let file = pick_file(&torrent.files, target, source.filename.as_deref())
         .ok_or("Torrentte oynatılabilir dosya yok")?;
-    progress(format!("Akış linki alınıyor: {}", base_name(file)));
+    let filename = base_name(file);
+    emit(Event::Status(format!("Akış linki alınıyor · {filename}")));
     let url = tb.stream_link(id, file.id)?;
 
-    progress("Altyazılar indiriliyor…".into());
+    emit(Event::Status("Altyazılar hazırlanıyor…".into()));
     let (subs, sub_note) = match crate::subs::download(target, &cfg.sub_langs, 2) {
-        Ok(s) if s.is_empty() => (s, "harici altyazı bulunamadı (gömülü altyazılar yine de görünür)".to_string()),
+        Ok(s) if s.is_empty() => (s, "Harici altyazı yok, gömülü altyazılar kullanılabilir".to_string()),
         Ok(s) => {
             let n = s.len();
             (s, format!("{n} altyazı eklendi"))
         }
-        Err(e) => (vec![], format!("altyazı alınamadı: {e}")),
+        Err(e) => (vec![], format!("Altyazı alınamadı: {e}")),
     };
 
     let title = match (target.season, target.episode) {
-        (Some(s), Some(e)) => format!("{} S{s:02}E{e:02}", target.title),
+        (Some(s), Some(e)) => format!("{} · S{s:02}E{e:02}", target.title),
         _ => target.title.clone(),
     };
-    progress("Oynatıcı açılıyor…".into());
-    match crate::player::play(&cfg.player, &url, &title, &subs, &cfg.sub_langs) {
-        Ok(p) => Ok(Outcome { url, player: Some(p), note: sub_note }),
-        Err(e) => Ok(Outcome { url, player: None, note: format!("{e} · {sub_note}") }),
+    run_player(cfg, &url, &title, &subs, opts, cancel, &emit, sub_note, Some(filename))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_player(
+    cfg: &Config,
+    url: &str,
+    title: &str,
+    subs: &[std::path::PathBuf],
+    opts: PlayOptions,
+    cancel: Arc<AtomicBool>,
+    emit: &impl Fn(Event),
+    note: String,
+    filename: Option<String>,
+) -> Result<Outcome, String> {
+    emit(Event::Status("Oynatıcı açılıyor…".into()));
+    let req = crate::player::PlayRequest {
+        url,
+        title,
+        subs,
+        langs: &cfg.sub_langs,
+        start: opts.start,
+        wid: if cfg.embed_player { opts.wid } else { None },
+    };
+    let mut run = match crate::player::play(&cfg.player, &req) {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(Outcome {
+                url: url.to_string(),
+                player: None,
+                note: e,
+                position: None,
+                duration: None,
+                filename,
+            })
+        }
+    };
+    emit(Event::Playing { player: run.player.clone(), url: url.to_string(), note: note.clone() });
+
+    let (mut pos, mut dur) = (None, None);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = run.child.kill();
+        }
+        match run.child.try_wait() {
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) => {}
+        }
+        if let Some(ipc) = &run.ipc {
+            if let Some(v) = crate::player::query(ipc, &["time-pos", "duration"]) {
+                if let Some(p) = v[0] {
+                    pos = Some(p);
+                }
+                if let Some(d) = v[1] {
+                    dur = Some(d);
+                }
+                if let (Some(p), Some(d)) = (pos, dur) {
+                    emit(Event::Progress(p, d));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1500));
     }
+    Ok(Outcome {
+        url: url.to_string(),
+        player: Some(run.player),
+        note,
+        position: pos,
+        duration: dur,
+        filename,
+    })
 }
 
 /// Kütüphaneden doğrudan bir dosyayı oynat.
-pub fn play_file(tb: &TorBox, cfg: &Config, torrent_id: i64, file: &TbFile) -> Result<Outcome, String> {
+pub fn play_file(
+    tb: &TorBox,
+    cfg: &Config,
+    torrent_id: i64,
+    file: &TbFile,
+    opts: PlayOptions,
+    cancel: Arc<AtomicBool>,
+    emit: impl Fn(Event),
+) -> Result<Outcome, String> {
+    emit(Event::Status("Akış linki alınıyor…".into()));
     let url = tb.stream_link(torrent_id, file.id)?;
-    match crate::player::play(&cfg.player, &url, &base_name(file), &[], &cfg.sub_langs) {
-        Ok(p) => Ok(Outcome { url, player: Some(p), note: String::new() }),
-        Err(e) => Ok(Outcome { url, player: None, note: e }),
-    }
+    let name = base_name(file);
+    run_player(cfg, &url, &name, &[], opts, cancel, &emit, String::new(), Some(name.clone()))
 }
 
 #[cfg(test)]

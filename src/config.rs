@@ -15,6 +15,8 @@ pub struct Config {
     pub sub_langs: Vec<String>,
     /// Yalnızca TorBox'ta önbellekte olan (anında açılan) kaynakları göster.
     pub only_cached: bool,
+    /// Videoyu ayrı pencere yerine uygulamanın içinde oynat
+    pub embed_player: bool,
 }
 
 impl Default for Config {
@@ -24,11 +26,29 @@ impl Default for Config {
             player: "mpv".into(),
             sub_langs: vec!["tur".into(), "eng".into()],
             only_cached: false,
+            embed_player: true,
         }
     }
 }
 
+/// Derleme sırasında GitHub gizli değişkeninden gömülen varsayılan anahtar
+/// (repoda yer almaz). Kullanıcı kendi anahtarını girerse o kullanılır.
+pub const DEFAULT_KEY: Option<&str> = option_env!("TORBANK_DEFAULT_KEY");
+
 impl Config {
+    /// Kullanılacak anahtar: kullanıcınınki, yoksa gömülü varsayılan.
+    pub fn effective_key(&self) -> String {
+        if !self.api_key.trim().is_empty() {
+            self.api_key.trim().to_string()
+        } else {
+            DEFAULT_KEY.unwrap_or("").trim().to_string()
+        }
+    }
+
+    pub fn has_default_key() -> bool {
+        DEFAULT_KEY.map(|k| !k.trim().is_empty()).unwrap_or(false)
+    }
+
     pub fn path() -> Option<PathBuf> {
         directories::ProjectDirs::from("app", "torbank", "torbank")
             .map(|d| d.config_dir().join("config.toml"))
