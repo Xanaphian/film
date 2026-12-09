@@ -142,7 +142,8 @@ pub fn translate_srt(backend: &str, srt: &str, title: &str) -> Result<String> {
         .post(&url)
         .timeout(std::time::Duration::from_secs(180))
         .json(&serde_json::json!({ "srt": srt, "target": "tr", "title": title }));
-    if let Ok(tok) = std::env::var("TORBANK_TOKEN") {
+    let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::backend::token());
+    if !tok.is_empty() {
         req = req.bearer_auth(tok);
     }
     let resp = req.send().map_err(|e| format!("sunucuya ulaşılamadı ({e})"))?;

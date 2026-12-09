@@ -8,13 +8,17 @@ set -euo pipefail
 BRANCH="${BRANCH:-main}"
 REPO="https://github.com/xanaphian/film.git"
 IP="$(curl -4 -s https://api.ipify.org || hostname -I | awk '{print $1}')"
-DOMAIN="${DOMAIN:-${IP//./-}.sslip.io}"
+DOMAIN="${DOMAIN:-film.${IP//./-}.sslip.io}"
 ENV_FILE=/etc/naphian.env
 
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v caddy >/dev/null || ! command -v git >/dev/null; then
-  apt-get update -q
-  apt-get install -y -q python3-venv python3-pip git caddy curl
+# Sunucuda zaten nginx varsa (başka siteler) ona ayrı bir site eklenir, yoksa Caddy kullanılır.
+if systemctl is-active -q nginx 2>/dev/null; then PROXY=nginx; else PROXY=caddy; fi
+apt-get update -q
+if [ "$PROXY" = nginx ]; then
+  apt-get install -y -q python3-venv python3-pip git curl certbot python3-certbot-nginx
+else
+  apt-get install -y -q python3-venv python3-pip git curl caddy
 fi
 id naphian >/dev/null 2>&1 || useradd --system --home /opt/naphian --shell /usr/sbin/nologin naphian
 mkdir -p /opt/naphian /var/lib/naphian
@@ -63,7 +67,32 @@ PrivateTmp=true
 WantedBy=multi-user.target
 UNIT
 
-cat > /etc/caddy/Caddyfile <<CADDY
+if [ "$PROXY" = nginx ]; then
+  systemctl disable --now caddy 2>/dev/null || true
+  SITE=/etc/nginx/sites-available/naphian-api
+  if [ ! -f "$SITE" ]; then
+    cat > "$SITE" <<NGINX
+server {
+    listen 80;
+    server_name $DOMAIN;
+    client_max_body_size 10m;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+}
+NGINX
+    ln -sf "$SITE" /etc/nginx/sites-enabled/naphian-api
+    if nginx -t; then systemctl reload nginx; else rm -f /etc/nginx/sites-enabled/naphian-api; exit 1; fi
+    certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
+    nginx -t && systemctl reload nginx
+  fi
+else
+  cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {
 	encode gzip
 	request_body {
@@ -72,6 +101,9 @@ $DOMAIN {
 	reverse_proxy 127.0.0.1:8080
 }
 CADDY
+  systemctl enable -q caddy
+  systemctl reload caddy 2>/dev/null || systemctl restart caddy
+fi
 
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp
@@ -80,8 +112,6 @@ fi
 systemctl daemon-reload
 systemctl enable -q --now naphian
 systemctl restart naphian
-systemctl enable -q caddy
-systemctl reload caddy 2>/dev/null || systemctl restart caddy
 sleep 4
 curl -s "http://127.0.0.1:8080/api/health" && echo
 echo "Hazır: https://$DOMAIN"
