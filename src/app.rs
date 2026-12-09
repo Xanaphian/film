@@ -730,23 +730,32 @@ impl App {
                         ui.label("TorBox ve Torrentio'da aranıyor, önbellek kontrol ediliyor…");
                     });
                 }
-                for w in &d.warnings {
-                    ui.colored_label(Color32::from_rgb(230, 180, 80), format!("Uyarı: {w}"));
+                if !d.warnings.is_empty() {
+                    if d.sources.is_empty() {
+                        for w in &d.warnings {
+                            ui.colored_label(Color32::from_rgb(230, 180, 80), format!("Uyarı: {w}"));
+                        }
+                    } else {
+                        ui.collapsing(RichText::new("Bazı kaynak servislerine ulaşılamadı (ayrıntı)").weak().small(), |ui| {
+                            for w in &d.warnings {
+                                ui.label(RichText::new(w).weak().small());
+                            }
+                        });
+                    }
                 }
                 if !d.sources_loading && d.sources.is_empty() {
                     ui.label("Kaynak bulunamadı.");
                 }
                 let only_cached = self.cfg.only_cached;
                 let target = d.target.clone().unwrap();
-                egui::Grid::new("sources").striped(true).num_columns(5).show(ui, |ui| {
+                egui::Grid::new("sources").striped(true).num_columns(6).show(ui, |ui| {
                     for s in d.sources.iter().filter(|s| !only_cached || s.cached).take(80) {
                         if s.cached {
                             ui.label(RichText::new("Anında").color(Color32::LIGHT_GREEN));
                         } else {
                             ui.label(RichText::new("İndirilecek").weak());
                         }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.set_max_width(520.0);
+                        ui.horizontal(|ui| {
                             for t in &s.tags {
                                 let c = match *t {
                                     "4K" | "REMUX" | "IMAX" => Color32::GOLD,
@@ -756,6 +765,9 @@ impl App {
                                 };
                                 ui.label(RichText::new(*t).color(c).strong().small());
                             }
+                        });
+                        ui.scope(|ui| {
+                            ui.set_max_width(460.0);
                             ui.add(egui::Label::new(RichText::new(&s.title).small()).truncate())
                                 .on_hover_text(format!("{}\nKaynak: {}", s.title, s.origin));
                         });

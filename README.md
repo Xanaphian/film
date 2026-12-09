@@ -18,7 +18,7 @@ TorBox hesabınızla film, dizi ve anime arayıp **mevcut en yüksek kalitede** 
    - Mac (M1/M2/M3/M4): `torbank-macos-aarch64` · Intel Mac: `torbank-macos-x86_64`
    - Linux: `torbank-linux-x86_64`
 2. [mpv](https://mpv.io/installation/) kurun (videoyu oynatan program):
-   - Windows: `winget install mpv` (ya da `scoop install mpv`)
+   - Windows: `winget install --id shinchiro.mpv -e` (ya da `scoop install mpv`)
    - macOS: `brew install mpv`
    - Linux: `sudo apt install mpv`
 3. Uygulamayı açın:

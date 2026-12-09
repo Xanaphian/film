@@ -1,12 +1,12 @@
 [package]
 name = "torbank"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "TorBox ile film, dizi ve anime arayıp en yüksek kalitede izleme uygulaması"
 license = "MIT"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence", "clipboard", "accesskit", "links"] }
 egui = "0.38"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "blocking", "json", "multipart", "query"] }
 serde = { version = "1", features = ["derive"] }
