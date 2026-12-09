@@ -1,0 +1,5 @@
+/target
+# Gizli bilgiler: API anahtarı asla repoya girmez
+.env
+config.toml
+*.local.toml

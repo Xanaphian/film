@@ -1,0 +1,24 @@
+[package]
+name = "torbank"
+version = "0.1.0"
+edition = "2021"
+description = "TorBox ile film, dizi ve anime arayıp en yüksek kalitede izleme uygulaması"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
+egui = "0.38"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "blocking", "json", "multipart", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+directories = "6"
+dotenvy = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+regex = "1"
+once_cell = "1"
+urlencoding = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
