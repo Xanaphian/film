@@ -16,6 +16,7 @@ local fs = false
 local last_data = ""
 local embedded = false
 local sub_lifted = nil
+local wait_since = nil
 
 local FONT = "Segoe UI"
 local WHITE = "FFFFFF"
@@ -314,13 +315,22 @@ local function render()
     local pos = mp.get_property_number("time-pos", 0) or 0
     local dur = mp.get_property_number("duration", 0) or 0
 
-    -- yükleniyor
-    local loading = buffering or (dur <= 0 and mp.get_property_bool("idle-active", false) == false and pos <= 0)
+    -- yükleniyor: sadece gerçekten beklerken (yarım saniyeden uzun sürerse)
+    local waiting = mp.get_property_bool("paused-for-cache", false)
+        or (mp.get_property_bool("core-idle", false) and not paused)
+    if waiting then
+        wait_since = wait_since or now()
+    else
+        wait_since = nil
+    end
+    local loading = wait_since ~= nil and now() - wait_since > 0.6
     if loading then
+        local pct = mp.get_property_number("cache-buffering-state")
         local t = "Yükleniyor"
-        local dots = string.rep(".", math.floor(now() * 2.5) % 4)
-        rrect(W / 2 - 92 * S, H / 2 - 26 * S, 184 * S, 52 * S, 26 * S, "000000", 90)
-        text(W / 2 - 58 * S, H / 2, t .. dots, 20 * S, WHITE, 0, 4, false)
+        if pct and pct > 0 and pct < 100 then t = t .. "  %" .. math.floor(pct) end
+        local bw = 200 * S
+        rrect(W / 2 - bw / 2, H / 2 - 26 * S, bw, 52 * S, 26 * S, "000000", 90)
+        text(W / 2, H / 2, t, 20 * S, WHITE, 0, 5, false)
     end
 
     local vis = visible()

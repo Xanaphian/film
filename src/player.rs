@@ -286,3 +286,68 @@ mod tests {
         assert!(pos >= 5.0 && dur > 19.0, "pos={pos} dur={dur}");
     }
 }
+
+/// Gömülü mpv'ye fare/klavye iletmek için kalıcı IPC bağlantısı.
+/// Windows'ta --wid ile gömülen mpv girdiyi kendisi almaz; uygulama iletir.
+pub struct Remote {
+    tx: std::sync::mpsc::Sender<String>,
+}
+
+impl Remote {
+    pub fn connect(ipc: String) -> Remote {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut stream = None;
+            for _ in 0..40 {
+                #[cfg(windows)]
+                let s = std::fs::OpenOptions::new().read(true).write(true).open(&ipc).ok();
+                #[cfg(unix)]
+                let s = std::os::unix::net::UnixStream::connect(&ipc).ok();
+                if s.is_some() {
+                    stream = s;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            let Some(mut w) = stream else { return };
+            // mpv'nin cevaplarını boşalt (yoksa boru dolabilir)
+            if let Ok(mut r) = w.try_clone() {
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = r.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                });
+            }
+            while let Ok(line) = rx.recv() {
+                if w.write_all(line.as_bytes()).is_err() {
+                    break;
+                }
+                let _ = w.flush();
+            }
+        });
+        Remote { tx }
+    }
+
+    fn send(&self, cmd: serde_json::Value) {
+        let mut s = serde_json::json!({ "command": cmd }).to_string();
+        s.push('\n');
+        let _ = self.tx.send(s);
+    }
+
+    pub fn mouse(&self, x: i32, y: i32) {
+        self.send(serde_json::json!(["mouse", x, y]));
+    }
+    pub fn key_down(&self, key: &str) {
+        self.send(serde_json::json!(["keydown", key]));
+    }
+    pub fn key_up(&self, key: &str) {
+        self.send(serde_json::json!(["keyup", key]));
+    }
+    pub fn key_press(&self, key: &str) {
+        self.send(serde_json::json!(["keypress", key]));
+    }
+}

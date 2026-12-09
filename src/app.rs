@@ -116,6 +116,8 @@ struct Playback {
     duration: f64,
     cancel: Arc<AtomicBool>,
     entry: Option<Entry>,
+    /// Gömülü oynatıcıya girdi iletimi (Windows)
+    remote: Option<crate::player::Remote>,
 }
 
 enum Action {
@@ -477,6 +479,7 @@ impl App {
             duration: 0.0,
             cancel: cancel.clone(),
             entry: Some(entry),
+            remote: None,
         });
         let tb = self.tb();
         let cfg = self.cfg.clone();
@@ -535,6 +538,7 @@ impl App {
             duration: 0.0,
             cancel: cancel.clone(),
             entry: None,
+            remote: None,
         });
         let wid = self.wid;
         std::thread::spawn(move || {
@@ -674,8 +678,11 @@ impl App {
                     if let Some(p) = self.playback.as_mut() {
                         match ev {
                             Event::Status(s) => p.status = s,
-                            Event::Playing { player, url, note } => {
+                            Event::Playing { player, url, note, ipc, embedded } => {
                                 p.playing = true;
+                                if cfg!(windows) && embedded {
+                                    p.remote = ipc.map(crate::player::Remote::connect);
+                                }
                                 p.status = if note.is_empty() { player } else { note };
                                 self.last_link = Some(url);
                                 save = true;
@@ -1780,6 +1787,67 @@ impl App {
     }
 }
 
+impl App {
+    /// Windows'ta gömülü mpv fare/klavye almaz: olayları IPC ile ona iletiriz.
+    fn forward_input(&mut self, ctx: &egui::Context) {
+        let Some(remote) = self.playback.as_ref().and_then(|p| p.remote.as_ref()) else { return };
+        let ppp = ctx.pixels_per_point();
+        let px = |p: egui::Pos2| ((p.x * ppp).round() as i32, (p.y * ppp).round() as i32);
+        let events = ctx.input(|i| i.events.clone());
+        for ev in events {
+            match ev {
+                egui::Event::PointerMoved(p) => {
+                    let (x, y) = px(p);
+                    remote.mouse(x, y);
+                }
+                egui::Event::PointerButton { pos, button, pressed, .. } => {
+                    let (x, y) = px(pos);
+                    remote.mouse(x, y);
+                    let name = match button {
+                        egui::PointerButton::Primary => "MBTN_LEFT",
+                        egui::PointerButton::Secondary => "MBTN_RIGHT",
+                        egui::PointerButton::Middle => "MBTN_MID",
+                        _ => continue,
+                    };
+                    if pressed {
+                        remote.key_down(name);
+                    } else {
+                        remote.key_up(name);
+                    }
+                }
+                egui::Event::MouseWheel { delta, .. } => {
+                    if delta.y > 0.0 {
+                        remote.key_press("WHEEL_UP");
+                    } else if delta.y < 0.0 {
+                        remote.key_press("WHEEL_DOWN");
+                    }
+                }
+                egui::Event::Key { key, pressed: true, .. } => {
+                    use egui::Key as K;
+                    let name = match key {
+                        K::Space => "SPACE",
+                        K::Escape => "ESC",
+                        K::Enter => "ENTER",
+                        K::Backspace => "BS",
+                        K::ArrowLeft => "LEFT",
+                        K::ArrowRight => "RIGHT",
+                        K::ArrowUp => "UP",
+                        K::ArrowDown => "DOWN",
+                        K::F => "f",
+                        K::M => "m",
+                        K::Q => "q",
+                        K::J => "j",
+                        K::V => "v",
+                        _ => continue,
+                    };
+                    remote.key_press(name);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.started {
@@ -1787,10 +1855,16 @@ impl eframe::App for App {
             self.check_update(ctx, false);
         }
         self.process_messages(ctx);
+        self.forward_input(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.playback.as_ref().is_some_and(|p| p.remote.is_some()) {
+            // Video pencerenin tamamını kaplıyor; alttaki arayüz tıklanmasın
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(egui::Color32::BLACK)).show(ui, |_| {});
+            return;
+        }
         let mut acts = Vec::new();
         egui::Panel::top("nav").frame(egui::Frame::new().fill(t::BG)).show_separator_line(false).show(ui, |ui| {
             self.nav(ui, &mut acts);
