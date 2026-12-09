@@ -16,12 +16,75 @@ pub struct Sub {
     pub url: String,
 }
 
-pub fn list(target: &Target) -> Result<Vec<Sub>> {
+/// Videoya özgü ipuçları: OpenSubtitles bunlarla aynı sürüme (aynı kesime,
+/// aynı kare hızına) ait altyazıları öne alır; kaymayı büyük ölçüde önler.
+#[derive(Debug, Clone, Default)]
+pub struct VideoHint {
+    pub hash: Option<String>,
+    pub size: Option<u64>,
+    pub filename: Option<String>,
+}
+
+/// OpenSubtitles "moviehash": boyut + ilk ve son 64 KB'ın 64 bitlik toplamı.
+/// Akış linkinden iki küçük Range isteğiyle hesaplanır.
+pub fn moviehash(url: &str) -> Option<(String, u64)> {
+    const CHUNK: u64 = 65536;
+    let get = |range: String| -> Option<(Vec<u8>, Option<u64>)> {
+        let resp = CLIENT.get(url).header("Range", range).send().ok()?;
+        if resp.status().as_u16() != 206 {
+            return None;
+        }
+        let total = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.parse::<u64>().ok());
+        Some((resp.bytes().ok()?.to_vec(), total))
+    };
+    let (head, total) = get(format!("bytes=0-{}", CHUNK - 1))?;
+    let size = total?;
+    if size < CHUNK * 2 || head.len() as u64 != CHUNK {
+        return None;
+    }
+    let (tail, _) = get(format!("bytes={}-{}", size - CHUNK, size - 1))?;
+    if tail.len() as u64 != CHUNK {
+        return None;
+    }
+    Some((format!("{:016x}", hash_parts(size, &head, &tail)), size))
+}
+
+fn hash_parts(size: u64, head: &[u8], tail: &[u8]) -> u64 {
+    let mut h = size;
+    for part in [head, tail] {
+        for c in part.chunks_exact(8) {
+            h = h.wrapping_add(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+    }
+    h
+}
+
+pub fn list(target: &Target, hint: &VideoHint) -> Result<Vec<Sub>> {
     let Some(imdb) = &target.imdb else { return Ok(vec![]) };
     let base = opensubs_base();
-    let url = match (target.season, target.episode) {
-        (Some(s), Some(e)) => format!("{base}/subtitles/series/{imdb}:{s}:{e}.json"),
-        _ => format!("{base}/subtitles/movie/{imdb}.json"),
+    let id = match (target.season, target.episode) {
+        (Some(s), Some(e)) => format!("series/{imdb}:{s}:{e}"),
+        _ => format!("movie/{imdb}"),
+    };
+    let mut extra = Vec::new();
+    if let Some(h) = &hint.hash {
+        extra.push(format!("videoHash={h}"));
+    }
+    if let Some(sz) = hint.size {
+        extra.push(format!("videoSize={sz}"));
+    }
+    if let Some(f) = &hint.filename {
+        extra.push(format!("filename={}", urlencoding::encode(f)));
+    }
+    let url = if extra.is_empty() {
+        format!("{base}/subtitles/{id}.json")
+    } else {
+        format!("{base}/subtitles/{id}/{}.json", extra.join("&"))
     };
     let v = get_json(&url)?;
     Ok(v.get("subtitles")
@@ -38,8 +101,12 @@ pub fn list(target: &Target) -> Result<Vec<Sub>> {
 }
 
 /// Tercih edilen dillerden her biri için en fazla `per_lang` altyazı indirir.
-pub fn download(target: &Target, langs: &[String], per_lang: usize) -> Result<Vec<PathBuf>> {
-    let all = list(target)?;
+pub fn download(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHint) -> Result<Vec<PathBuf>> {
+    // İpuçlu istek başarısız olursa düz listeye dön
+    let all = match list(target, hint) {
+        Ok(v) if !v.is_empty() => v,
+        _ => list(target, &VideoHint::default())?,
+    };
     let dir = std::env::temp_dir().join("torbank-subs");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -65,6 +132,31 @@ pub fn download(target: &Target, langs: &[String], per_lang: usize) -> Result<Ve
         }
     }
     Ok(out)
+}
+
+/// İngilizce altyazıyı sunucudaki yapay zekâ ile Türkçeye çevirir.
+/// (Claude anahtarı yalnızca sunucuda durur; uygulamada yoktur.)
+pub fn translate_srt(backend: &str, srt: &str, title: &str) -> Result<String> {
+    let url = format!("{backend}/v1/subs/translate");
+    let mut req = CLIENT
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(180))
+        .json(&serde_json::json!({ "srt": srt, "target": "tr", "title": title }));
+    if let Ok(tok) = std::env::var("TORBANK_TOKEN") {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().map_err(|e| format!("sunucuya ulaşılamadı ({e})"))?;
+    let status = resp.status();
+    let v: Value = resp.json().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = v.get("error").and_then(Value::as_str).unwrap_or("bilinmeyen hata").to_string();
+        return Err(match status.as_u16() {
+            401 => "giriş yapmalısın".into(),
+            429 => "günlük çeviri sınırı doldu".into(),
+            _ => msg,
+        });
+    }
+    v.get("srt").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "boş cevap".into())
 }
 
 /// Bozuk karakter işaretleri: UTF-8 baytları cp1252 sanılıp tekrar UTF-8'e
@@ -124,6 +216,15 @@ pub fn fix_encoding(bytes: &[u8], lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moviehash_sums_words() {
+        let head = vec![1u8; 65536];
+        let tail = vec![0u8; 65536];
+        // 8192 kelime * 0x0101010101010101 + boyut
+        let expect = 131072u64.wrapping_add(0x0101010101010101u64.wrapping_mul(8192));
+        assert_eq!(hash_parts(131072, &head, &tail), expect);
+    }
 
     #[test]
     fn fixes_double_encoded_turkish() {
