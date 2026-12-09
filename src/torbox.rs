@@ -12,12 +12,60 @@ pub struct TorBox {
     key: String,
 }
 
+/// TorBox bazı alanları null, ondalıklı ya da metin olarak gönderebiliyor;
+/// tek bir garip alan yüzünden bütün kütüphane "okunamadı" olmasın.
+mod lenient {
+    use serde::{Deserialize, Deserializer};
+    use serde_json::Value;
+
+    fn num(v: &Value) -> Option<f64> {
+        match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse().ok(),
+            Value::Bool(b) => Some(*b as u8 as f64),
+            _ => None,
+        }
+    }
+    pub fn u64<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        Ok(num(&Value::deserialize(d)?).map(|x| x.max(0.0) as u64).unwrap_or(0))
+    }
+    pub fn i64<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+        Ok(num(&Value::deserialize(d)?).map(|x| x as i64).unwrap_or(0))
+    }
+    pub fn f64<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        Ok(num(&Value::deserialize(d)?).unwrap_or(0.0))
+    }
+    pub fn bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::Bool(b) => b,
+            v => num(&v).map(|x| x != 0.0).unwrap_or(false),
+        })
+    }
+    pub fn string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::String(s) => s,
+            Value::Null => String::new(),
+            v => v.to_string(),
+        })
+    }
+    pub fn vec<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::Array(a) => a.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect(),
+            _ => vec![],
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct TbFile {
+    #[serde(deserialize_with = "lenient::i64")]
     pub id: i64,
+    #[serde(deserialize_with = "lenient::string")]
     pub name: String,
+    #[serde(deserialize_with = "lenient::string")]
     pub short_name: String,
+    #[serde(deserialize_with = "lenient::u64")]
     pub size: u64,
     pub mimetype: Option<String>,
 }
@@ -25,17 +73,30 @@ pub struct TbFile {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct TbTorrent {
+    #[serde(deserialize_with = "lenient::i64")]
     pub id: i64,
+    #[serde(deserialize_with = "lenient::string")]
     pub hash: String,
+    #[serde(deserialize_with = "lenient::string")]
     pub name: String,
+    #[serde(deserialize_with = "lenient::u64")]
     pub size: u64,
+    #[serde(deserialize_with = "lenient::f64")]
     pub progress: f64,
+    #[serde(deserialize_with = "lenient::string")]
     pub download_state: String,
+    #[serde(deserialize_with = "lenient::bool")]
     pub download_finished: bool,
+    #[serde(deserialize_with = "lenient::bool")]
     pub download_present: bool,
+    #[serde(deserialize_with = "lenient::u64")]
     pub download_speed: u64,
+    #[serde(deserialize_with = "lenient::i64")]
     pub eta: i64,
+    #[serde(deserialize_with = "lenient::vec")]
     pub files: Vec<TbFile>,
+    #[serde(deserialize_with = "lenient::string")]
+    pub created_at: String,
 }
 
 impl TbTorrent {
@@ -197,8 +258,13 @@ impl TorBox {
                 .send(),
         )?;
         match data {
-            Value::Null => Ok(vec![]),
-            v => serde_json::from_value(v).map_err(|e| format!("Liste okunamadı: {e}")),
+            Value::Array(items) => {
+                let mut list: Vec<TbTorrent> = items.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect();
+                list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                Ok(list)
+            }
+            Value::Object(_) => Ok(serde_json::from_value(data).into_iter().collect()),
+            _ => Ok(vec![]),
         }
     }
 
@@ -235,5 +301,21 @@ impl TorBox {
         data.as_str()
             .map(str::to_string)
             .ok_or_else(|| "TorBox link döndürmedi".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerant_torrent_parse() {
+        let v = serde_json::json!({"id": 5, "hash": "ab", "name": null, "size": 1.5e9, "progress": 1, "eta": 0.0,
+            "download_speed": null, "download_present": true, "files": [{"id": 1, "name": "a.mkv", "size": "10"}, {"id": "x"}]});
+        let t: TbTorrent = serde_json::from_value(v).unwrap();
+        assert_eq!(t.size, 1_500_000_000);
+        assert!(t.ready());
+        assert_eq!(t.files.len(), 2);
+        assert_eq!(t.files[0].size, 10);
     }
 }

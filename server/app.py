@@ -1,0 +1,1045 @@
+"""Watch Naphian hesap / profil / sosyal sunucusu.
+
+Tek dosyalık FastAPI uygulaması, SQLite ile çalışır. Gizli değerler
+(Claude API anahtarı, giriş şifresi) yalnızca ortam değişkenlerinden okunur,
+repoda ve uygulama exe'sinde bulunmaz.
+
+Ortam değişkenleri:
+  ANTHROPIC_API_KEY   Claude API anahtarı (zorunlu, AI özellikleri için)
+  ACCESS_PASSWORD     Uygulamaya kayıt olmak için gereken ortak giriş şifresi
+  DATA_DIR            Veritabanı ve avatarların klasörü (varsayılan ./data)
+  MODEL_SMART         Öneri / İsimsiz Anlatım modeli (varsayılan claude-sonnet-5-5)
+  MODEL_FAST          Altyazı çevirisi modeli (varsayılan claude-haiku-5-5)
+  MONTHLY_BUDGET_USD  Aylık toplam Claude harcama sınırı (varsayılan 90)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import io
+import json
+import logging
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import anthropic
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from PIL import Image
+from pydantic import BaseModel, Field
+
+log = logging.getLogger("naphian")
+logging.basicConfig(level=logging.INFO)
+
+DATA_DIR = Path(os.environ.get("DATA_DIR", "./data"))
+AVATAR_DIR = DATA_DIR / "avatars"
+DB_PATH = DATA_DIR / "naphian.db"
+ACCESS_PASSWORD = os.environ.get("ACCESS_PASSWORD", "")
+MODEL_SMART = os.environ.get("MODEL_SMART", "claude-sonnet-5-5")
+MODEL_FAST = os.environ.get("MODEL_FAST", "claude-haiku-5-5")
+MONTHLY_BUDGET_USD = float(os.environ.get("MONTHLY_BUDGET_USD", "90"))
+
+# $ / 1M token (giriş, çıkış). Bilinmeyen model için pahalı olan varsayılır.
+PRICES = {
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-opus-5-5": (4.0, 20.0),
+}
+
+# Hesap başına günlük sınırlar
+LIMITS = {
+    "describe": 60,  # İsimsiz Anlatım isteği
+    "recs": 6,  # öneri yenileme
+    "translate": 4000,  # altyazı çevirisi parçası (her biri ~40 satır)
+}
+
+MAX_PROFILES = 5
+SESSION_DAYS = 180
+
+AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+ph = PasswordHasher()
+_db_lock = threading.RLock()
+
+
+# --------------------------------------------------------------------------- DB
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  pw_hash TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL,
+  expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profiles (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  avatar TEXT,
+  color INTEGER NOT NULL DEFAULT 0,
+  is_kid INTEGER NOT NULL DEFAULT 0,
+  favorites TEXT NOT NULL DEFAULT '{}',
+  onboarded INTEGER NOT NULL DEFAULT 0,
+  recs TEXT,
+  recs_at INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+  profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  data TEXT NOT NULL,
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (profile_id, key)
+);
+CREATE TABLE IF NOT EXISTS marks (
+  profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  list TEXT NOT NULL,           -- 'like' | 'later'
+  title_id TEXT NOT NULL,
+  data TEXT NOT NULL,           -- {name, poster, kind, year}
+  created INTEGER NOT NULL,
+  PRIMARY KEY (profile_id, list, title_id)
+);
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY,
+  title_id TEXT NOT NULL,
+  profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comments_title ON comments(title_id, id);
+CREATE TABLE IF NOT EXISTS chat (
+  id INTEGER PRIMARY KEY,
+  room TEXT NOT NULL DEFAULT 'genel',
+  profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_room ON chat(room, id);
+CREATE TABLE IF NOT EXISTS usage (
+  account_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id, day, kind)
+);
+CREATE TABLE IF NOT EXISTS spend (
+  month TEXT PRIMARY KEY,
+  usd REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS translations (
+  hash TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+"""
+
+
+def _connect() -> sqlite3.Connection:
+    con = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA journal_mode=WAL")
+    return con
+
+
+_con = _connect()
+_con.executescript(SCHEMA)
+
+
+@contextmanager
+def db():
+    with _db_lock:
+        try:
+            yield _con
+            _con.commit()
+        except Exception:
+            _con.rollback()
+            raise
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def month() -> str:
+    return time.strftime("%Y-%m", time.gmtime())
+
+
+# ------------------------------------------------------------------------- Auth
+
+
+def _hash_token(tok: str) -> str:
+    return hashlib.sha256(tok.encode()).hexdigest()
+
+
+def new_session(account_id: int) -> str:
+    tok = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute(
+            "INSERT INTO sessions VALUES (?,?,?,?)",
+            (_hash_token(tok), account_id, now(), now() + SESSION_DAYS * 86400),
+        )
+    return tok
+
+
+def current_account(authorization: str = Header(default="")) -> int:
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "Giriş yapmalısın")
+    tok = authorization[7:].strip()
+    with db() as c:
+        row = c.execute(
+            "SELECT account_id, expires FROM sessions WHERE token_hash=?", (_hash_token(tok),)
+        ).fetchone()
+    if not row or row["expires"] < now():
+        raise HTTPException(401, "Oturum süresi doldu, tekrar giriş yap")
+    return row["account_id"]
+
+
+def own_profile(account_id: int, profile_id: int) -> sqlite3.Row:
+    with db() as c:
+        row = c.execute(
+            "SELECT * FROM profiles WHERE id=? AND account_id=?", (profile_id, account_id)
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Profil bulunamadı")
+    return row
+
+
+def check_access(pw: str) -> None:
+    if not ACCESS_PASSWORD:
+        raise HTTPException(503, "Sunucuda giriş şifresi ayarlanmamış")
+    if not hmac.compare_digest(pw.encode(), ACCESS_PASSWORD.encode()):
+        raise HTTPException(403, "Giriş şifresi yanlış")
+
+
+def take_quota(account_id: int, kind: str, n: int = 1) -> None:
+    with db() as c:
+        row = c.execute(
+            "SELECT count FROM usage WHERE account_id=? AND day=? AND kind=?",
+            (account_id, today(), kind),
+        ).fetchone()
+        used = row["count"] if row else 0
+        if used + n > LIMITS[kind]:
+            raise HTTPException(429, "Bugünlük yapay zekâ sınırına ulaştın, yarın tekrar dene")
+        c.execute(
+            "INSERT INTO usage VALUES (?,?,?,?) ON CONFLICT(account_id,day,kind) "
+            "DO UPDATE SET count=count+?",
+            (account_id, today(), kind, n, n),
+        )
+        sp = c.execute("SELECT usd FROM spend WHERE month=?", (month(),)).fetchone()
+        if sp and sp["usd"] >= MONTHLY_BUDGET_USD:
+            raise HTTPException(429, "Bu ayın yapay zekâ bütçesi doldu")
+
+
+# ------------------------------------------------------------------------ Claude
+
+_client: anthropic.Anthropic | None = None
+
+
+def claude() -> anthropic.Anthropic:
+    global _client
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise HTTPException(503, "Sunucuda Claude anahtarı ayarlanmamış")
+    if _client is None:
+        _client = anthropic.Anthropic(timeout=90, max_retries=2)
+    return _client
+
+
+def _record_spend(model: str, usage: Any) -> None:
+    pin, pout = PRICES.get(model, (4.0, 20.0))
+    inp = (getattr(usage, "input_tokens", 0) or 0) + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
+    usd = inp * pin / 1e6 + (getattr(usage, "output_tokens", 0) or 0) * pout / 1e6
+    with db() as c:
+        c.execute(
+            "INSERT INTO spend VALUES (?,?) ON CONFLICT(month) DO UPDATE SET usd=usd+?",
+            (month(), usd, usd),
+        )
+
+
+def ask_json(model: str, system: str, user: str, schema: dict, max_tokens: int = 4000) -> dict:
+    """Claude'a sorup şemaya uyan JSON döndürür."""
+    params: dict[str, Any] = dict(
+        model=model,
+        max_tokens=max_tokens,
+        system=system,
+        messages=[{"role": "user", "content": user}],
+        output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+    )
+    try:
+        if model == "claude-haiku-5-5":
+            resp = claude().messages.create(**params)
+        else:
+            # Güvenlik sınıflandırıcısı reddederse sunucu tarafında başka modele düşer.
+            resp = claude().beta.messages.create(
+                **params, betas=["server-side-fallback-2026-07-01"], fallbacks="default"
+            )
+    except anthropic.RateLimitError:
+        raise HTTPException(429, "Yapay zekâ şu an yoğun, biraz sonra tekrar dene")
+    except anthropic.APIStatusError as e:
+        log.warning("Claude hatası %s: %s", e.status_code, e.message)
+        raise HTTPException(502, "Yapay zekâ isteği başarısız oldu")
+    except anthropic.APIConnectionError:
+        raise HTTPException(502, "Yapay zekâya bağlanılamadı")
+    _record_spend(getattr(resp, "model", model) or model, resp.usage)
+    if resp.stop_reason == "refusal":
+        raise HTTPException(422, "Yapay zekâ bu isteği yanıtlamadı")
+    text = next((b.text for b in resp.content if b.type == "text"), "")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        log.warning("JSON çözülemedi (stop=%s): %s", resp.stop_reason, text[:200])
+        raise HTTPException(502, "Yapay zekâ yanıtı okunamadı")
+
+
+TITLE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "description": "Yapımın orijinal adı (ilk yayınlandığı dildeki ad)"},
+        "year": {"type": "integer"},
+        "kind": {"type": "string", "enum": ["movie", "series", "anime"]},
+        "imdb_id": {"type": "string", "description": "Biliniyorsa IMDb kimliği (tt...), bilinmiyorsa boş"},
+        "reason": {"type": "string"},
+    },
+    "required": ["name", "year", "kind", "imdb_id", "reason"],
+    "additionalProperties": False,
+}
+
+
+# -------------------------------------------------------------------------- API
+
+app = FastAPI(title="Watch Naphian", docs_url=None, redoc_url=None)
+
+
+class Creds(BaseModel):
+    username: str = Field(min_length=3, max_length=24)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class Register(Creds):
+    access_password: str
+
+
+class AccessCheck(BaseModel):
+    access_password: str
+
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.çğıöşüÇĞİÖŞÜ-]+$")
+
+
+def profile_out(r: sqlite3.Row) -> dict:
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "avatar": f"/avatars/{r['avatar']}" if r["avatar"] else None,
+        "color": r["color"],
+        "is_kid": bool(r["is_kid"]),
+        "onboarded": bool(r["onboarded"]),
+        "favorites": json.loads(r["favorites"] or "{}"),
+    }
+
+
+def profile_public(r: sqlite3.Row | None) -> dict:
+    if not r:
+        return {"id": 0, "name": "Silinmiş profil", "avatar": None, "color": 0}
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "avatar": f"/avatars/{r['avatar']}" if r["avatar"] else None,
+        "color": r["color"],
+    }
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "ai": bool(os.environ.get("ANTHROPIC_API_KEY")), "version": 1}
+
+
+@app.post("/api/access")
+def access(body: AccessCheck):
+    check_access(body.access_password)
+    return {"ok": True}
+
+
+@app.post("/api/register")
+def register(body: Register):
+    check_access(body.access_password)
+    if not USERNAME_RE.match(body.username):
+        raise HTTPException(400, "Kullanıcı adında yalnızca harf, rakam, _ . - olabilir")
+    pw_hash = ph.hash(body.password)
+    try:
+        with db() as c:
+            cur = c.execute(
+                "INSERT INTO accounts (username, pw_hash, created) VALUES (?,?,?)",
+                (body.username, pw_hash, now()),
+            )
+            acc = cur.lastrowid
+            c.execute(
+                "INSERT INTO profiles (account_id, name, color, created) VALUES (?,?,?,?)",
+                (acc, body.username, secrets.randbelow(8), now()),
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Bu kullanıcı adı alınmış")
+    return {"token": new_session(acc), "username": body.username}
+
+
+_login_fail: dict[str, list[float]] = {}
+
+
+@app.post("/api/login")
+def login(body: Creds):
+    key = body.username.lower()
+    fails = [t for t in _login_fail.get(key, []) if t > time.time() - 600]
+    if len(fails) >= 8:
+        raise HTTPException(429, "Çok fazla hatalı deneme, 10 dakika sonra tekrar dene")
+    with db() as c:
+        row = c.execute("SELECT * FROM accounts WHERE username=?", (body.username,)).fetchone()
+    ok = False
+    if row:
+        try:
+            ok = ph.verify(row["pw_hash"], body.password)
+        except VerifyMismatchError:
+            ok = False
+    if not ok:
+        fails.append(time.time())
+        _login_fail[key] = fails
+        raise HTTPException(401, "Kullanıcı adı ya da şifre yanlış")
+    _login_fail.pop(key, None)
+    if ph.check_needs_rehash(row["pw_hash"]):
+        with db() as c:
+            c.execute("UPDATE accounts SET pw_hash=? WHERE id=?", (ph.hash(body.password), row["id"]))
+    return {"token": new_session(row["id"]), "username": row["username"]}
+
+
+@app.post("/api/logout")
+def logout(authorization: str = Header(default="")):
+    if authorization.lower().startswith("bearer "):
+        with db() as c:
+            c.execute("DELETE FROM sessions WHERE token_hash=?", (_hash_token(authorization[7:].strip()),))
+    return {"ok": True}
+
+
+class ChangePw(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+@app.post("/api/password")
+def change_password(body: ChangePw, acc: int = Depends(current_account)):
+    with db() as c:
+        row = c.execute("SELECT pw_hash FROM accounts WHERE id=?", (acc,)).fetchone()
+    try:
+        ph.verify(row["pw_hash"], body.old_password)
+    except VerifyMismatchError:
+        raise HTTPException(403, "Eski şifre yanlış")
+    with db() as c:
+        c.execute("UPDATE accounts SET pw_hash=? WHERE id=?", (ph.hash(body.new_password), acc))
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(acc: int = Depends(current_account)):
+    with db() as c:
+        a = c.execute("SELECT username FROM accounts WHERE id=?", (acc,)).fetchone()
+        ps = c.execute("SELECT * FROM profiles WHERE account_id=? ORDER BY id", (acc,)).fetchall()
+    return {"username": a["username"], "profiles": [profile_out(p) for p in ps], "max_profiles": MAX_PROFILES}
+
+
+# ---------------------------------------------------------------------- Profiles
+
+
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=1, max_length=20)
+    color: int = 0
+    is_kid: bool = False
+
+
+class ProfilePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=20)
+    color: int | None = None
+    is_kid: bool | None = None
+
+
+@app.post("/api/profiles")
+def create_profile(body: ProfileIn, acc: int = Depends(current_account)):
+    with db() as c:
+        n = c.execute("SELECT COUNT(*) FROM profiles WHERE account_id=?", (acc,)).fetchone()[0]
+        if n >= MAX_PROFILES:
+            raise HTTPException(400, f"Bir hesapta en fazla {MAX_PROFILES} profil olabilir")
+        cur = c.execute(
+            "INSERT INTO profiles (account_id, name, color, is_kid, created) VALUES (?,?,?,?,?)",
+            (acc, body.name.strip(), body.color % 8, int(body.is_kid), now()),
+        )
+        row = c.execute("SELECT * FROM profiles WHERE id=?", (cur.lastrowid,)).fetchone()
+    return profile_out(row)
+
+
+@app.patch("/api/profiles/{pid}")
+def patch_profile(pid: int, body: ProfilePatch, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    with db() as c:
+        if body.name is not None:
+            c.execute("UPDATE profiles SET name=? WHERE id=?", (body.name.strip(), pid))
+        if body.color is not None:
+            c.execute("UPDATE profiles SET color=? WHERE id=?", (body.color % 8, pid))
+        if body.is_kid is not None:
+            c.execute("UPDATE profiles SET is_kid=? WHERE id=?", (int(body.is_kid), pid))
+        row = c.execute("SELECT * FROM profiles WHERE id=?", (pid,)).fetchone()
+    return profile_out(row)
+
+
+@app.delete("/api/profiles/{pid}")
+def delete_profile(pid: int, acc: int = Depends(current_account)):
+    p = own_profile(acc, pid)
+    with db() as c:
+        n = c.execute("SELECT COUNT(*) FROM profiles WHERE account_id=?", (acc,)).fetchone()[0]
+        if n <= 1:
+            raise HTTPException(400, "Son profil silinemez")
+        c.execute("DELETE FROM profiles WHERE id=?", (pid,))
+    if p["avatar"]:
+        (AVATAR_DIR / p["avatar"]).unlink(missing_ok=True)
+    return {"ok": True}
+
+
+@app.post("/api/profiles/{pid}/avatar")
+async def upload_avatar(pid: int, file: UploadFile = File(...), acc: int = Depends(current_account)):
+    p = own_profile(acc, pid)
+    raw = await file.read(8 * 1024 * 1024 + 1)
+    if len(raw) > 8 * 1024 * 1024:
+        raise HTTPException(413, "Resim 8 MB'tan büyük olamaz")
+    try:
+        img = Image.open(io.BytesIO(raw))
+        img = img.convert("RGB")
+    except Exception:
+        raise HTTPException(400, "Resim okunamadı (PNG, JPG ya da WEBP olmalı)")
+    w, h = img.size
+    s = min(w, h)
+    img = img.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s)).resize((256, 256))
+    name = f"{pid}_{secrets.token_hex(6)}.jpg"
+    img.save(AVATAR_DIR / name, "JPEG", quality=88)
+    with db() as c:
+        c.execute("UPDATE profiles SET avatar=? WHERE id=?", (name, pid))
+        row = c.execute("SELECT * FROM profiles WHERE id=?", (pid,)).fetchone()
+    if p["avatar"]:
+        (AVATAR_DIR / p["avatar"]).unlink(missing_ok=True)
+    return profile_out(row)
+
+
+@app.get("/avatars/{name}")
+def avatar(name: str):
+    if not re.fullmatch(r"[0-9]+_[0-9a-f]+\.jpg", name):
+        raise HTTPException(404)
+    path = AVATAR_DIR / name
+    if not path.exists():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800"})
+
+
+class FavItem(BaseModel):
+    id: str = Field(max_length=64)
+    name: str = Field(max_length=200)
+    year: str | None = Field(default=None, max_length=16)
+    poster: str | None = Field(default=None, max_length=500)
+
+
+class Favorites(BaseModel):
+    movie: list[FavItem] = Field(default_factory=list, max_length=10)
+    series: list[FavItem] = Field(default_factory=list, max_length=10)
+    anime: list[FavItem] = Field(default_factory=list, max_length=10)
+    skipped: list[str] = Field(default_factory=list, max_length=3)
+
+
+@app.put("/api/profiles/{pid}/favorites")
+def set_favorites(pid: int, body: Favorites, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    with db() as c:
+        c.execute(
+            "UPDATE profiles SET favorites=?, onboarded=1, recs=NULL, recs_at=0 WHERE id=?",
+            (body.model_dump_json(), pid),
+        )
+        row = c.execute("SELECT * FROM profiles WHERE id=?", (pid,)).fetchone()
+    return profile_out(row)
+
+
+# ----------------------------------------------------------------------- History
+
+
+class HistoryIn(BaseModel):
+    key: str = Field(max_length=200)
+    data: dict
+
+
+@app.get("/api/profiles/{pid}/history")
+def get_history(pid: int, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    with db() as c:
+        rows = c.execute(
+            "SELECT data FROM history WHERE profile_id=? ORDER BY updated DESC LIMIT 200", (pid,)
+        ).fetchall()
+    return [json.loads(r["data"]) for r in rows]
+
+
+@app.put("/api/profiles/{pid}/history")
+def put_history(pid: int, body: HistoryIn, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    data = json.dumps(body.data)
+    if len(data) > 8000:
+        raise HTTPException(413, "Kayıt çok büyük")
+    with db() as c:
+        c.execute(
+            "INSERT INTO history VALUES (?,?,?,?) ON CONFLICT(profile_id,key) DO UPDATE SET data=?, updated=?",
+            (pid, body.key, data, now(), data, now()),
+        )
+    return {"ok": True}
+
+
+@app.delete("/api/profiles/{pid}/history/{key:path}")
+def del_history(pid: int, key: str, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    with db() as c:
+        c.execute("DELETE FROM history WHERE profile_id=? AND key=?", (pid, key))
+    return {"ok": True}
+
+
+# -------------------------------------------------------- Beğeni / sonra izle
+
+
+class MarkIn(BaseModel):
+    name: str = Field(max_length=200)
+    kind: str = Field(max_length=16)
+    poster: str | None = Field(default=None, max_length=500)
+    year: str | None = Field(default=None, max_length=16)
+
+
+def _list_ok(lst: str) -> str:
+    if lst not in ("like", "later"):
+        raise HTTPException(404)
+    return lst
+
+
+@app.get("/api/profiles/{pid}/marks/{lst}")
+def get_marks(pid: int, lst: str, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    with db() as c:
+        rows = c.execute(
+            "SELECT title_id, data FROM marks WHERE profile_id=? AND list=? ORDER BY created DESC",
+            (pid, _list_ok(lst)),
+        ).fetchall()
+    return [{"id": r["title_id"], **json.loads(r["data"])} for r in rows]
+
+
+@app.put("/api/profiles/{pid}/marks/{lst}/{title_id}")
+def put_mark(pid: int, lst: str, title_id: str, body: MarkIn, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    with db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO marks VALUES (?,?,?,?,?)",
+            (pid, _list_ok(lst), title_id[:64], body.model_dump_json(), now()),
+        )
+    return {"ok": True}
+
+
+@app.delete("/api/profiles/{pid}/marks/{lst}/{title_id}")
+def del_mark(pid: int, lst: str, title_id: str, acc: int = Depends(current_account)):
+    own_profile(acc, pid)
+    with db() as c:
+        c.execute(
+            "DELETE FROM marks WHERE profile_id=? AND list=? AND title_id=?", (pid, _list_ok(lst), title_id)
+        )
+    return {"ok": True}
+
+
+@app.get("/api/titles/{title_id}/social")
+def title_social(title_id: str, profile: int = 0, acc: int = Depends(current_account)):
+    """Detay sayfası için: beğeni sayısı, bu profilin işaretleri, yorumlar."""
+    with db() as c:
+        likes = c.execute(
+            "SELECT COUNT(*) FROM marks WHERE list='like' AND title_id=?", (title_id,)
+        ).fetchone()[0]
+        mine = set()
+        if profile:
+            own_profile(acc, profile)
+            mine = {
+                r["list"]
+                for r in c.execute(
+                    "SELECT list FROM marks WHERE profile_id=? AND title_id=?", (profile, title_id)
+                ).fetchall()
+            }
+    return {"likes": likes, "liked": "like" in mine, "later": "later" in mine, "comments": _comments(title_id)}
+
+
+# ---------------------------------------------------------------------- Yorumlar
+
+
+class CommentIn(BaseModel):
+    profile_id: int
+    text: str = Field(min_length=1, max_length=1000)
+
+
+def _comments(title_id: str) -> list[dict]:
+    with db() as c:
+        rows = c.execute(
+            "SELECT c.id, c.text, c.created, p.id AS pid, p.name, p.avatar, p.color "
+            "FROM comments c LEFT JOIN profiles p ON p.id=c.profile_id WHERE c.title_id=? "
+            "ORDER BY c.id DESC LIMIT 200",
+            (title_id,),
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "text": r["text"],
+            "created": r["created"],
+            "author": {
+                "id": r["pid"] or 0,
+                "name": r["name"] or "Silinmiş profil",
+                "avatar": f"/avatars/{r['avatar']}" if r["avatar"] else None,
+                "color": r["color"] or 0,
+            },
+        }
+        for r in rows
+    ]
+
+
+@app.get("/api/titles/{title_id}/comments")
+def get_comments(title_id: str, acc: int = Depends(current_account)):
+    return _comments(title_id)
+
+
+@app.post("/api/titles/{title_id}/comments")
+def post_comment(title_id: str, body: CommentIn, acc: int = Depends(current_account)):
+    own_profile(acc, body.profile_id)
+    with db() as c:
+        recent = c.execute(
+            "SELECT COUNT(*) FROM comments WHERE profile_id=? AND created>?", (body.profile_id, now() - 60)
+        ).fetchone()[0]
+        if recent >= 5:
+            raise HTTPException(429, "Biraz yavaş, bir dakika bekle")
+        c.execute(
+            "INSERT INTO comments (title_id, profile_id, text, created) VALUES (?,?,?,?)",
+            (title_id[:64], body.profile_id, body.text.strip(), now()),
+        )
+    return _comments(title_id)
+
+
+@app.delete("/api/comments/{cid}")
+def delete_comment(cid: int, acc: int = Depends(current_account)):
+    with db() as c:
+        row = c.execute(
+            "SELECT c.id FROM comments c JOIN profiles p ON p.id=c.profile_id WHERE c.id=? AND p.account_id=?",
+            (cid, acc),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Yorum bulunamadı")
+        c.execute("DELETE FROM comments WHERE id=?", (cid,))
+    return {"ok": True}
+
+
+# -------------------------------------------------------------------------- Chat
+
+
+class ChatIn(BaseModel):
+    profile_id: int
+    text: str = Field(min_length=1, max_length=1000)
+    room: str = Field(default="genel", max_length=32)
+
+
+@app.get("/api/chat")
+def get_chat(room: str = "genel", after: int = 0, acc: int = Depends(current_account)):
+    with db() as c:
+        if after:
+            rows = c.execute(
+                "SELECT c.*, p.name, p.avatar, p.color, p.id AS pid FROM chat c LEFT JOIN profiles p "
+                "ON p.id=c.profile_id WHERE c.room=? AND c.id>? ORDER BY c.id LIMIT 200",
+                (room, after),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM (SELECT c.*, p.name, p.avatar, p.color, p.id AS pid FROM chat c "
+                "LEFT JOIN profiles p ON p.id=c.profile_id WHERE c.room=? ORDER BY c.id DESC LIMIT 100) "
+                "ORDER BY id",
+                (room,),
+            ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "text": r["text"],
+            "created": r["created"],
+            "author": {
+                "id": r["pid"] or 0,
+                "name": r["name"] or "Silinmiş profil",
+                "avatar": f"/avatars/{r['avatar']}" if r["avatar"] else None,
+                "color": r["color"] or 0,
+            },
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/chat")
+def post_chat(body: ChatIn, acc: int = Depends(current_account)):
+    own_profile(acc, body.profile_id)
+    with db() as c:
+        recent = c.execute(
+            "SELECT COUNT(*) FROM chat WHERE profile_id=? AND created>?", (body.profile_id, now() - 10)
+        ).fetchone()[0]
+        if recent >= 5:
+            raise HTTPException(429, "Çok hızlı yazıyorsun, birkaç saniye bekle")
+        cur = c.execute(
+            "INSERT INTO chat (room, profile_id, text, created) VALUES (?,?,?,?)",
+            (body.room, body.profile_id, body.text.strip(), now()),
+        )
+    return {"id": cur.lastrowid}
+
+
+# ------------------------------------------------------------------- AI: öneri
+
+RECS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rows": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Türkçe kategori adı, ör. Bilim Kurgu"},
+                    "items": {"type": "array", "items": TITLE_SCHEMA},
+                },
+                "required": ["title", "items"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["rows"],
+    "additionalProperties": False,
+}
+
+RECS_SYSTEM = (
+    "Sen bir film, dizi ve anime öneri uzmanısın. Kullanıcının sevdiği yapımlara ve izleme "
+    "geçmişine bakıp ona özel öneriler hazırlarsın. Öneriler türlere göre kategorilere ayrılır "
+    "(ör. Bilim Kurgu, Komedi, Gerilim, Türk Dizileri, Anime). Her kategoride 10-12 yapım olsun, "
+    "toplam 5-7 kategori. Kullanıcının zaten sevdiği ya da izlediği yapımları önerme. "
+    "Kullanıcının atladığı türden (ör. anime) yapım önerme. Yapım adlarını orijinal adıyla yaz "
+    "(Türk yapımı ise Türkçe adı, Japon animesi ise yaygın romanize adı). "
+    "Gerçekten var olan, yaygın bilinen yapımlar seç. Gerekçeler kısa ve Türkçe olsun."
+)
+
+
+@app.get("/api/profiles/{pid}/recommendations")
+def recommendations(pid: int, refresh: bool = False, acc: int = Depends(current_account)):
+    p = own_profile(acc, pid)
+    if p["recs"] and not refresh and p["recs_at"] > now() - 86400:
+        return json.loads(p["recs"])
+    fav = json.loads(p["favorites"] or "{}")
+    with db() as c:
+        hist = c.execute(
+            "SELECT data FROM history WHERE profile_id=? ORDER BY updated DESC LIMIT 30", (pid,)
+        ).fetchall()
+        liked = c.execute(
+            "SELECT data FROM marks WHERE profile_id=? AND list='like' ORDER BY created DESC LIMIT 30", (pid,)
+        ).fetchall()
+    watched = sorted({json.loads(h["data"]).get("title", "") for h in hist} - {""})
+    likes = [json.loads(m["data"]).get("name", "") for m in liked]
+    if not any(fav.get(k) for k in ("movie", "series", "anime")) and not watched and not likes:
+        return {"rows": [], "generated": now()}
+    take_quota(acc, "recs")
+
+    def names(k: str) -> str:
+        return ", ".join(f"{i['name']} ({i.get('year') or '?'})" for i in fav.get(k, [])) or "-"
+
+    prompt = (
+        f"Sevdiği filmler: {names('movie')}\n"
+        f"Sevdiği diziler: {names('series')}\n"
+        f"Sevdiği animeler: {names('anime')}\n"
+        f"Atladığı türler: {', '.join(fav.get('skipped', [])) or '-'}\n"
+        f"Beğendikleri: {', '.join(likes) or '-'}\n"
+        f"Son izledikleri: {', '.join(watched) or '-'}\n"
+        f"Çocuk profili: {'evet' if p['is_kid'] else 'hayır'}"
+    )
+    data = ask_json(MODEL_SMART, RECS_SYSTEM, prompt, RECS_SCHEMA, max_tokens=8000)
+    data["generated"] = now()
+    with db() as c:
+        c.execute("UPDATE profiles SET recs=?, recs_at=? WHERE id=?", (json.dumps(data), now(), pid))
+    return data
+
+
+# -------------------------------------------------------- AI: İsimsiz Anlatım
+
+DESCRIBE_SCHEMA = {
+    "type": "object",
+    "properties": {"results": {"type": "array", "items": TITLE_SCHEMA}},
+    "required": ["results"],
+    "additionalProperties": False,
+}
+
+DESCRIBE_SYSTEM = (
+    "Kullanıcı adını hatırlamadığı bir film, dizi ya da animeyi anlatıyor. Anlatıma en çok uyan "
+    "yapımları en olası olandan başlayarak sırala (en fazla 8). Anlatım kısa ya da belirsizse yine "
+    "de en olası adayları ver. Her yapımın orijinal adını (ilk yayınlandığı dildeki ad; Türk "
+    "yapımlarında Türkçe ad), yılını, türünü ve biliyorsan IMDb kimliğini yaz. Gerekçe tek kısa "
+    "Türkçe cümle olsun ve anlatımdaki hangi ayrıntının eşleştiğini söylesin. Uydurma yapım yazma."
+)
+
+
+class DescribeIn(BaseModel):
+    text: str = Field(min_length=3, max_length=2000)
+    kind: str | None = None  # movie / series / anime filtre ipucu
+
+
+@app.post("/api/ai/describe")
+def describe(body: DescribeIn, acc: int = Depends(current_account)):
+    take_quota(acc, "describe")
+    hint = {"movie": " (film arıyor)", "series": " (dizi arıyor)", "anime": " (anime arıyor)"}.get(
+        body.kind or "", ""
+    )
+    return ask_json(MODEL_SMART, DESCRIBE_SYSTEM, body.text.strip() + hint, DESCRIBE_SCHEMA, max_tokens=3000)
+
+
+# ---------------------------------------------------- AI: altyazı çevirisi
+
+TRANSLATE_SCHEMA = {
+    "type": "object",
+    "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+    "required": ["lines"],
+    "additionalProperties": False,
+}
+
+TRANSLATE_SYSTEM = (
+    "Sen profesyonel bir altyazı çevirmenisin. Sana numaralı altyazı satırları verilir; her birini "
+    "doğal, akıcı, günlük konuşma Türkçesine çevir. Satır sayısını ve sırasını AYNEN koru: çıktıdaki "
+    "lines dizisi girdideki satır sayısı kadar eleman içermeli, her eleman aynı numaralı satırın "
+    "çevirisi olmalı (numarayı yazma). Satır içindeki satır sonlarını \\n olarak koru. Özel isimleri "
+    "çevirme. Küfür ve argoyu yumuşatmadan karşılığıyla çevir. Şarkı sözleri ve efekt notları da çevrilir."
+)
+
+
+class TranslateIn(BaseModel):
+    lines: list[str] = Field(min_length=1, max_length=60)
+    title: str | None = Field(default=None, max_length=200)
+    source_lang: str | None = Field(default=None, max_length=16)
+
+
+@app.post("/api/ai/translate")
+def translate(body: TranslateIn, acc: int = Depends(current_account)):
+    """Altyazı satırlarını Türkçeye çevirir. Oynatıcı dosyayı ~40 satırlık parçalar halinde gönderir.
+    Aynı parça daha önce çevrildiyse önbellekten döner (kota harcanmaz)."""
+    key = hashlib.sha256(json.dumps(body.lines, ensure_ascii=False).encode()).hexdigest()
+    with db() as c:
+        hit = c.execute("SELECT data FROM translations WHERE hash=?", (key,)).fetchone()
+    if hit:
+        return {"lines": json.loads(hit["data"]), "cached": True}
+    take_quota(acc, "translate")
+    numbered = "\n".join(str(i + 1) + ". " + ln.replace("\n", "\\n") for i, ln in enumerate(body.lines))
+    ctx = f"Yapım: {body.title}\n" if body.title else ""
+    out = ask_json(MODEL_FAST, TRANSLATE_SYSTEM, f"{ctx}{len(body.lines)} satır:\n{numbered}", TRANSLATE_SCHEMA, 8000)
+    lines = [s.replace("\\n", "\n") for s in out.get("lines", [])]
+    if len(lines) != len(body.lines):
+        # Satır sayısı tutmadıysa eksikleri orijinalle doldur, fazlaları at.
+        lines = (lines + body.lines[len(lines):])[: len(body.lines)]
+    else:
+        with db() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO translations VALUES (?,?,?)",
+                (key, json.dumps(lines, ensure_ascii=False), now()),
+            )
+    return {"lines": lines, "cached": False}
+
+
+@app.get("/api/ai/usage")
+def ai_usage(acc: int = Depends(current_account)):
+    with db() as c:
+        rows = c.execute("SELECT kind, count FROM usage WHERE account_id=? AND day=?", (acc, today())).fetchall()
+    used = {r["kind"]: r["count"] for r in rows}
+    return {k: {"used": used.get(k, 0), "limit": v} for k, v in LIMITS.items()}
+
+
+# ------------------------------------------- Oynatıcı için: tam SRT çevirisi
+
+_SRT_TIME = re.compile(r"^\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}")
+
+
+def parse_srt(srt: str) -> list[tuple[str, str]]:
+    """SRT'yi (zaman satırı, metin) çiftlerine ayırır. Numaralar yeniden üretilir."""
+    srt = srt.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿")
+    cues: list[tuple[str, str]] = []
+    for block in re.split(r"\n\s*\n", srt):
+        lines = [ln for ln in block.split("\n")]
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        idx = next((i for i, ln in enumerate(lines[:3]) if _SRT_TIME.match(ln)), None)
+        if idx is None:
+            continue
+        cues.append((lines[idx].strip(), "\n".join(lines[idx + 1 :]).strip()))
+    return cues
+
+
+class SrtIn(BaseModel):
+    srt: str = Field(min_length=1, max_length=2_000_000)
+    target: str = "tr"
+    title: str | None = Field(default=None, max_length=200)
+
+
+@app.post("/v1/subs/translate")
+def translate_srt(body: SrtIn, acc: int = Depends(current_account)):
+    """Tam .srt dosyasını Türkçeye çevirir; zaman kodları ve cue sayısı korunur.
+    Sunucu 40 satırlık parçalara bölüp paralel çevirir, her parça önbelleğe alınır."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if body.target != "tr":
+        raise HTTPException(400, "Şimdilik yalnızca Türkçe destekleniyor")
+    cues = parse_srt(body.srt)
+    if not cues:
+        raise HTTPException(400, "Altyazı dosyası okunamadı")
+    if len(cues) > 6000:
+        raise HTTPException(413, "Altyazı çok uzun")
+    texts = [t for _, t in cues]
+    chunks = [texts[i : i + 40] for i in range(0, len(texts), 40)]
+
+    def run(chunk: list[str]) -> list[str]:
+        # Boş satırları göndermeden çevir
+        idx = [i for i, t in enumerate(chunk) if t.strip()]
+        if not idx:
+            return chunk
+        res = translate(TranslateIn(lines=[chunk[i] for i in idx], title=body.title), acc)["lines"]
+        out = list(chunk)
+        for i, t in zip(idx, res):
+            out[i] = t
+        return out
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        done = list(pool.map(run, chunks))
+    translated = [t for ch in done for t in ch]
+    parts = [f"{n}\n{tm}\n{tx}\n" for n, ((tm, _), tx) in enumerate(zip(cues, translated), start=1)]
+    return {"srt": "\n".join(parts)}
+
+
+from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_req, exc: HTTPException):
+    msg = exc.detail if isinstance(exc.detail, str) else "Hata"
+    return JSONResponse({"error": msg, "detail": msg}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_req, exc: RequestValidationError):
+    return JSONResponse({"error": "Geçersiz istek", "detail": "Geçersiz istek"}, status_code=422)

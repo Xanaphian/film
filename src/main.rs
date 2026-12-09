@@ -1,6 +1,8 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod app;
+mod backend;
+mod social;
 mod catalog;
 mod config;
 mod http;
@@ -8,11 +10,15 @@ mod play;
 mod player;
 mod skip;
 mod sources;
+mod sports;
 mod subs;
 mod torbox;
 mod updater;
 mod history;
 mod theme;
+mod tmdb;
+mod downloads;
+mod local;
 
 fn app_icon() -> egui::IconData {
     let img = image::load_from_memory(include_bytes!("../assets/logo.png"))

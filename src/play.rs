@@ -47,10 +47,15 @@ pub fn pick_file<'a>(files: &'a [TbFile], target: &Target, hint: Option<&str>) -
             format!(r"(?i)s0*{s}[ ._-]*e0*{ep}(\D|$)"),
             format!(r"(?i)(\D|^)0*{s}x0*{ep}(\D|$)"),
         ];
-        if target.kitsu.is_some() {
-            let (_, aep) = target.kitsu.as_ref().unwrap();
-            pats.push(format!(r"(?i)(e|ep|episode|-|\s)[ ._]*0*{aep}(v\d)?(\D|$)"));
-            pats.push(format!(r"(?i)\[0*{aep}\]"));
+        if let Some((_, aep)) = &target.kitsu {
+            // Anime paketleri çoğunlukla mutlak numara kullanır ("One Piece - 0054").
+            // IMDb sezon numarası (S04E07) farklı olduğundan mutlak numara önce denenir.
+            let abs = vec![
+                format!(r"(?i)(\se|\sep|episode|\s-|^)[ ._]*0*{aep}(v\d)?(\D|$)"),
+                format!(r"(?i)\[0*{aep}(v\d)?\]"),
+                format!(r"(?i)(e|ep|episode|-|\s)[ ._]*0*{aep}(v\d)?(\D|$)"),
+            ];
+            pats = abs.into_iter().chain(pats).collect();
         }
         for p in pats {
             let re = Regex::new(&p).ok()?;
@@ -317,6 +322,53 @@ pub fn play_file(
     run_player(cfg, &url, &name, &[], opts, cancel, &emit, String::new(), Some(name.clone()), vec![])
 }
 
+/// İndirme için: kaynağı TorBox'a ekler, hazır olmasını bekler ve dosyanın
+/// doğrudan linkini döndürür (link, dosya adı, boyut).
+pub fn resolve_link(
+    tb: &TorBox,
+    target: &Target,
+    source: &Source,
+    cancel: &AtomicBool,
+    status: impl Fn(String),
+) -> Result<(String, String, u64), String> {
+    status("TorBox'a ekleniyor…".into());
+    let id = tb.add_magnet(&source.magnet(), &source.hash)?;
+    let start = Instant::now();
+    let torrent = loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("İptal edildi".into());
+        }
+        let t = tb.torrent(id)?;
+        if t.ready() && !t.files.is_empty() {
+            break t;
+        }
+        let pct = if t.progress <= 1.0 { t.progress * 100.0 } else { t.progress };
+        status(format!("TorBox hazırlıyor · %{pct:.0}"));
+        if start.elapsed() > Duration::from_secs(60 * 60) {
+            return Err("TorBox 1 saatte hazırlayamadı".into());
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    };
+    let file = pick_file(&torrent.files, target, source.filename.as_deref()).ok_or("Torrentte video dosyası yok")?;
+    let url = tb.stream_link(id, file.id)?;
+    Ok((url, base_name(file), file.size))
+}
+
+/// İndirilmiş (yerel) bir dosyayı oynat.
+pub fn play_local(
+    cfg: &Config,
+    path: &std::path::Path,
+    title: &str,
+    subs: &[std::path::PathBuf],
+    opts: PlayOptions,
+    cancel: Arc<AtomicBool>,
+    emit: impl Fn(Event),
+) -> Result<Outcome, String> {
+    let url = path.to_string_lossy().to_string();
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string());
+    run_player(cfg, &url, title, subs, opts, cancel, &emit, String::new(), name, vec![])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +395,17 @@ mod tests {
     fn picks_largest_for_movie() {
         let files = vec![f(0, "Movie.mkv", 50_000), f(1, "Movie.srt", 10), f(2, "Extras.mkv", 900)];
         assert_eq!(pick_file(&files, &Target::default(), None).unwrap().id, 0);
+    }
+
+    #[test]
+    fn anime_batch_uses_absolute_number() {
+        let files = vec![
+            f(0, "One Piece/[AT] One Piece - 0007 [1080p].mkv", 500),
+            f(1, "One Piece/[AT] One Piece - 0054 [1080p].mkv", 400),
+        ];
+        // Kitsu 54. bölüm = IMDb S04E07
+        let t = Target { season: Some(4), episode: Some(7), kitsu: Some(("12".into(), 54)), ..Default::default() };
+        assert_eq!(pick_file(&files, &t, None).unwrap().id, 1);
     }
 
     #[test]

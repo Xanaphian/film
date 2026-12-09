@@ -1,0 +1,412 @@
+//! Watch Naphian sunucusu: hesaplar, profiller, geçmiş, beğeniler, yorumlar,
+//! sohbet ve yapay zekâ (öneriler, İsimsiz Anlatım, altyazı çevirisi).
+//!
+//! Claude anahtarı uygulamada yoktur; uygulama yalnızca kendi sunucumuzla
+//! konuşur ve oturum jetonunu (token) kullanıcının veri klasöründe saklar.
+
+use crate::config::{Config, DEFAULT_BACKEND};
+use crate::http::{Result, CLIENT};
+use once_cell::sync::Lazy;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::RwLock;
+use std::time::Duration;
+
+/// Diskte saklanan oturum bilgisi
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    /// Ortak giriş şifresi bir kez doğru girildi mi
+    pub access_ok: bool,
+    /// Kayıt sırasında sunucuya gönderilen ortak giriş şifresi
+    pub access_password: String,
+    pub token: String,
+    pub username: String,
+    /// Son seçilen profil
+    pub profile_id: i64,
+}
+
+static SESSION: Lazy<RwLock<Session>> = Lazy::new(|| RwLock::new(load_session()));
+static BASE: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(DEFAULT_BACKEND.to_string()));
+
+fn session_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("app", "torbank", "torbank").map(|d| d.data_dir().join("session.json"))
+}
+
+fn load_session() -> Session {
+    session_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn session() -> Session {
+    SESSION.read().map(|s| s.clone()).unwrap_or_default()
+}
+
+pub fn update_session(f: impl FnOnce(&mut Session)) {
+    if let Ok(mut s) = SESSION.write() {
+        f(&mut s);
+        if let Some(p) = session_path() {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(txt) = serde_json::to_string_pretty(&*s) {
+                let _ = std::fs::write(p, txt);
+            }
+        }
+    }
+}
+
+/// Oturum jetonu (giriş yapılmadıysa boş)
+pub fn token() -> String {
+    session().token
+}
+
+pub fn set_base(cfg: &Config) {
+    if let Ok(mut b) = BASE.write() {
+        *b = cfg.backend().trim_end_matches('/').to_string();
+    }
+}
+
+pub fn base_url() -> String {
+    BASE.read().map(|b| b.clone()).unwrap_or_else(|_| DEFAULT_BACKEND.to_string())
+}
+
+/// Sunucudaki göreli yolu (ör. /avatars/1.jpg) tam adrese çevirir.
+pub fn abs_url(path: &str) -> String {
+    if path.starts_with("http") {
+        path.to_string()
+    } else {
+        format!("{}{}", base_url(), path)
+    }
+}
+
+// ------------------------------------------------------------------ HTTP
+
+fn friendly(status: u16, v: &Value) -> String {
+    let msg = v
+        .get("error")
+        .or_else(|| v.get("detail"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match (status, msg) {
+        (_, Some(m)) => m,
+        (401, None) => "Giriş yapmalısın".into(),
+        (429, None) => "Çok fazla istek, biraz sonra tekrar dene".into(),
+        (s, None) => format!("Sunucu hatası ({s})"),
+    }
+}
+
+fn send(req: reqwest::blocking::RequestBuilder) -> Result<Value> {
+    let tok = token();
+    let req = if tok.is_empty() { req } else { req.bearer_auth(tok) };
+    let resp = req.send().map_err(|e| {
+        if e.is_timeout() {
+            "Sunucu yanıt vermedi (zaman aşımı)".to_string()
+        } else {
+            "Watch Naphian sunucusuna bağlanılamadı".to_string()
+        }
+    })?;
+    let status = resp.status().as_u16();
+    let text = resp.text().unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        if status == 401 && !token().is_empty() {
+            // Oturum düştü: tekrar giriş istenir
+            update_session(|s| s.token.clear());
+        }
+        return Err(friendly(status, &v));
+    }
+    Ok(v)
+}
+
+fn url(path: &str) -> String {
+    format!("{}{}", base_url(), path)
+}
+
+fn get(path: &str) -> Result<Value> {
+    send(CLIENT.get(url(path)))
+}
+
+fn post(path: &str, body: Value) -> Result<Value> {
+    send(CLIENT.post(url(path)).json(&body))
+}
+
+fn put(path: &str, body: Value) -> Result<Value> {
+    send(CLIENT.put(url(path)).json(&body))
+}
+
+fn patch(path: &str, body: Value) -> Result<Value> {
+    send(CLIENT.patch(url(path)).json(&body))
+}
+
+fn delete(path: &str) -> Result<Value> {
+    send(CLIENT.delete(url(path)))
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| format!("Sunucu yanıtı okunamadı: {e}"))
+}
+
+// ----------------------------------------------------------------- Tipler
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FavItem {
+    pub id: String,
+    pub name: String,
+    pub year: Option<String>,
+    pub poster: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Favorites {
+    pub movie: Vec<FavItem>,
+    pub series: Vec<FavItem>,
+    pub anime: Vec<FavItem>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub id: i64,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub color: u8,
+    pub is_kid: bool,
+    pub onboarded: bool,
+    pub favorites: Favorites,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Me {
+    pub username: String,
+    pub profiles: Vec<Profile>,
+    pub max_profiles: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Author {
+    pub id: i64,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub color: u8,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Comment {
+    pub id: i64,
+    pub text: String,
+    pub created: i64,
+    pub author: Author,
+}
+
+/// Sohbet mesajı da aynı şekle sahip
+pub type ChatMsg = Comment;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Social {
+    pub likes: i64,
+    pub liked: bool,
+    pub later: bool,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mark {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub poster: Option<String>,
+    pub year: Option<String>,
+}
+
+/// Yapay zekânın önerdiği yapım (katalogda adıyla aranıp eşlenir)
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AiTitle {
+    pub name: String,
+    pub year: i64,
+    pub kind: String,
+    pub imdb_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RecRow {
+    pub title: String,
+    pub items: Vec<AiTitle>,
+}
+
+// ------------------------------------------------------------ Hesap
+
+pub fn check_access(pw: &str) -> Result<()> {
+    post("/api/access", json!({ "access_password": pw })).map(|_| ())
+}
+
+fn store_login(v: Value) -> Result<()> {
+    let tok = v.get("token").and_then(Value::as_str).unwrap_or_default().to_string();
+    let user = v.get("username").and_then(Value::as_str).unwrap_or_default().to_string();
+    if tok.is_empty() {
+        return Err("Sunucu oturum açmadı".into());
+    }
+    update_session(|s| {
+        s.access_ok = true;
+        s.token = tok;
+        if s.username != user {
+            s.profile_id = 0;
+        }
+        s.username = user;
+    });
+    Ok(())
+}
+
+pub fn register(access: &str, username: &str, password: &str) -> Result<()> {
+    let v = post(
+        "/api/register",
+        json!({ "access_password": access, "username": username, "password": password }),
+    )?;
+    store_login(v)
+}
+
+pub fn login(username: &str, password: &str) -> Result<()> {
+    let v = post("/api/login", json!({ "username": username, "password": password }))?;
+    store_login(v)
+}
+
+pub fn logout() {
+    let _ = post("/api/logout", json!({}));
+    update_session(|s| {
+        s.token.clear();
+        s.profile_id = 0;
+    });
+}
+
+pub fn me() -> Result<Me> {
+    parse(get("/api/me")?)
+}
+
+pub fn change_password(old: &str, new: &str) -> Result<()> {
+    post("/api/password", json!({ "old_password": old, "new_password": new })).map(|_| ())
+}
+
+// ---------------------------------------------------------- Profiller
+
+pub fn create_profile(name: &str, color: u8, is_kid: bool) -> Result<Profile> {
+    parse(post("/api/profiles", json!({ "name": name, "color": color, "is_kid": is_kid }))?)
+}
+
+pub fn update_profile(id: i64, name: &str, color: u8, is_kid: bool) -> Result<Profile> {
+    parse(patch(&format!("/api/profiles/{id}"), json!({ "name": name, "color": color, "is_kid": is_kid }))?)
+}
+
+pub fn delete_profile(id: i64) -> Result<()> {
+    delete(&format!("/api/profiles/{id}")).map(|_| ())
+}
+
+pub fn upload_avatar(id: i64, path: &std::path::Path) -> Result<Profile> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Dosya okunamadı: {e}"))?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("Resim 8 MB'tan büyük olamaz".into());
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("avatar.jpg").to_string();
+    let part = reqwest::blocking::multipart::Part::bytes(bytes).file_name(name);
+    let form = reqwest::blocking::multipart::Form::new().part("file", part);
+    parse(send(CLIENT.post(url(&format!("/api/profiles/{id}/avatar"))).multipart(form))?)
+}
+
+pub fn set_favorites(id: i64, fav: &Favorites) -> Result<Profile> {
+    parse(put(&format!("/api/profiles/{id}/favorites"), serde_json::to_value(fav).unwrap_or_default())?)
+}
+
+// ------------------------------------------------------------ Geçmiş
+
+pub fn history(profile: i64) -> Result<Vec<crate::history::Entry>> {
+    let v = get(&format!("/api/profiles/{profile}/history"))?;
+    Ok(v.as_array()
+        .map(|a| a.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect())
+        .unwrap_or_default())
+}
+
+pub fn push_history(profile: i64, e: &crate::history::Entry) -> Result<()> {
+    put(
+        &format!("/api/profiles/{profile}/history"),
+        json!({ "key": e.key, "data": serde_json::to_value(e).unwrap_or_default() }),
+    )
+    .map(|_| ())
+}
+
+pub fn forget_history(profile: i64, key: &str) -> Result<()> {
+    delete(&format!("/api/profiles/{profile}/history/{}", urlencoding::encode(key))).map(|_| ())
+}
+
+// --------------------------------------------------- Beğeni / sonra izle
+
+pub fn marks(profile: i64, list: &str) -> Result<Vec<Mark>> {
+    parse(get(&format!("/api/profiles/{profile}/marks/{list}"))?)
+}
+
+pub fn set_mark(profile: i64, list: &str, m: &Mark, on: bool) -> Result<()> {
+    let path = format!("/api/profiles/{profile}/marks/{list}/{}", urlencoding::encode(&m.id));
+    if on {
+        put(&path, json!({ "name": m.name, "kind": m.kind, "poster": m.poster, "year": m.year })).map(|_| ())
+    } else {
+        delete(&path).map(|_| ())
+    }
+}
+
+pub fn social(title_id: &str, profile: i64) -> Result<Social> {
+    parse(get(&format!("/api/titles/{}/social?profile={profile}", urlencoding::encode(title_id)))?)
+}
+
+pub fn post_comment(title_id: &str, profile: i64, text: &str) -> Result<Vec<Comment>> {
+    parse(post(
+        &format!("/api/titles/{}/comments", urlencoding::encode(title_id)),
+        json!({ "profile_id": profile, "text": text }),
+    )?)
+}
+
+pub fn delete_comment(id: i64) -> Result<()> {
+    delete(&format!("/api/comments/{id}")).map(|_| ())
+}
+
+// --------------------------------------------------------------- Sohbet
+
+pub fn chat(after: i64) -> Result<Vec<ChatMsg>> {
+    parse(get(&format!("/api/chat?room=genel&after={after}"))?)
+}
+
+pub fn send_chat(profile: i64, text: &str) -> Result<()> {
+    post("/api/chat", json!({ "profile_id": profile, "text": text, "room": "genel" })).map(|_| ())
+}
+
+// ------------------------------------------------------------ Yapay zekâ
+
+pub fn describe(text: &str) -> Result<Vec<AiTitle>> {
+    let v = send(
+        CLIENT
+            .post(url("/api/ai/describe"))
+            .timeout(Duration::from_secs(90))
+            .json(&json!({ "text": text })),
+    )?;
+    parse(v.get("results").cloned().unwrap_or(Value::Array(vec![])))
+}
+
+pub fn recommendations(profile: i64, refresh: bool) -> Result<Vec<RecRow>> {
+    let v = send(
+        CLIENT
+            .get(url(&format!("/api/profiles/{profile}/recommendations?refresh={refresh}")))
+            .timeout(Duration::from_secs(150)),
+    )?;
+    parse(v.get("rows").cloned().unwrap_or(Value::Array(vec![])))
+}

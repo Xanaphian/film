@@ -78,6 +78,12 @@ pub struct Meta {
     pub runtime: Option<String>,
     pub imdb_id: Option<String>,
     pub episodes: Vec<Episode>,
+    /// Oyuncular (Cinemeta'dan; TMDB varsa oradan zenginleştirilir)
+    pub cast: Vec<crate::tmdb::CastMember>,
+    /// YouTube fragman kimliği
+    pub trailer: Option<String>,
+    pub tmdb_id: Option<u64>,
+    pub country: Option<String>,
 }
 
 /// "Neyi izliyoruz?" Kaynak ve altyazı aramasında kullanılır.
@@ -147,6 +153,72 @@ fn parse_previews(v: &Value, kind: Kind) -> Vec<Preview> {
         .unwrap_or_default()
 }
 
+/// Bir satırın içerik kaynağı.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Src {
+    /// En çok izlenenler / popüler
+    Top,
+    /// Şu an trend (anime)
+    Trending,
+    /// Türe göre (Cinemeta/Kitsu tür adı: "Sci-Fi", "Comedy"...)
+    Genre(String),
+    Search(String),
+    /// TMDB: orijinal dili verilen popüler yapımlar (ör. "tr")
+    Lang(String),
+}
+
+fn skip_part(skip: usize) -> String {
+    if skip == 0 {
+        String::new()
+    } else {
+        format!("skip={skip}")
+    }
+}
+
+fn extra(parts: &[String]) -> String {
+    let p: Vec<&str> = parts.iter().map(String::as_str).filter(|x| !x.is_empty()).collect();
+    if p.is_empty() {
+        ".json".into()
+    } else {
+        format!("/{}.json", p.join("&"))
+    }
+}
+
+/// Sayfalı katalog: `skip` o ana kadar yüklenmiş öğe sayısı.
+/// Boş liste dönerse listenin sonuna gelinmiştir.
+pub fn feed(kind: Kind, src: &Src, skip: usize) -> Result<Vec<Preview>> {
+    let (host, t) = base(kind);
+    let url = match (kind, src) {
+        (_, Src::Search(q)) => {
+            if skip > 0 {
+                return Ok(vec![]);
+            }
+            return catalog(kind, q);
+        }
+        (_, Src::Lang(lang)) => {
+            let page = skip / 20 + 1;
+            if page > 50 {
+                return Ok(vec![]);
+            }
+            return crate::tmdb::discover(kind != Kind::Movie, lang, page);
+        }
+        (Kind::Anime, Src::Trending) if skip == 0 => format!("{host}/catalog/anime/kitsu-anime-trending.json"),
+        (Kind::Anime, Src::Trending | Src::Top) => {
+            format!("{host}/catalog/anime/kitsu-anime-popular{}", extra(&[skip_part(skip)]))
+        }
+        (Kind::Anime, Src::Genre(g)) => format!(
+            "{host}/catalog/anime/kitsu-anime-popular{}",
+            extra(&[format!("genre={}", urlencoding::encode(g)), skip_part(skip)])
+        ),
+        (_, Src::Top | Src::Trending) => format!("{host}/catalog/{t}/top{}", extra(&[skip_part(skip)])),
+        (_, Src::Genre(g)) => format!(
+            "{host}/catalog/{t}/top{}",
+            extra(&[format!("genre={}", urlencoding::encode(g)), skip_part(skip)])
+        ),
+    };
+    Ok(parse_previews(&get_json(&url)?, kind))
+}
+
 /// Popüler liste ya da arama sonucu.
 pub fn catalog(kind: Kind, query: &str) -> Result<Vec<Preview>> {
     let (host, t) = base(kind);
@@ -163,7 +235,31 @@ pub fn catalog(kind: Kind, query: &str) -> Result<Vec<Preview>> {
     Ok(parse_previews(&get_json(&url)?, kind))
 }
 
+/// "tmdb:movie:123" → Cinemeta'nın anladığı IMDb kimlikli önizleme.
+fn resolve_tmdb(p: &Preview) -> Result<Preview> {
+    let mut parts = p.id.splitn(3, ':').skip(1);
+    let media = parts.next().unwrap_or("movie");
+    let id: u64 = parts.next().and_then(|x| x.parse().ok()).ok_or("Geçersiz kimlik")?;
+    let tv = media == "tv";
+    let imdb = crate::tmdb::imdb_of(id, tv)?.ok_or("Bu yapımın IMDb kimliği yok, kaynak aranamıyor")?;
+    Ok(Preview { id: imdb, stype: if tv { "series".into() } else { "movie".into() }, ..p.clone() })
+}
+
 pub fn meta(p: &Preview) -> Result<Meta> {
+    if p.id.starts_with("tmdb:") {
+        let resolved = resolve_tmdb(p)?;
+        let mut m = meta(&resolved)?;
+        // TMDB'den gelen orijinal isim ve Türkçe özet korunsun
+        m.preview.name = p.name.clone();
+        if let Some(d) = p.description.clone() {
+            m.preview.description = Some(d.clone());
+            m.description = d;
+        }
+        if m.tmdb_id.is_none() {
+            m.tmdb_id = p.id.rsplit(':').next().and_then(|x| x.parse().ok());
+        }
+        return Ok(m);
+    }
     let (host, _) = base(p.kind);
     // Kitsu eklentisi tüm anime detaylarını "anime" tipi altında sunar
     let stype = if p.kind == Kind::Anime { "anime" } else { p.stype.as_str() };
@@ -221,6 +317,36 @@ pub fn meta(p: &Preview) -> Result<Meta> {
     }
     episodes.sort_by_key(|e| (e.season == 0, e.season, e.episode));
 
+    // Oyuncular: Cinemeta bazen TMDB fotoğraflı listeyi (credits_cast) verir, bazen sadece isimleri
+    let mut cast: Vec<crate::tmdb::CastMember> = m
+        .get("credits_cast")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .take(20)
+                .filter_map(|c| {
+                    Some(crate::tmdb::CastMember {
+                        tmdb_id: c.get("id").and_then(Value::as_u64),
+                        name: s(c, "name")?,
+                        character: s(c, "character").unwrap_or_default(),
+                        photo: crate::tmdb::img(s(c, "profile_path"), "w185"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if cast.is_empty() {
+        cast = str_list(m, "cast")
+            .into_iter()
+            .map(|name| crate::tmdb::CastMember { tmdb_id: None, name, character: String::new(), photo: None })
+            .collect();
+    }
+    let trailer = m
+        .get("trailers")
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().find_map(|t| s(t, "source")));
+    let tmdb_id = m.get("moviedb_id").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.parse().ok())));
+
     let mut genres = str_list(m, "genres");
     if genres.is_empty() {
         genres = str_list(m, "genre");
@@ -244,6 +370,10 @@ pub fn meta(p: &Preview) -> Result<Meta> {
         runtime: s(m, "runtime"),
         imdb_id,
         episodes,
+        cast,
+        trailer,
+        tmdb_id,
+        country: s(m, "country"),
     })
 }
 

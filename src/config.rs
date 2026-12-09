@@ -33,9 +33,11 @@ pub struct Config {
     pub max_quality: u32,
     /// Watch Naphian sunucusu (boşsa varsayılan)
     pub backend_url: String,
+    /// TMDB anahtarı (boşsa derlemeye gömülü olan kullanılır)
+    pub tmdb_key: String,
 }
 
-pub const DEFAULT_BACKEND: &str = "https://film.45-87-173-18.sslip.io";
+pub const DEFAULT_BACKEND: &str = "https://film.xanaphian.com";
 
 pub const SUB_SCALES: [f32; 4] = [0.8, 1.0, 1.25, 1.55];
 pub const SUB_YELLOW: (u8, u8, u8) = (255, 228, 92);
@@ -56,6 +58,7 @@ impl Default for Config {
             resume: true,
             max_quality: 0,
             backend_url: String::new(),
+            tmdb_key: String::new(),
         }
     }
 }
