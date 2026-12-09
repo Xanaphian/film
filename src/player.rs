@@ -105,6 +105,10 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
         }
         if let Some(w) = req.wid {
             c.arg(format!("--wid={w}"));
+            if cfg!(windows) {
+                // Girdi uygulama tarafından iletiliyor (çift tıklamayı önlemek için mpv'ninkini kapat)
+                c.arg("--input-cursor=no").arg("--input-vo-keyboard=no");
+            }
         }
         if let Some(st) = req.start.filter(|s| *s > 5.0) {
             c.arg(format!("--start={:.0}", st - 3.0));
@@ -289,14 +293,23 @@ mod tests {
 }
 
 /// Gömülü mpv'ye fare/klavye iletmek için kalıcı IPC bağlantısı.
-/// Windows'ta --wid ile gömülen mpv girdiyi kendisi almaz; uygulama iletir.
+/// Windows'ta --wid ile gömülen mpv'de girdiyi güvenilir şekilde biz veriyoruz:
+/// imleç ve tuşlar doğrudan Windows'tan okunup IPC ile iletilir.
 pub struct Remote {
     tx: std::sync::mpsc::Sender<String>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Remote {
-    pub fn connect(ipc: String) -> Remote {
+    pub fn connect(ipc: String, wid: Option<i64>) -> Remote {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             let mut stream = None;
@@ -330,13 +343,18 @@ impl Remote {
                 let _ = w.flush();
             }
         });
-        Remote { tx }
+        #[cfg(windows)]
+        if let Some(h) = wid {
+            let (tx2, stop2) = (tx.clone(), stop.clone());
+            std::thread::spawn(move || win_input::poll(h as isize, tx2, stop2));
+        }
+        #[cfg(not(windows))]
+        let _ = wid;
+        Remote { tx, stop }
     }
 
     fn send(&self, cmd: serde_json::Value) {
-        let mut s = serde_json::json!({ "command": cmd }).to_string();
-        s.push('\n');
-        let _ = self.tx.send(s);
+        let _ = self.tx.send(cmd_line(cmd));
     }
 
     pub fn mouse(&self, x: i32, y: i32) {
@@ -350,5 +368,95 @@ impl Remote {
     }
     pub fn key_press(&self, key: &str) {
         self.send(serde_json::json!(["keypress", key]));
+    }
+}
+
+fn cmd_line(cmd: serde_json::Value) -> String {
+    let mut s = serde_json::json!({ "command": cmd }).to_string();
+    s.push('\n');
+    s
+}
+
+#[cfg(windows)]
+mod win_input {
+    use super::cmd_line;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::Sender;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow};
+
+    const KEYS: &[(u16, &str, bool)] = &[
+        (VK_SPACE, "SPACE", false),
+        (VK_ESCAPE, "ESC", false),
+        (VK_LEFT, "LEFT", true),
+        (VK_RIGHT, "RIGHT", true),
+        (VK_UP, "UP", true),
+        (VK_DOWN, "DOWN", true),
+        (b'F' as u16, "f", false),
+        (b'M' as u16, "m", false),
+        (b'Q' as u16, "q", false),
+        (VK_BACK, "BS", false),
+    ];
+
+    fn down(vk: u16) -> bool {
+        unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+    }
+
+    pub fn poll(hwnd: isize, tx: Sender<String>, stop: Arc<AtomicBool>) {
+        let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+        let mut last_pos = (i32::MIN, i32::MIN);
+        let mut lbtn = false;
+        let mut sent_down = false;
+        let mut keys: Vec<(bool, Instant)> = vec![(false, Instant::now()); KEYS.len()];
+        let send = |v: serde_json::Value| tx.send(cmd_line(v)).is_ok();
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(15));
+            let fg = unsafe { GetForegroundWindow() } == hwnd;
+            let mut pt = POINT { x: 0, y: 0 };
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let inside = unsafe {
+                GetCursorPos(&mut pt) != 0
+                    && ScreenToClient(hwnd, &mut pt) != 0
+                    && GetClientRect(hwnd, &mut rc) != 0
+            } && pt.x >= 0
+                && pt.y >= 0
+                && pt.x < rc.right
+                && pt.y < rc.bottom;
+
+            if fg && inside && (pt.x, pt.y) != last_pos {
+                last_pos = (pt.x, pt.y);
+                if !send(serde_json::json!(["mouse", pt.x, pt.y])) {
+                    return;
+                }
+            }
+            let now_l = down(VK_LBUTTON);
+            if now_l != lbtn {
+                lbtn = now_l;
+                if now_l && fg && inside {
+                    send(serde_json::json!(["keydown", "MBTN_LEFT"]));
+                    sent_down = true;
+                } else if !now_l && sent_down {
+                    send(serde_json::json!(["keyup", "MBTN_LEFT"]));
+                    sent_down = false;
+                }
+            }
+            for (i, (vk, name, repeat)) in KEYS.iter().enumerate() {
+                let d = fg && down(*vk);
+                let (was, since) = keys[i];
+                if d && !was {
+                    keys[i] = (true, Instant::now());
+                    send(serde_json::json!(["keypress", name]));
+                } else if d && *repeat && since.elapsed() > Duration::from_millis(450) {
+                    keys[i] = (true, Instant::now() - Duration::from_millis(330));
+                    send(serde_json::json!(["keypress", name]));
+                } else if !d && was {
+                    keys[i] = (false, Instant::now());
+                }
+            }
+        }
     }
 }

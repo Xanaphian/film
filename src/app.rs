@@ -146,6 +146,7 @@ pub struct App {
     rows: HashMap<Slot, Row>,
     detail: Option<Detail>,
     images: HashMap<String, Img>,
+    logo: Option<egui::TextureHandle>,
     playback: Option<Playback>,
     last_link: Option<String>,
     toast: Option<(String, bool, f64)>,
@@ -300,6 +301,12 @@ fn origin_label(s: &Source) -> String {
     format!("{kind} · {}", s.origin)
 }
 
+fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?.to_rgba8();
+    let ci = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    Some(ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR))
+}
+
 fn play_icon(ui: &Ui, c: Pos2, r: f32) {
     ui.painter().circle_filled(c, r, Color32::from_rgba_unmultiplied(255, 255, 255, 235));
     let s = r * 0.42;
@@ -333,6 +340,7 @@ impl App {
             rows: HashMap::new(),
             detail: None,
             images: HashMap::new(),
+            logo: load_logo(&cc.egui_ctx),
             playback: None,
             last_link: None,
             toast: None,
@@ -681,7 +689,7 @@ impl App {
                             Event::Playing { player, url, note, ipc, embedded } => {
                                 p.playing = true;
                                 if cfg!(windows) && embedded {
-                                    p.remote = ipc.map(crate::player::Remote::connect);
+                                    p.remote = ipc.map(|i| crate::player::Remote::connect(i, self.wid));
                                 }
                                 p.status = if note.is_empty() { player } else { note };
                                 self.last_link = Some(url);
@@ -853,7 +861,19 @@ impl App {
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(PAD - 8.0);
-            let brand = ui.add(egui::Label::new(RichText::new("torbank").font(t::fd(23.0)).color(t::TEXT)).sense(Sense::click()));
+            let brand = ui
+                .scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.horizontal(|ui| {
+                        if let Some(logo) = &self.logo {
+                            ui.add(egui::Image::new((logo.id(), Vec2::splat(30.0))));
+                        }
+                        ui.label(RichText::new("Watch Naphian").font(t::fd(21.0)).color(t::TEXT));
+                    })
+                    .response
+                })
+                .inner
+                .interact(Sense::click());
             if brand.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 acts.push(Action::Nav(Page::Home));
             }
@@ -1896,11 +1916,12 @@ impl App {
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
             match ev {
-                egui::Event::PointerMoved(p) => {
+                // Windows'ta imleç, tıklama ve tuşlar doğrudan okunuyor (player::win_input)
+                egui::Event::PointerMoved(p) if !cfg!(windows) => {
                     let (x, y) = px(p);
                     remote.mouse(x, y);
                 }
-                egui::Event::PointerButton { pos, button, pressed, .. } => {
+                egui::Event::PointerButton { pos, button, pressed, .. } if !cfg!(windows) => {
                     let (x, y) = px(pos);
                     remote.mouse(x, y);
                     let name = match button {
@@ -1922,7 +1943,7 @@ impl App {
                         remote.key_press("WHEEL_DOWN");
                     }
                 }
-                egui::Event::Key { key, pressed: true, .. } => {
+                egui::Event::Key { key, pressed: true, .. } if !cfg!(windows) => {
                     use egui::Key as K;
                     let name = match key {
                         K::Space => "SPACE",

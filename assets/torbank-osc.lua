@@ -532,7 +532,8 @@ mp.observe_property("mouse-pos", "native", function(_, p)
     mp.msg.trace("mouse " .. tostring(p.x) .. "," .. tostring(p.y) .. " hover=" .. tostring(p.hover))
     local moved = (p.x ~= mouse.x or p.y ~= mouse.y)
     mouse.x, mouse.y = p.x, p.y
-    mouse.inside = p.hover ~= false
+    -- gömülü modda imleci uygulama iletiyor; hover bilgisine güvenme
+    mouse.inside = p.x >= 0 and p.y >= 0
     if moved then
         last_move = now()
         if drag == "seek" and geo.seek then
