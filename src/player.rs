@@ -1,7 +1,8 @@
 //! Harici oynatıcı (mpv önerilir; yoksa VLC denenir).
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// ISO 639-2 → mpv'nin de anladığı kısa kodlarla birlikte dil listesi.
 fn slang(langs: &[String]) -> String {
@@ -28,46 +29,153 @@ fn slang(langs: &[String]) -> String {
     v.join(",")
 }
 
-pub fn play(player: &str, url: &str, title: &str, subs: &[PathBuf], langs: &[String]) -> Result<String, String> {
-    let player = if player.trim().is_empty() { "mpv" } else { player.trim() };
-    let is_vlc = player.to_lowercase().contains("vlc");
+pub struct PlayRequest<'a> {
+    pub url: &'a str,
+    pub title: &'a str,
+    pub subs: &'a [PathBuf],
+    pub langs: &'a [String],
+    /// Kaldığı yerden devam (saniye)
+    pub start: Option<f64>,
+    /// Uygulama penceresinin kimliği: verilirse video uygulamanın içinde oynar
+    pub wid: Option<i64>,
+}
 
-    let try_mpv = |bin: &str| {
+pub struct Running {
+    pub child: Child,
+    pub player: String,
+    pub ipc: Option<String>,
+}
+
+fn ipc_path() -> String {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    if cfg!(windows) {
+        format!(r"\\.\pipe\torbank-mpv-{pid}-{n}")
+    } else {
+        std::env::temp_dir().join(format!("torbank-mpv-{pid}-{n}.sock")).display().to_string()
+    }
+}
+
+fn input_conf() -> Option<PathBuf> {
+    let p = std::env::temp_dir().join("torbank-input.conf");
+    let conf = "ESC quit\nq quit\nBS quit\n";
+    std::fs::write(&p, conf).ok().map(|_| p)
+}
+
+pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
+    let player = if player.trim().is_empty() { "mpv" } else { player.trim() };
+
+    let try_mpv = |bin: &str| -> std::io::Result<(Child, String)> {
+        let ipc = ipc_path();
         let mut c = Command::new(bin);
-        c.arg(url)
-            .arg(format!("--force-media-title={title}"))
-            .arg(format!("--slang={}", slang(langs)))
+        c.arg(req.url)
+            .arg(format!("--force-media-title={}", req.title))
+            .arg(format!("--slang={}", slang(req.langs)))
             .arg("--sub-auto=fuzzy")
+            .arg("--sub-codepage=utf8")
             .arg("--cache=yes")
             .arg("--demuxer-max-bytes=512MiB")
-            .arg("--demuxer-readahead-secs=60");
-        for s in subs {
+            .arg("--demuxer-readahead-secs=60")
+            .arg("--hwdec=auto-safe")
+            .arg("--osc=yes")
+            .arg("--keep-open=no")
+            .arg("--force-window=immediate")
+            .arg("--osd-duration=2500")
+            .arg("--osd-playing-msg=${media-title}   ·   Çıkmak için ESC")
+            .arg(format!("--input-ipc-server={ipc}"));
+        if let Some(conf) = input_conf() {
+            c.arg(format!("--input-conf={}", conf.display()));
+        }
+        if let Some(w) = req.wid {
+            c.arg(format!("--wid={w}"));
+        }
+        if let Some(st) = req.start.filter(|s| *s > 5.0) {
+            c.arg(format!("--start={:.0}", st - 3.0));
+        }
+        for s in req.subs {
             c.arg(format!("--sub-file={}", s.display()));
         }
-        c.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        hide_console(&mut c);
+        c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|ch| (ch, ipc))
     };
-    let try_vlc = |bin: &str| {
+    let try_vlc = |bin: &str| -> std::io::Result<(Child, String)> {
         let mut c = Command::new(bin);
-        c.arg(url).arg(format!("--meta-title={title}"));
-        if let Some(s) = subs.first() {
+        c.arg(req.url).arg(format!("--meta-title={}", req.title));
+        if let Some(s) = req.subs.first() {
             c.arg(format!("--sub-file={}", s.display()));
         }
-        c.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        if let Some(st) = req.start.filter(|s| *s > 5.0) {
+            c.arg(format!("--start-time={:.0}", st - 3.0));
+        }
+        hide_console(&mut c);
+        c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|ch| (ch, String::new()))
+    };
+    let launch = |bin: &str| {
+        if bin.to_lowercase().contains("vlc") { try_vlc(bin) } else { try_mpv(bin) }
     };
 
-    let first = if is_vlc { try_vlc(player) } else { try_mpv(player) };
-    if first.is_ok() {
-        return Ok(player.to_string());
-    }
-    // Yedekler: PATH'te olmasa da bilinen kurulum yerlerini tara
-    let candidates = candidates();
-    for c in &candidates {
-        let r = if c.to_lowercase().contains("vlc") { try_vlc(c) } else { try_mpv(c) };
-        if r.is_ok() {
-            return Ok(c.to_string());
+    let mut tried = vec![player.to_string()];
+    tried.extend(candidates());
+    for bin in tried {
+        if let Ok((child, ipc)) = launch(&bin) {
+            return Ok(Running {
+                child,
+                player: bin,
+                ipc: (!ipc.is_empty()).then_some(ipc),
+            });
         }
     }
-    Err("Oynatıcı bulunamadı. mpv kurun (https://mpv.io) ya da Ayarlar'dan oynatıcı yolunu girin. Link panoya kopyalanabilir.".into())
+    Err("Oynatıcı bulunamadı. mpv kurun (winget install --id shinchiro.mpv -e) ya da Ayarlar'dan oynatıcı yolunu girin.".into())
+}
+
+#[cfg(windows)]
+fn hide_console(c: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    c.creation_flags(CREATE_NO_WINDOW);
+}
+#[cfg(not(windows))]
+fn hide_console(_c: &mut Command) {}
+
+/// mpv'ye JSON IPC ile özellik sorar (time-pos, duration...).
+pub fn query(ipc: &str, props: &[&str]) -> Option<Vec<Option<f64>>> {
+    use std::io::{BufRead, BufReader, Write};
+    #[cfg(windows)]
+    let stream = std::fs::OpenOptions::new().read(true).write(true).open(ipc).ok()?;
+    #[cfg(unix)]
+    let stream = {
+        let s = std::os::unix::net::UnixStream::connect(ipc).ok()?;
+        s.set_read_timeout(Some(std::time::Duration::from_secs(2))).ok()?;
+        s
+    };
+    let mut w = stream.try_clone().ok()?;
+    let mut req = String::new();
+    for (i, p) in props.iter().enumerate() {
+        req.push_str(&format!("{{\"command\":[\"get_property\",\"{p}\"],\"request_id\":{}}}\n", i + 1));
+    }
+    w.write_all(req.as_bytes()).ok()?;
+    w.flush().ok()?;
+    let mut out = vec![None; props.len()];
+    let mut got = 0;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    for _ in 0..50 {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Some(id) = v.get("request_id").and_then(|x| x.as_u64()) else { continue };
+        if id >= 1 && (id as usize) <= props.len() {
+            out[id as usize - 1] = v.get("data").and_then(|d| d.as_f64());
+            got += 1;
+            if got == props.len() {
+                break;
+            }
+        }
+    }
+    Some(out)
 }
 
 /// mpv/VLC için olası konumlar (önce mpv).
@@ -142,4 +250,24 @@ fn find_file(dir: &std::path::Path, name: &str, depth: u32) -> Option<std::path:
         return None;
     }
     subdirs.into_iter().find_map(|d| find_file(&d, name, depth - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// mpv kurulu ve ekran varken: TORBANK_TEST_VIDEO=/yol cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn mpv_ipc_reports_position() {
+        let video = std::env::var("TORBANK_TEST_VIDEO").expect("TORBANK_TEST_VIDEO");
+        let wid = std::env::var("TORBANK_TEST_WID").ok().and_then(|w| w.parse().ok());
+        let req = PlayRequest { url: &video, title: "test", subs: &[], langs: &["tur".into()], start: Some(8.0), wid };
+        let mut run = play("mpv", &req).expect("mpv");
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let v = query(run.ipc.as_deref().unwrap(), &["time-pos", "duration"]).expect("ipc");
+        let _ = run.child.kill();
+        let (pos, dur) = (v[0].unwrap(), v[1].unwrap());
+        assert!(pos >= 5.0 && dur > 19.0, "pos={pos} dur={dur}");
+    }
 }

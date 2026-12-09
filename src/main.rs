@@ -10,6 +10,8 @@ mod sources;
 mod subs;
 mod torbox;
 mod updater;
+mod history;
+mod theme;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

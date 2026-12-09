@@ -1,33 +1,77 @@
-//! egui arayüzü.
+//! Arayüz (egui).
 
-use crate::catalog::{self, Episode, Kind, Meta, Preview, Target};
+use crate::catalog::{self, Kind, Meta, Preview, Target};
 use crate::config::Config;
-use crate::play::{self, Outcome};
+use crate::history::{self, Entry};
+use crate::play::{self, Event, Outcome, PlayOptions};
 use crate::sources::{self, human_size, Source};
+use crate::theme::{self as t, BadgeKind};
 use crate::torbox::{TbFile, TbTorrent, TorBox};
 use crate::updater::{self, Release};
-use egui::{Color32, ColorImage, RichText, TextureHandle, Vec2};
+use egui::{Align, Color32, ColorImage, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, Vec2};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-const CARD_W: f32 = 150.0;
-const CARD_H: f32 = 222.0;
+const PAD: f32 = 36.0;
+const GAP: f32 = 14.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+enum Page {
+    Home,
     Browse(Kind),
+    Search,
     Library,
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Home(Kind),
+    Browse,
+    Search(Kind),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Uhd,
+    Dv,
+    Atmos,
+    Remux,
+    Ready,
+}
+
+impl Filter {
+    fn label(self) -> &'static str {
+        match self {
+            Filter::All => "Tümü",
+            Filter::Uhd => "4K",
+            Filter::Dv => "Dolby Vision",
+            Filter::Atmos => "Atmos",
+            Filter::Remux => "Remux",
+            Filter::Ready => "Hemen hazır",
+        }
+    }
+    fn matches(self, s: &Source) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Uhd => s.tags.contains(&"4K"),
+            Filter::Dv => s.tags.contains(&"Dolby Vision"),
+            Filter::Atmos => s.tags.contains(&"Atmos"),
+            Filter::Remux => s.tags.contains(&"REMUX"),
+            Filter::Ready => s.cached,
+        }
+    }
+}
+
 enum Msg {
-    Catalog(u64, Result<Vec<Preview>, String>),
+    Catalog(Slot, u64, Result<Vec<Preview>, String>),
     Meta(String, Result<Meta, String>),
     Sources(String, Vec<Source>, Vec<String>),
     Image(String, Option<ColorImage>),
-    WatchProgress(String),
+    Watch(Event),
     WatchDone(Result<Outcome, String>),
     Library(Result<Vec<TbTorrent>, String>),
     KeyTest(Result<String, String>),
@@ -41,10 +85,19 @@ enum Img {
     Failed,
 }
 
+#[derive(Default)]
+struct Row {
+    items: Vec<Preview>,
+    loading: bool,
+    error: Option<String>,
+    req: u64,
+}
+
 struct Detail {
     preview: Preview,
     meta: Option<Meta>,
     loading: bool,
+    error: Option<String>,
     season: u32,
     target: Option<Target>,
     target_key: String,
@@ -52,52 +105,74 @@ struct Detail {
     sources_loading: bool,
     warnings: Vec<String>,
     autoplay: bool,
+    filter: Filter,
 }
 
-struct WatchJob {
+struct Playback {
     label: String,
-    progress: String,
+    status: String,
+    playing: bool,
+    position: f64,
+    duration: f64,
     cancel: Arc<AtomicBool>,
+    entry: Option<Entry>,
+}
+
+enum Action {
+    Nav(Page),
+    Open(Preview),
+    Back,
+    FindSources(Target, bool),
+    Watch(Target, Source),
+    Resume(Entry),
+    Forget(String),
+    Season(u32),
+    Filter(Filter),
+    PlayLib(i64, TbFile),
+    HeroIndex(usize),
+    Search,
 }
 
 pub struct App {
     cfg: Config,
+    wid: Option<i64>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-    img_tx: Sender<(String, egui::Context)>,
-    tab: Tab,
+    img_tx: Sender<(String, (u32, u32), egui::Context)>,
+    page: Page,
     query: String,
-    results: Vec<Preview>,
-    catalog_loading: bool,
-    catalog_req: u64,
-    catalog_error: Option<String>,
+    rows: HashMap<Slot, Row>,
     detail: Option<Detail>,
     images: HashMap<String, Img>,
-    watch: Option<WatchJob>,
+    playback: Option<Playback>,
     last_link: Option<String>,
-    toast: Option<(String, bool)>,
+    toast: Option<(String, bool, f64)>,
     library: Vec<TbTorrent>,
     lib_loading: bool,
     lib_error: Option<String>,
+    history: Vec<Entry>,
+    hero_index: usize,
+    hero_changed: f64,
     key_input: String,
     player_input: String,
     langs_input: String,
     settings_msg: Option<String>,
-    started: bool,
     update: Option<Release>,
     update_msg: Option<String>,
     updating: bool,
+    started: bool,
+    req_counter: u64,
 }
 
-fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, egui::Context)> {
-    let (itx, irx) = channel::<(String, egui::Context)>();
+fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, (u32, u32), egui::Context)> {
+    let (itx, irx) = channel::<(String, (u32, u32), egui::Context)>();
     let irx = Arc::new(Mutex::new(irx));
     for _ in 0..6 {
         let irx = irx.clone();
         let tx = tx.clone();
         std::thread::spawn(move || loop {
             let job = irx.lock().ok().and_then(|r| r.recv().ok());
-            let Some((url, ctx)) = job else { break };
+            let Some((url, (w, h), ctx)) = job else { break };
             let img = crate::http::CLIENT
                 .get(&url)
                 .send()
@@ -105,11 +180,8 @@ fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, egui::Context)> {
                 .and_then(|r| r.bytes().ok())
                 .and_then(|b| image::load_from_memory(&b).ok())
                 .map(|i| {
-                    let i = i.thumbnail(300, 450).to_rgba8();
-                    ColorImage::from_rgba_unmultiplied(
-                        [i.width() as usize, i.height() as usize],
-                        i.as_raw(),
-                    )
+                    let i = i.thumbnail(w, h).to_rgba8();
+                    ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw())
                 });
             let _ = tx.send(Msg::Image(url, img));
             ctx.request_repaint();
@@ -118,73 +190,197 @@ fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, egui::Context)> {
     itx
 }
 
+/// Pencere kimliği (mpv'yi uygulamanın içine gömmek için).
+fn window_id(cc: &eframe::CreationContext<'_>) -> Option<i64> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let h = cc.window_handle().ok()?;
+    match h.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get() as i64),
+        RawWindowHandle::Xlib(x) => Some(x.window as i64),
+        RawWindowHandle::Xcb(x) => Some(x.window.get() as i64),
+        _ => None,
+    }
+}
+
+fn year_kind(p: &Preview) -> String {
+    let k = match p.kind {
+        Kind::Movie => "Film",
+        Kind::Series => "Dizi",
+        Kind::Anime => "Anime",
+    };
+    match &p.year {
+        Some(y) => format!("{} · {k}", y.trim_end_matches('–').trim_end_matches('-')),
+        None => k.to_string(),
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let cut: String = s.chars().take(n).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
+fn target_key(t: &Target) -> String {
+    match (&t.imdb, t.season, t.episode, &t.kitsu) {
+        (_, _, _, Some((k, e))) => format!("kitsu:{k}:{e}"),
+        (Some(i), Some(s), Some(e), _) => format!("{i}:{s}:{e}"),
+        (Some(i), _, _, _) => i.clone(),
+        _ => t.title.clone(),
+    }
+}
+
+/// Başlıktan ses bilgisini çıkar.
+fn audio_label(title: &str) -> String {
+    let u = title.to_uppercase().replace(['.', '_'], " ");
+    let mut parts = Vec::new();
+    for (pat, name) in [
+        ("TRUEHD", "Dolby TrueHD"),
+        ("DTS-HD", "DTS-HD MA"),
+        ("DTS-X", "DTS:X"),
+        ("DDP", "Dolby Digital+"),
+        ("EAC3", "Dolby Digital+"),
+        ("DD5", "Dolby Digital"),
+        ("AC3", "Dolby Digital"),
+        ("AAC", "AAC"),
+        ("FLAC", "FLAC"),
+        ("OPUS", "Opus"),
+    ] {
+        if u.contains(pat) {
+            parts.push(name);
+            break;
+        }
+    }
+    if u.contains("ATMOS") {
+        parts.push("Atmos");
+    }
+    for (ch, label) in [("7 1", "7.1"), ("5 1", "5.1"), ("2 0", "2.0")] {
+        if u.contains(ch) {
+            parts.push(label);
+            break;
+        }
+    }
+    if parts.is_empty() {
+        "Belirtilmemiş".into()
+    } else {
+        parts.join(" ")
+    }
+}
+
+fn video_label(s: &Source) -> String {
+    let res = s
+        .tags
+        .iter()
+        .find(|x| ["4K", "1440p", "1080p", "720p", "SD"].contains(x))
+        .copied()
+        .unwrap_or("?");
+    let hdr = if s.tags.contains(&"Dolby Vision") {
+        "Dolby Vision"
+    } else if s.tags.contains(&"HDR10+") {
+        "HDR10+"
+    } else if s.tags.contains(&"HDR") {
+        "HDR"
+    } else {
+        "SDR"
+    };
+    format!("{res} · {hdr}")
+}
+
+fn origin_label(s: &Source) -> String {
+    let kind = s
+        .tags
+        .iter()
+        .find(|x| ["REMUX", "BluRay", "WEB-DL", "WEBRip"].contains(x))
+        .map(|x| if *x == "REMUX" { "Remux" } else { x })
+        .unwrap_or("Bilinmiyor");
+    format!("{kind} · {}", s.origin)
+}
+
+fn play_icon(ui: &Ui, c: Pos2, r: f32) {
+    ui.painter().circle_filled(c, r, Color32::from_rgba_unmultiplied(255, 255, 255, 235));
+    let s = r * 0.42;
+    let tri = vec![c + Vec2::new(-s * 0.7, -s), c + Vec2::new(-s * 0.7, s), c + Vec2::new(s, 0.0)];
+    ui.painter().add(egui::Shape::convex_polygon(tri, t::BG, Stroke::NONE));
+}
+
+fn hover_ring(ui: &Ui, rect: Rect, radius: u8, strong: bool) {
+    let c = if strong { t::TEXT } else { Color32::from_rgba_unmultiplied(255, 255, 255, 90) };
+    ui.painter().rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.5, c), egui::StrokeKind::Inside);
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut style = (*cc.egui_ctx.global_style()).clone();
-        style.visuals = egui::Visuals::dark();
-        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        cc.egui_ctx.set_global_style(style);
-
+        t::install(&cc.egui_ctx);
         let cfg = Config::load();
         let (tx, rx) = channel();
         let img_tx = spawn_image_pool(tx.clone());
-        let tab = if cfg.api_key.is_empty() { Tab::Settings } else { Tab::Browse(Kind::Movie) };
+        let page = if cfg.effective_key().is_empty() { Page::Settings } else { Page::Home };
         Self {
             key_input: cfg.api_key.clone(),
             player_input: cfg.player.clone(),
             langs_input: cfg.sub_langs.join(", "),
+            wid: window_id(cc),
             cfg,
             tx,
             rx,
             img_tx,
-            tab,
+            page,
             query: String::new(),
-            results: vec![],
-            catalog_loading: false,
-            catalog_req: 0,
-            catalog_error: None,
+            rows: HashMap::new(),
             detail: None,
             images: HashMap::new(),
-            watch: None,
+            playback: None,
             last_link: None,
             toast: None,
             library: vec![],
             lib_loading: false,
             lib_error: None,
+            history: history::load(),
+            hero_index: 0,
+            hero_changed: 0.0,
             settings_msg: None,
-            started: false,
             update: None,
             update_msg: None,
             updating: false,
+            started: false,
+            req_counter: 0,
         }
     }
 
     fn tb(&self) -> TorBox {
-        TorBox::new(self.cfg.api_key.clone())
+        TorBox::new(self.cfg.effective_key())
     }
 
-    fn kind(&self) -> Kind {
-        match self.tab {
-            Tab::Browse(k) => k,
-            _ => Kind::Movie,
+    fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
+        self.toast = Some((text.into(), error, ctx.input(|i| i.time)));
+    }
+
+    // ------------------------------------------------------------------ işler
+
+    fn load_row(&mut self, slot: Slot, kind: Kind, query: String, ctx: &egui::Context) {
+        self.req_counter += 1;
+        let id = self.req_counter;
+        let row = self.rows.entry(slot).or_default();
+        row.loading = true;
+        row.error = None;
+        row.req = id;
+        if slot == Slot::Browse || matches!(slot, Slot::Search(_)) {
+            row.items.clear();
         }
-    }
-
-    // ---------------- arka plan işleri ----------------
-
-    fn load_catalog(&mut self, ctx: &egui::Context) {
-        self.catalog_req += 1;
-        let id = self.catalog_req;
-        let kind = self.kind();
-        let q = self.query.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        self.catalog_loading = true;
-        self.catalog_error = None;
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Catalog(id, catalog::catalog(kind, &q)));
+            let _ = tx.send(Msg::Catalog(slot, id, catalog::catalog(kind, &query)));
             ctx.request_repaint();
         });
+    }
+
+    fn ensure_row(&mut self, slot: Slot, kind: Kind, ctx: &egui::Context) {
+        if !self.rows.contains_key(&slot) {
+            self.load_row(slot, kind, String::new(), ctx);
+        }
     }
 
     fn open_detail(&mut self, p: Preview, ctx: &egui::Context) {
@@ -199,6 +395,7 @@ impl App {
             preview: p,
             meta: None,
             loading: true,
+            error: None,
             season: 1,
             target: None,
             target_key: String::new(),
@@ -206,18 +403,21 @@ impl App {
             sources_loading: false,
             warnings: vec![],
             autoplay: false,
+            filter: Filter::All,
         });
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("scroll_top"), true));
     }
 
     fn find_sources(&mut self, target: Target, autoplay: bool, ctx: &egui::Context) {
         let Some(d) = self.detail.as_mut() else { return };
-        let key = format!("{:?}{:?}{:?}{:?}", target.imdb, target.season, target.episode, target.kitsu);
+        let key = target_key(&target);
         d.target = Some(target.clone());
         d.target_key = key.clone();
         d.sources.clear();
         d.warnings.clear();
         d.sources_loading = true;
         d.autoplay = autoplay;
+        d.filter = Filter::All;
         let tb = self.tb();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -228,45 +428,123 @@ impl App {
         });
     }
 
-    fn start_watch(&mut self, target: Target, source: Source, ctx: &egui::Context) {
-        if self.watch.is_some() {
-            self.toast = Some(("Zaten bir video hazırlanıyor".into(), true));
+    fn history_entry(&self, target: &Target, source: &Source) -> Entry {
+        let (meta_id, kind, stype, poster, background) = match &self.detail {
+            Some(d) => {
+                let p = d.meta.as_ref().map(|m| &m.preview).unwrap_or(&d.preview);
+                (p.id.clone(), p.kind.key().to_string(), p.stype.clone(), p.poster.clone(), p.background.clone())
+            }
+            None => Default::default(),
+        };
+        let key = target_key(target);
+        let prev = self.history.iter().find(|e| e.key == key);
+        Entry {
+            key,
+            meta_id,
+            kind,
+            stype,
+            title: target.title.clone(),
+            poster: poster.or_else(|| prev.and_then(|p| p.poster.clone())),
+            background: background.or_else(|| prev.and_then(|p| p.background.clone())),
+            imdb: target.imdb.clone(),
+            season: target.season,
+            episode: target.episode,
+            kitsu: target.kitsu.clone(),
+            hash: source.hash.clone(),
+            source_title: source.title.clone(),
+            filename: source.filename.clone(),
+            position: prev.map(|p| p.position).unwrap_or(0.0),
+            duration: prev.map(|p| p.duration).unwrap_or(0.0),
+            updated: history::now(),
+        }
+    }
+
+    fn start_watch(&mut self, target: Target, source: Source, start: Option<f64>, entry: Entry, ctx: &egui::Context) {
+        if self.playback.is_some() {
+            self.toast(ctx, "Zaten bir video hazırlanıyor", true);
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let label = match (target.season, target.episode) {
-            (Some(s), Some(e)) => format!("{} S{s:02}E{e:02}", target.title),
+            (Some(s), Some(e)) => format!("{} · S{s:02}E{e:02}", target.title),
             _ => target.title.clone(),
         };
-        self.watch = Some(WatchJob { label, progress: "Başlıyor…".into(), cancel: cancel.clone() });
+        self.playback = Some(Playback {
+            label,
+            status: "Hazırlanıyor…".into(),
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            cancel: cancel.clone(),
+            entry: Some(entry),
+        });
         let tb = self.tb();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        let wid = self.wid;
         std::thread::spawn(move || {
-            let ptx = tx.clone();
-            let pctx = ctx.clone();
-            let res = play::watch(&tb, &cfg, &target, &source, cancel, move |p| {
-                let _ = ptx.send(Msg::WatchProgress(p));
-                pctx.request_repaint();
+            let etx = tx.clone();
+            let ectx = ctx.clone();
+            let res = play::watch(&tb, &cfg, &target, &source, PlayOptions { wid, start }, cancel, move |e| {
+                let _ = etx.send(Msg::Watch(e));
+                ectx.request_repaint();
             });
             let _ = tx.send(Msg::WatchDone(res));
             ctx.request_repaint();
         });
     }
 
+    fn resume(&mut self, e: Entry, ctx: &egui::Context) {
+        let target = Target {
+            title: e.title.clone(),
+            imdb: e.imdb.clone(),
+            season: e.season,
+            episode: e.episode,
+            kitsu: e.kitsu.clone(),
+        };
+        let source = Source {
+            hash: e.hash.clone(),
+            title: e.source_title.clone(),
+            size: None,
+            seeders: None,
+            cached: true,
+            origin: String::new(),
+            filename: e.filename.clone(),
+            score: 0,
+            tags: vec![],
+        };
+        let start = (!e.finished()).then_some(e.position);
+        self.start_watch(target, source, start, e, ctx);
+    }
+
     fn play_library_file(&mut self, torrent_id: i64, file: TbFile, ctx: &egui::Context) {
+        if self.playback.is_some() {
+            return;
+        }
         let tb = self.tb();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        self.watch = Some(WatchJob {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.playback = Some(Playback {
             label: file.short_name.clone(),
-            progress: "Akış linki alınıyor…".into(),
-            cancel: Arc::new(AtomicBool::new(false)),
+            status: "Akış linki alınıyor…".into(),
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            cancel: cancel.clone(),
+            entry: None,
         });
+        let wid = self.wid;
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::WatchDone(play::play_file(&tb, &cfg, torrent_id, &file)));
+            let etx = tx.clone();
+            let ectx = ctx.clone();
+            let res = play::play_file(&tb, &cfg, torrent_id, &file, PlayOptions { wid, start: None }, cancel, move |e| {
+                let _ = etx.send(Msg::Watch(e));
+                ectx.request_repaint();
+            });
+            let _ = tx.send(Msg::WatchDone(res));
             ctx.request_repaint();
         });
     }
@@ -283,7 +561,6 @@ impl App {
         });
     }
 
-    /// `manual`: kullanıcı butona bastıysa "güncelsiniz" mesajı da gösterilir.
     fn check_update(&mut self, ctx: &egui::Context, manual: bool) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -308,80 +585,63 @@ impl App {
         });
     }
 
-    fn update_banner(&mut self, ui: &mut egui::Ui) {
-        let Some(rel) = self.update.clone() else { return };
-        let ctx = ui.ctx().clone();
-        egui::Frame::new()
-            .fill(Color32::from_rgb(20, 70, 110))
-            .corner_radius(6.0)
-            .inner_margin(8.0)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("Yeni sürüm var: v{} (şu an v{})", rel.version, updater::CURRENT)).strong());
-                    if self.updating {
-                        ui.spinner();
-                    } else if rel.asset_url.is_some() {
-                        if ui.button("Şimdi güncelle").clicked() {
-                            self.install_update(&ctx);
-                        }
-                    } else {
-                        ui.hyperlink_to("Release sayfasını aç", &rel.page);
-                    }
-                    if let Some(m) = &self.update_msg {
-                        ui.label(m);
-                    }
-                    if !self.updating && ui.small_button("Sonra").clicked() {
-                        self.update = None;
-                    }
-                });
-                if !rel.notes.trim().is_empty() {
-                    ui.collapsing("Neler yeni?", |ui| ui.label(&rel.notes));
-                }
-            });
-    }
-
-    fn texture(&mut self, url: &str, ctx: &egui::Context) -> Option<TextureHandle> {
+    fn texture(&mut self, url: &str, max: (u32, u32), ctx: &egui::Context) -> Option<TextureHandle> {
         match self.images.get(url) {
             Some(Img::Ready(t)) => Some(t.clone()),
             Some(_) => None,
             None => {
                 self.images.insert(url.to_string(), Img::Loading);
-                let _ = self.img_tx.send((url.to_string(), ctx.clone()));
+                let _ = self.img_tx.send((url.to_string(), max, ctx.clone()));
                 None
             }
+        }
+    }
+
+    fn poster_tex(&mut self, url: Option<&str>, ctx: &egui::Context) -> Option<TextureHandle> {
+        url.and_then(|u| self.texture(u, (400, 600), ctx))
+    }
+
+    fn backdrop_tex(&mut self, url: Option<&str>, ctx: &egui::Context) -> Option<TextureHandle> {
+        url.and_then(|u| self.texture(u, (1920, 1080), ctx))
+    }
+
+    fn save_progress(&mut self) {
+        if let Some(e) = self.playback.as_ref().and_then(|p| p.entry.clone()) {
+            history::upsert(&mut self.history, e);
+            history::save(&self.history);
         }
     }
 
     fn process_messages(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Catalog(id, res) if id == self.catalog_req => {
-                    self.catalog_loading = false;
-                    match res {
-                        Ok(list) => self.results = list,
-                        Err(e) => self.catalog_error = Some(e),
+                Msg::Catalog(slot, id, res) => {
+                    if let Some(row) = self.rows.get_mut(&slot).filter(|r| r.req == id) {
+                        row.loading = false;
+                        match res {
+                            Ok(list) => row.items = list,
+                            Err(e) => row.error = Some(e),
+                        }
                     }
                 }
-                Msg::Catalog(..) => {}
                 Msg::Meta(id, res) => {
+                    let last_season = self.history.iter().find(|h| h.meta_id == id).and_then(|h| h.season);
                     if let Some(d) = self.detail.as_mut().filter(|d| d.preview.id == id) {
                         d.loading = false;
                         match res {
                             Ok(m) => {
-                                d.season = m
-                                    .episodes
-                                    .iter()
-                                    .map(|e| e.season)
-                                    .find(|s| *s > 0)
+                                d.season = last_season
+                                    .or_else(|| m.episodes.iter().map(|e| e.season).find(|s| *s > 0))
                                     .unwrap_or(1);
                                 d.meta = Some(m);
                             }
-                            Err(e) => d.warnings.push(e),
+                            Err(e) => d.error = Some(e),
                         }
                     }
                 }
                 Msg::Sources(key, list, warn) => {
                     let mut auto: Option<(Target, Source)> = None;
+                    let mut none = false;
                     if let Some(d) = self.detail.as_mut().filter(|d| d.target_key == key) {
                         d.sources_loading = false;
                         d.sources = list;
@@ -389,46 +649,80 @@ impl App {
                         if d.autoplay {
                             d.autoplay = false;
                             let only_cached = self.cfg.only_cached;
-                            if let (Some(t), Some(s)) = (
-                                d.target.clone(),
-                                d.sources.iter().find(|s| !only_cached || s.cached).cloned(),
-                            ) {
-                                auto = Some((t, s));
-                            } else {
-                                self.toast = Some(("Uygun kaynak bulunamadı".into(), true));
+                            match (d.target.clone(), d.sources.iter().find(|s| !only_cached || s.cached).cloned()) {
+                                (Some(t), Some(s)) => auto = Some((t, s)),
+                                _ => none = true,
                             }
                         }
                     }
-                    if let Some((t, s)) = auto {
-                        self.start_watch(t, s, ctx);
+                    if none {
+                        self.toast(ctx, "Uygun kaynak bulunamadı", true);
+                    }
+                    if let Some((tg, s)) = auto {
+                        self.watch_with_history(tg, s, ctx);
                     }
                 }
                 Msg::Image(url, img) => {
                     let state = match img {
-                        Some(ci) => Img::Ready(ctx.load_texture(&url, ci, Default::default())),
+                        Some(ci) => Img::Ready(ctx.load_texture(&url, ci, egui::TextureOptions::LINEAR)),
                         None => Img::Failed,
                     };
                     self.images.insert(url, state);
                 }
-                Msg::WatchProgress(p) => {
-                    if let Some(w) = self.watch.as_mut() {
-                        w.progress = p;
+                Msg::Watch(ev) => {
+                    let mut save = false;
+                    if let Some(p) = self.playback.as_mut() {
+                        match ev {
+                            Event::Status(s) => p.status = s,
+                            Event::Playing { player, url, note } => {
+                                p.playing = true;
+                                p.status = if note.is_empty() { player } else { note };
+                                self.last_link = Some(url);
+                                save = true;
+                            }
+                            Event::Progress(pos, dur) => {
+                                p.position = pos;
+                                p.duration = dur;
+                                if let Some(e) = p.entry.as_mut() {
+                                    e.position = pos;
+                                    e.duration = dur;
+                                    e.updated = history::now();
+                                }
+                            }
+                        }
+                    }
+                    if save {
+                        self.save_progress();
                     }
                 }
                 Msg::WatchDone(res) => {
-                    self.watch = None;
                     match res {
                         Ok(o) => {
+                            if let Some(p) = self.playback.as_mut() {
+                                if let Some(e) = p.entry.as_mut() {
+                                    if let Some(pos) = o.position {
+                                        e.position = pos;
+                                    }
+                                    if let Some(d) = o.duration {
+                                        e.duration = d;
+                                    }
+                                    if e.filename.is_none() {
+                                        e.filename = o.filename.clone();
+                                    }
+                                }
+                            }
+                            let played = o.player.is_some();
+                            if played {
+                                self.save_progress();
+                            }
                             self.last_link = Some(o.url.clone());
-                            let failed = o.player.is_none();
-                            let text = match o.player {
-                                Some(p) => format!("{p} ile oynatılıyor. {}", o.note),
-                                None => format!("Link hazır ama oynatıcı açılamadı: {}", o.note),
-                            };
-                            self.toast = Some((text, failed));
+                            if !played {
+                                self.toast(ctx, o.note, true);
+                            }
                         }
-                        Err(e) => self.toast = Some((e, true)),
+                        Err(e) => self.toast(ctx, e, true),
                     }
+                    self.playback = None;
                 }
                 Msg::Library(res) => {
                     self.lib_loading = false;
@@ -436,6 +730,12 @@ impl App {
                         Ok(l) => self.library = l,
                         Err(e) => self.lib_error = Some(e),
                     }
+                }
+                Msg::KeyTest(res) => {
+                    self.settings_msg = Some(match res {
+                        Ok(s) => format!("Bağlantı başarılı · {s}"),
+                        Err(e) => format!("Hata: {e}"),
+                    });
                 }
                 Msg::UpdateCheck(manual, res) => match res {
                     Ok(Some(rel)) => {
@@ -460,463 +760,1020 @@ impl App {
                         Err(e) => self.update_msg = Some(e),
                     }
                 }
-                Msg::KeyTest(res) => {
-                    self.settings_msg = Some(match res {
-                        Ok(s) => format!("Bağlantı başarılı: {s}"),
-                        Err(e) => format!("Hata: {e}"),
-                    });
+            }
+        }
+    }
+
+    fn watch_with_history(&mut self, tg: Target, s: Source, ctx: &egui::Context) {
+        let e = self.history_entry(&tg, &s);
+        let start = (!e.finished() && e.hash == s.hash && e.position > 0.0).then_some(e.position);
+        self.start_watch(tg, s, start, e, ctx);
+    }
+
+    fn apply(&mut self, actions: Vec<Action>, ctx: &egui::Context) {
+        for a in actions {
+            match a {
+                Action::Nav(p) => {
+                    self.detail = None;
+                    let changed = self.page != p;
+                    self.page = p;
+                    match p {
+                        Page::Browse(k) if changed || !self.rows.contains_key(&Slot::Browse) => {
+                            self.load_row(Slot::Browse, k, String::new(), ctx)
+                        }
+                        Page::Library => self.load_library(ctx),
+                        _ => {}
+                    }
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("scroll_top"), true));
+                }
+                Action::Open(p) => self.open_detail(p, ctx),
+                Action::Back => self.detail = None,
+                Action::FindSources(tg, auto) => self.find_sources(tg, auto, ctx),
+                Action::Watch(tg, s) => self.watch_with_history(tg, s, ctx),
+                Action::Resume(e) => self.resume(e, ctx),
+                Action::Forget(key) => {
+                    self.history.retain(|e| e.key != key);
+                    history::save(&self.history);
+                }
+                Action::Season(s) => {
+                    if let Some(d) = self.detail.as_mut() {
+                        d.season = s;
+                    }
+                }
+                Action::Filter(f) => {
+                    if let Some(d) = self.detail.as_mut() {
+                        d.filter = f;
+                    }
+                }
+                Action::PlayLib(id, f) => self.play_library_file(id, f, ctx),
+                Action::HeroIndex(i) => {
+                    self.hero_index = i;
+                    self.hero_changed = ctx.input(|i| i.time);
+                }
+                Action::Search => {
+                    let q = self.query.trim().to_string();
+                    if q.is_empty() {
+                        continue;
+                    }
+                    self.detail = None;
+                    self.page = Page::Search;
+                    for k in [Kind::Movie, Kind::Series, Kind::Anime] {
+                        self.load_row(Slot::Search(k), k, q.clone(), ctx);
+                    }
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("scroll_top"), true));
                 }
             }
         }
     }
 
-    // ---------------- arayüz ----------------
+    // ------------------------------------------------------------------ görünüm
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    fn nav(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("torbank").strong());
-            ui.separator();
-            for k in [Kind::Movie, Kind::Series, Kind::Anime] {
-                if ui.selectable_label(self.tab == Tab::Browse(k), k.label()).clicked() {
-                    if self.tab != Tab::Browse(k) {
-                        self.tab = Tab::Browse(k);
-                        self.detail = None;
-                        self.results.clear();
-                        self.load_catalog(&ctx);
-                    } else {
-                        self.detail = None;
-                    }
+            ui.add_space(PAD - 8.0);
+            let brand = ui.add(egui::Label::new(RichText::new("torbank").font(t::fd(23.0)).color(t::TEXT)).sense(Sense::click()));
+            if brand.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                acts.push(Action::Nav(Page::Home));
+            }
+            ui.add_space(22.0);
+            let items = [
+                ("Ana sayfa", Page::Home),
+                ("Filmler", Page::Browse(Kind::Movie)),
+                ("Diziler", Page::Browse(Kind::Series)),
+                ("Anime", Page::Browse(Kind::Anime)),
+                ("Kütüphanem", Page::Library),
+            ];
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (label, p) in items {
+                let selected = self.page == p && self.detail.is_none();
+                let color = if selected { t::TEXT } else { t::TEXT_DIM };
+                let galley = ui.painter().layout_no_wrap(label.to_string(), t::fm(14.0), color);
+                let (rect, r) = ui.allocate_exact_size(galley.size() + Vec2::new(24.0, 12.0), Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, CornerRadius::same(255), Color32::from_rgba_unmultiplied(255, 255, 255, 26));
+                } else if r.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(255), Color32::from_rgba_unmultiplied(255, 255, 255, 12));
+                }
+                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    acts.push(Action::Nav(p));
                 }
             }
-            if ui.selectable_label(self.tab == Tab::Library, "TorBox Kütüphanem").clicked() {
-                self.tab = Tab::Library;
-                self.load_library(&ctx);
-            }
-            if ui.selectable_label(self.tab == Tab::Settings, "Ayarlar").clicked() {
-                self.tab = Tab::Settings;
-            }
-            if let Tab::Browse(_) = self.tab {
-                ui.separator();
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Ara: film, dizi, anime…")
-                        .desired_width(260.0),
-                );
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Ara").clicked() || enter {
-                    self.detail = None;
-                    self.load_catalog(&ctx);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.add_space(PAD - 8.0);
+                if t::pill_small(ui, "Ayarlar", self.page == Page::Settings && self.detail.is_none()).clicked() {
+                    acts.push(Action::Nav(Page::Settings));
                 }
-                if !self.query.is_empty() && ui.button("Temizle").clicked() {
-                    self.query.clear();
-                    self.detail = None;
-                    self.load_catalog(&ctx);
+                let edit = egui::TextEdit::singleline(&mut self.query)
+                    .hint_text(RichText::new("Film, dizi, anime ara").color(t::TEXT_FAINT))
+                    .font(t::f(13.5))
+                    .margin(Vec2::new(14.0, 7.0))
+                    .desired_width(240.0);
+                let r = ui.add(edit);
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    acts.push(Action::Search);
                 }
-            }
+            });
         });
+        ui.add_space(12.0);
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if let Some(w) = &self.watch {
-                ui.spinner();
-                ui.label(RichText::new(&w.label).strong());
-                ui.label(&w.progress);
-                if ui.button("İptal").clicked() {
-                    w.cancel.store(true, Ordering::Relaxed);
-                }
-            } else if let Some((t, err)) = &self.toast {
-                let color = if *err { Color32::LIGHT_RED } else { Color32::LIGHT_GREEN };
-                ui.label(RichText::new(t).color(color));
-                if ui.small_button("Kapat").clicked() {
-                    self.toast = None;
-                }
-            } else {
-                ui.label(RichText::new("Hazır").weak());
-            }
-            if let Some(link) = &self.last_link {
-                if ui.small_button("Son linki kopyala").clicked() {
-                    ui.ctx().copy_text(link.clone());
-                }
-            }
-        });
-    }
-
-    fn grid(&mut self, ui: &mut egui::Ui) {
+    fn update_banner(&mut self, ui: &mut Ui) {
+        let Some(rel) = self.update.clone() else { return };
         let ctx = ui.ctx().clone();
-        if self.catalog_loading {
+        egui::Frame::new()
+            .fill(t::SURFACE_2)
+            .inner_margin(egui::Margin::symmetric(PAD as i8, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Yeni sürüm hazır · v{}", rel.version)).font(t::fs(13.5)));
+                    ui.label(RichText::new(format!("şu an v{}", updater::CURRENT)).color(t::TEXT_FAINT).font(t::f(12.5)));
+                    if self.updating {
+                        ui.spinner();
+                    } else if rel.asset_url.is_some() {
+                        if t::pill_small(ui, "Şimdi güncelle", true).clicked() {
+                            self.install_update(&ctx);
+                        }
+                    } else {
+                        ui.hyperlink_to("Sürüm sayfası", &rel.page);
+                    }
+                    if let Some(m) = &self.update_msg {
+                        ui.label(RichText::new(m).color(t::TEXT_DIM));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !self.updating && t::pill_small(ui, "Sonra", false).clicked() {
+                            self.update = None;
+                        }
+                    });
+                });
+            });
+    }
+
+    // ----- poster kartı
+
+    fn poster_card(&mut self, ui: &mut Ui, p: &Preview, w: f32, acts: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
+        let h = w * 1.5;
+        let tex = self.poster_tex(p.poster.as_deref(), &ctx);
+        ui.allocate_ui_with_layout(Vec2::new(w, h + 52.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let (rect, r) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+            if ui.is_rect_visible(rect) {
+                ui.painter().rect_filled(rect, CornerRadius::same(10), t::SURFACE_2);
+                if let Some(tx) = &tex {
+                    t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 10, Color32::WHITE);
+                } else {
+                    let g = ui.painter().layout(clip(&p.name, 40), t::fs(14.0), t::TEXT_FAINT, w - 24.0);
+                    ui.painter().galley(rect.center() - g.size() / 2.0, g, t::TEXT_FAINT);
+                }
+                if let Some(rt) = p.rating.as_deref().filter(|r| !r.is_empty()) {
+                    let g = ui.painter().layout_no_wrap(format!("★ {rt}"), t::fs(11.5), t::TEXT);
+                    let br = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -30.0), g.size() + Vec2::new(12.0, 8.0));
+                    ui.painter().rect_filled(br, CornerRadius::same(6), Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+                    ui.painter().galley(br.min + Vec2::new(6.0, 4.0), g, t::TEXT);
+                }
+                if r.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_rgba_unmultiplied(255, 255, 255, 14));
+                    hover_ring(ui, rect, 10, false);
+                }
+            }
+            ui.add_space(6.0);
+            let title = ui.add(egui::Label::new(RichText::new(&p.name).font(t::fs(13.5)).color(t::TEXT)).truncate().sense(Sense::click()));
+            ui.label(RichText::new(year_kind(p)).font(t::f(12.0)).color(t::TEXT_FAINT));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || title.clicked() {
+                acts.push(Action::Open(p.clone()));
+            }
+        });
+    }
+
+    fn poster_row(&mut self, ui: &mut Ui, slot: Slot, title: &str, more: Option<Page>, acts: &mut Vec<Action>) {
+        let (items, loading, error) = match self.rows.get(&slot) {
+            Some(r) => (r.items.clone(), r.loading, r.error.clone()),
+            None => (vec![], true, None),
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            ui.label(RichText::new(title).font(t::fs(19.0)));
+            if let Some(p) = more {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(PAD);
+                    let r = ui.add(egui::Label::new(RichText::new("Tümünü gör  ›").font(t::fm(13.0)).color(t::TEXT_DIM)).sense(Sense::click()));
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        acts.push(Action::Nav(p));
+                    }
+                });
+            }
+        });
+        ui.add_space(4.0);
+        if let Some(e) = error {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Yükleniyor…");
+                ui.add_space(PAD);
+                ui.label(RichText::new(clip(&e, 140)).color(t::DANGER).font(t::f(12.5)));
             });
         }
-        if let Some(e) = &self.catalog_error {
-            ui.colored_label(Color32::LIGHT_RED, e);
-        }
-        if !self.catalog_loading && self.results.is_empty() && self.catalog_error.is_none() {
-            ui.label("Sonuç yok.");
-        }
-        let mut clicked: Option<Preview> = None;
-        let results = self.results.clone();
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let per_row = ((ui.available_width() + 8.0) / (CARD_W + 8.0)).floor().max(1.0) as usize;
-            for row in results.chunks(per_row) {
+        egui::ScrollArea::horizontal()
+            .id_salt(("row", title))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    for p in row {
-                        if self.card(ui, p, &ctx) {
-                            clicked = Some(p.clone());
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    ui.add_space(PAD);
+                    if loading && items.is_empty() {
+                        for _ in 0..8 {
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(168.0, 252.0), Sense::hover());
+                            ui.painter().rect_filled(r, CornerRadius::same(10), t::SURFACE);
                         }
                     }
+                    for p in items.iter().take(30) {
+                        self.poster_card(ui, p, 168.0, acts);
+                    }
+                    ui.add_space(PAD);
                 });
-                ui.add_space(6.0);
-            }
-        });
-        if let Some(p) = clicked {
-            self.open_detail(p, &ctx);
+            });
+        ui.add_space(20.0);
+    }
+
+    fn poster_grid(&mut self, ui: &mut Ui, items: &[Preview], acts: &mut Vec<Action>) {
+        let avail = ui.available_width() - PAD * 2.0;
+        let n = ((avail + GAP) / (176.0 + GAP)).floor().max(2.0);
+        let w = (avail - GAP * (n - 1.0)) / n;
+        for row in items.chunks(n as usize) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.add_space(PAD);
+                for p in row {
+                    self.poster_card(ui, p, w, acts);
+                }
+            });
+            ui.add_space(14.0);
         }
     }
 
-    fn card(&mut self, ui: &mut egui::Ui, p: &Preview, ctx: &egui::Context) -> bool {
-        let tex = p.poster.as_deref().and_then(|u| self.texture(u, ctx));
-        let resp = ui
-            .vertical(|ui| {
-                ui.set_width(CARD_W);
-                let size = Vec2::new(CARD_W, CARD_H);
-                let r = match tex {
-                    Some(t) => ui.add(
-                        egui::Image::new((t.id(), size))
-                            .corner_radius(6.0)
-                            .sense(egui::Sense::click()),
-                    ),
-                    None => {
-                        let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
-                        ui.painter().rect_filled(rect, 6.0, Color32::from_gray(40));
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "?",
-                            egui::FontId::proportional(32.0),
-                            Color32::GRAY,
-                        );
-                        r
-                    }
-                };
-                let t = ui.add(
-                    egui::Label::new(RichText::new(&p.name).strong())
-                        .truncate()
-                        .sense(egui::Sense::click()),
-                );
-                if let Some(y) = &p.year {
-                    ui.label(RichText::new(y).weak().small());
-                }
-                r.clicked() || t.clicked()
-            })
-            .inner;
-        resp
-    }
+    // ----- ana sayfa
 
-    fn detail_view(&mut self, ui: &mut egui::Ui) {
+    fn hero(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
-        let Some(d) = self.detail.as_ref() else { return };
-        let preview = d.preview.clone();
-        let meta = d.meta.clone();
-        let loading = d.loading;
-
-        let mut back = false;
-        let mut want_sources: Option<(Target, bool)> = None;
-        let mut want_watch: Option<(Target, Source)> = None;
-        let mut new_season: Option<u32> = None;
-
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if ui.button("< Geri").clicked() {
-                back = true;
-            }
-            ui.horizontal_top(|ui| {
-                let poster = meta
-                    .as_ref()
-                    .and_then(|m| m.preview.poster.clone())
-                    .or(preview.poster.clone());
-                if let Some(t) = poster.as_deref().and_then(|u| self.texture(u, &ctx)) {
-                    ui.add(egui::Image::new((t.id(), Vec2::new(200.0, 296.0))).corner_radius(8.0));
-                }
-                ui.vertical(|ui| {
-                    ui.heading(RichText::new(&preview.name).size(26.0).strong());
-                    if loading {
-                        ui.spinner();
-                    }
-                    if let Some(m) = &meta {
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(y) = &m.preview.year {
-                                ui.label(y);
-                            }
-                            if let Some(r) = &m.rating {
-                                ui.label(format!("IMDb {r}"));
-                            }
-                            if let Some(rt) = &m.runtime {
-                                ui.label(rt.clone());
-                            }
-                            if !m.genres.is_empty() {
-                                ui.label(RichText::new(m.genres.join(" · ")).weak());
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.label(&m.description);
-                        ui.add_space(8.0);
-                        let is_movie = m.episodes.is_empty();
-                        if is_movie {
-                            let t = catalog::movie_target(m);
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add(egui::Button::new(RichText::new("En iyi kalitede izle").size(18.0)))
-                                    .clicked()
-                                {
-                                    want_sources = Some((t.clone(), true));
-                                }
-                                if ui.button("Kaynakları göster").clicked() {
-                                    want_sources = Some((t, false));
-                                }
-                            });
-                        }
-                    }
-                });
-            });
-
-            if let Some(m) = &meta {
-                if !m.episodes.is_empty() {
-                    ui.separator();
-                    let seasons: BTreeSet<u32> = m.episodes.iter().map(|e| e.season).collect();
-                    let d = self.detail.as_ref().unwrap();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Sezon:");
-                        for s in &seasons {
-                            let label = if *s == 0 { "Özel".to_string() } else { s.to_string() };
-                            if ui.selectable_label(d.season == *s, label).clicked() {
-                                new_season = Some(*s);
-                            }
-                        }
-                    });
-                    let eps: Vec<&Episode> = m.episodes.iter().filter(|e| e.season == d.season).collect();
-                    let current = d.target.clone();
-                    egui::Grid::new("eps").striped(true).num_columns(3).show(ui, |ui| {
-                        for e in eps {
-                            let selected = current
-                                .as_ref()
-                                .map(|t| t.season == e.target.season && t.episode == e.target.episode && t.kitsu == e.target.kitsu)
-                                .unwrap_or(false);
-                            ui.label(RichText::new(format!("{}. bölüm", e.episode)).strong());
-                            ui.label(if selected { RichText::new(&e.title).color(Color32::LIGHT_BLUE) } else { RichText::new(&e.title) });
-                            ui.horizontal(|ui| {
-                                if ui.button("İzle").clicked() {
-                                    want_sources = Some((e.target.clone(), true));
-                                }
-                                if ui.button("Kaynaklar").clicked() {
-                                    want_sources = Some((e.target.clone(), false));
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-                }
-            }
-
-            let d = self.detail.as_ref().unwrap();
-            if d.target.is_some() {
-                ui.separator();
-                ui.heading("Kaynaklar");
-                if d.sources_loading {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("TorBox ve Torrentio'da aranıyor, önbellek kontrol ediliyor…");
-                    });
-                }
-                if !d.warnings.is_empty() {
-                    if d.sources.is_empty() {
-                        for w in &d.warnings {
-                            ui.colored_label(Color32::from_rgb(230, 180, 80), format!("Uyarı: {w}"));
-                        }
-                    } else {
-                        ui.collapsing(RichText::new("Bazı kaynak servislerine ulaşılamadı (ayrıntı)").weak().small(), |ui| {
-                            for w in &d.warnings {
-                                ui.label(RichText::new(w).weak().small());
-                            }
-                        });
-                    }
-                }
-                if !d.sources_loading && d.sources.is_empty() {
-                    ui.label("Kaynak bulunamadı.");
-                }
-                let only_cached = self.cfg.only_cached;
-                let target = d.target.clone().unwrap();
-                egui::Grid::new("sources").striped(true).num_columns(6).show(ui, |ui| {
-                    for s in d.sources.iter().filter(|s| !only_cached || s.cached).take(80) {
-                        if s.cached {
-                            ui.label(RichText::new("Anında").color(Color32::LIGHT_GREEN));
-                        } else {
-                            ui.label(RichText::new("İndirilecek").weak());
-                        }
-                        ui.horizontal(|ui| {
-                            for t in &s.tags {
-                                let c = match *t {
-                                    "4K" | "REMUX" | "IMAX" => Color32::GOLD,
-                                    "Dolby Vision" | "HDR" | "HDR10+" | "Atmos" => Color32::from_rgb(140, 190, 255),
-                                    "CAM" => Color32::LIGHT_RED,
-                                    _ => Color32::LIGHT_GRAY,
-                                };
-                                ui.label(RichText::new(*t).color(c).strong().small());
-                            }
-                        });
-                        ui.scope(|ui| {
-                            ui.set_max_width(460.0);
-                            ui.add(egui::Label::new(RichText::new(&s.title).small()).truncate())
-                                .on_hover_text(format!("{}\nKaynak: {}", s.title, s.origin));
-                        });
-                        ui.label(s.size.map(human_size).unwrap_or_default());
-                        ui.label(s.seeders.map(|x| format!("{x} seed")).unwrap_or_default());
-                        if ui.button("İzle").clicked() {
-                            want_watch = Some((target.clone(), s.clone()));
-                        }
-                        ui.end_row();
-                    }
-                });
-            }
-        });
-
-        if back {
-            self.detail = None;
+        let candidates: Vec<Preview> = self
+            .rows
+            .get(&Slot::Home(Kind::Movie))
+            .map(|r| r.items.iter().filter(|p| p.background.is_some()).take(6).cloned().collect())
+            .unwrap_or_default();
+        let w = ui.available_width();
+        let h = (w * 0.42).clamp(400.0, 620.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+        if candidates.is_empty() {
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, t::SURFACE);
             return;
         }
-        if let Some(s) = new_season {
-            if let Some(d) = self.detail.as_mut() {
-                d.season = s;
+        let now = ctx.input(|i| i.time);
+        if now - self.hero_changed > 9.0 {
+            self.hero_changed = now;
+            if now > 1.0 {
+                self.hero_index = (self.hero_index + 1) % candidates.len();
             }
         }
-        if let Some((t, auto)) = want_sources {
-            self.find_sources(t, auto, &ctx);
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let idx = self.hero_index % candidates.len();
+        let p = candidates[idx].clone();
+
+        if let Some(tx) = self.backdrop_tex(p.background.as_deref(), &ctx) {
+            t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 0, Color32::WHITE);
         }
-        if let Some((t, s)) = want_watch {
-            self.start_watch(t, s, &ctx);
+        t::hgradient(ui, Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.65, rect.bottom())), t::alpha(t::BG, 235), t::alpha(t::BG, 0));
+        t::vgradient(ui, Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - h * 0.55), rect.max), t::alpha(t::BG, 0), t::BG);
+        t::vgradient(ui, Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 90.0)), t::alpha(t::BG, 200), t::alpha(t::BG, 0));
+
+        let content = Rect::from_min_max(
+            Pos2::new(rect.left() + PAD, rect.top() + 40.0),
+            Pos2::new(rect.left() + (w * 0.5).max(480.0), rect.bottom() - 34.0),
+        );
+        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::bottom_up(Align::Min)));
+        cui.horizontal(|ui| {
+            if t::pill(ui, "▶  İzle", true).clicked() {
+                acts.push(Action::Open(p.clone()));
+            }
+            if t::pill(ui, "Detaylar", false).clicked() {
+                acts.push(Action::Open(p.clone()));
+            }
+        });
+        cui.add_space(12.0);
+        if let Some(d) = &p.description {
+            cui.add(egui::Label::new(RichText::new(clip(d, 200)).font(t::f(14.5)).color(t::TEXT_DIM)).wrap());
+        }
+        let mut meta = vec![];
+        if let Some(y) = &p.year {
+            meta.push(y.clone());
+        }
+        meta.extend(p.genres.iter().take(3).cloned());
+        if let Some(r) = &p.rating {
+            meta.push(format!("IMDb {r}"));
+        }
+        cui.label(RichText::new(meta.join("  ·  ")).font(t::fm(13.5)).color(t::TEXT));
+        cui.add_space(2.0);
+        cui.add(egui::Label::new(RichText::new(&p.name).font(t::fd(54.0)).color(t::TEXT)).wrap());
+
+        let dots_y = rect.bottom() - 44.0;
+        let mut x = rect.right() - PAD - candidates.len() as f32 * 34.0;
+        for i in 0..candidates.len() {
+            let r = Rect::from_min_size(Pos2::new(x, dots_y), Vec2::new(26.0, 3.0));
+            let resp = ui.interact(r.expand(6.0), egui::Id::unique(("hero_dot", i)), Sense::click());
+            ui.painter().rect_filled(r, CornerRadius::same(2), if i == idx { t::TEXT } else { Color32::from_rgba_unmultiplied(255, 255, 255, 60) });
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                acts.push(Action::HeroIndex(i));
+            }
+            x += 34.0;
         }
     }
 
-    fn library_view(&mut self, ui: &mut egui::Ui) {
+    fn continue_row(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let items: Vec<Entry> = self.history.iter().filter(|e| !e.finished()).take(12).cloned().collect();
+        if items.is_empty() {
+            return;
+        }
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            ui.heading("TorBox Kütüphanem");
-            if ui.button("Yenile").clicked() {
+            ui.add_space(PAD);
+            ui.label(RichText::new("Kaldığın yerden devam et").font(t::fs(19.0)));
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("continue")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    ui.add_space(PAD);
+                    for e in items {
+                        let w = 300.0;
+                        let h = w * 9.0 / 16.0;
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+                        ui.painter().rect_filled(rect, CornerRadius::same(12), t::SURFACE_2);
+                        let img = e.background.clone().or(e.poster.clone());
+                        if let Some(tx) = self.backdrop_tex(img.as_deref(), &ctx) {
+                            t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 12, Color32::WHITE);
+                        }
+                        let shade = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + h * 0.35), rect.max);
+                        t::vgradient(ui, shade, Color32::TRANSPARENT, Color32::from_rgba_unmultiplied(0, 0, 0, 225));
+                        let tg = ui.painter().layout(clip(&e.title, 34), t::fs(15.0), t::TEXT, w - 28.0);
+                        let sub = ui.painter().layout_no_wrap(e.remaining_label(), t::f(12.0), t::TEXT_DIM);
+                        let base = rect.left_bottom() + Vec2::new(14.0, -20.0);
+                        ui.painter().galley(base - Vec2::new(0.0, sub.size().y + tg.size().y + 4.0), tg, t::TEXT);
+                        ui.painter().galley(base - Vec2::new(0.0, sub.size().y), sub, t::TEXT_DIM);
+                        t::progress_bar(ui, Rect::from_min_size(rect.left_bottom() + Vec2::new(14.0, -12.0), Vec2::new(w - 28.0, 3.0)), e.progress());
+                        if r.hovered() {
+                            hover_ring(ui, rect, 12, false);
+                            play_icon(ui, rect.center(), 24.0);
+                        }
+                        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if r.clicked() {
+                            acts.push(Action::Resume(e.clone()));
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button("Listeden kaldır").clicked() {
+                                acts.push(Action::Forget(e.key.clone()));
+                                ui.close();
+                            }
+                        });
+                    }
+                    ui.add_space(PAD);
+                });
+            });
+        ui.add_space(22.0);
+    }
+
+    fn home(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
+        for k in [Kind::Movie, Kind::Series, Kind::Anime] {
+            self.ensure_row(Slot::Home(k), k, &ctx);
+        }
+        self.hero(ui, acts);
+        ui.add_space(6.0);
+        self.continue_row(ui, acts);
+        self.poster_row(ui, Slot::Home(Kind::Movie), "Popüler filmler", Some(Page::Browse(Kind::Movie)), acts);
+        self.poster_row(ui, Slot::Home(Kind::Series), "Popüler diziler", Some(Page::Browse(Kind::Series)), acts);
+        self.poster_row(ui, Slot::Home(Kind::Anime), "Şu an trend animeler", Some(Page::Browse(Kind::Anime)), acts);
+        ui.add_space(30.0);
+    }
+
+    fn browse(&mut self, ui: &mut Ui, kind: Kind, acts: &mut Vec<Action>) {
+        let (items, loading, error) = match self.rows.get(&Slot::Browse) {
+            Some(r) => (r.items.clone(), r.loading, r.error.clone()),
+            None => (vec![], true, None),
+        };
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            ui.label(RichText::new(kind.label()).font(t::fd(34.0)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(PAD);
+                if !items.is_empty() {
+                    ui.label(RichText::new(format!("{} içerik", items.len())).color(t::TEXT_FAINT).font(t::f(13.0)));
+                }
+            });
+        });
+        ui.add_space(14.0);
+        if loading && items.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.spinner();
+            });
+        }
+        if let Some(e) = error {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.label(RichText::new(e).color(t::DANGER));
+            });
+        }
+        self.poster_grid(ui, &items, acts);
+        ui.add_space(30.0);
+    }
+
+    fn search(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            ui.label(RichText::new(format!("“{}”", self.query.trim())).font(t::fd(30.0)));
+        });
+        ui.add_space(10.0);
+        let mut any = false;
+        for k in [Kind::Movie, Kind::Series, Kind::Anime] {
+            let empty = self.rows.get(&Slot::Search(k)).map(|r| !r.loading && r.items.is_empty()).unwrap_or(false);
+            if empty {
+                continue;
+            }
+            any = true;
+            self.poster_row(ui, Slot::Search(k), k.label(), None, acts);
+        }
+        if !any {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.label(RichText::new("Sonuç bulunamadı.").color(t::TEXT_DIM));
+            });
+        }
+    }
+
+    // ----- detay
+
+    fn detail_view(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
+        let Some(d) = self.detail.as_ref() else { return };
+        let preview = d.meta.as_ref().map(|m| m.preview.clone()).unwrap_or_else(|| d.preview.clone());
+        let meta = d.meta.clone();
+        let loading = d.loading;
+        let error = d.error.clone();
+
+        let w = ui.available_width();
+        let hero_h = (w * 0.40).clamp(440.0, 580.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, hero_h), Sense::hover());
+        if let Some(tx) = self.backdrop_tex(preview.background.as_deref(), &ctx) {
+            t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 0, Color32::from_gray(160));
+        }
+        t::hgradient(ui, Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.75, rect.bottom())), t::alpha(t::BG, 245), t::alpha(t::BG, 40));
+        t::vgradient(ui, Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - hero_h * 0.5), rect.max), t::alpha(t::BG, 0), t::BG);
+
+        let inner = rect.shrink2(Vec2::new(PAD, 0.0));
+        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
+        cui.add_space(16.0);
+        let back = cui.add(egui::Label::new(RichText::new("‹  Geri dön").font(t::fm(13.0)).color(t::TEXT_DIM)).sense(Sense::click()));
+        if back.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            acts.push(Action::Back);
+        }
+        cui.add_space(18.0);
+        let history = self.history.clone();
+        cui.horizontal_top(|ui| {
+            let pw = 210.0;
+            let (pr, _) = ui.allocate_exact_size(Vec2::new(pw, pw * 1.5), Sense::hover());
+            ui.painter().rect_filled(pr, CornerRadius::same(12), t::SURFACE_2);
+            if let Some(tx) = self.poster_tex(preview.poster.as_deref(), &ctx) {
+                t::paint_cover(ui, pr, tx.id(), tx.resolution_vec2(), 12, Color32::WHITE);
+            }
+            ui.add_space(26.0);
+            ui.vertical(|ui| {
+                ui.set_max_width((w - pw - PAD * 2.0 - 40.0).min(720.0));
+                let mut top = vec![];
+                if let Some(y) = &preview.year {
+                    top.push(y.clone());
+                }
+                top.push(match preview.kind {
+                    Kind::Movie => "Film".to_string(),
+                    Kind::Series => "TV dizisi".to_string(),
+                    Kind::Anime => "Anime".to_string(),
+                });
+                if let Some(rt) = meta.as_ref().and_then(|m| m.runtime.clone()) {
+                    top.push(rt);
+                }
+                ui.label(RichText::new(top.join("  ·  ")).font(t::fm(13.0)).color(t::TEXT_DIM));
+                ui.add(egui::Label::new(RichText::new(&preview.name).font(t::fd(46.0))).wrap());
+                if !preview.genres.is_empty() {
+                    ui.label(RichText::new(preview.genres.join("  ·  ")).font(t::f(13.5)).color(t::TEXT_DIM));
+                }
+                if let Some(r) = &preview.rating {
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 16))
+                        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 24)))
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("IMDb").font(t::fs(11.0)).color(t::TEXT_FAINT));
+                                ui.label(RichText::new(r).font(t::fd(20.0)).color(t::TEXT));
+                            });
+                        });
+                }
+                ui.add_space(6.0);
+                if let Some(desc) = &preview.description {
+                    ui.add(egui::Label::new(RichText::new(clip(desc, 420)).font(t::f(14.5)).color(t::TEXT_DIM)).wrap());
+                }
+                ui.add_space(12.0);
+                if loading {
+                    ui.spinner();
+                }
+                if let Some(e) = &error {
+                    ui.label(RichText::new(e).color(t::DANGER));
+                }
+                if let Some(m) = &meta {
+                    let target = if m.episodes.is_empty() {
+                        Some(catalog::movie_target(m))
+                    } else {
+                        let last = history.iter().find(|h| h.meta_id == preview.id);
+                        let ep = last
+                            .and_then(|h| m.episodes.iter().find(|e| Some(e.season) == h.season && Some(e.episode) == h.episode))
+                            .or_else(|| m.episodes.iter().find(|e| e.season > 0))
+                            .or(m.episodes.first());
+                        ep.map(|e| e.target.clone())
+                    };
+                    ui.horizontal(|ui| {
+                        if let Some(tg) = target {
+                            let label = match (tg.season, tg.episode, &tg.kitsu) {
+                                (_, _, Some((_, e))) if !m.episodes.is_empty() => format!("▶  İzle · {e}. bölüm"),
+                                (Some(s), Some(e), _) => format!("▶  İzle · S{s} B{e}"),
+                                _ => "▶  En iyi kalitede izle".to_string(),
+                            };
+                            if t::pill(ui, &label, true).clicked() {
+                                acts.push(Action::FindSources(tg.clone(), true));
+                            }
+                            if t::pill(ui, "Sürümleri göster", false).clicked() {
+                                acts.push(Action::FindSources(tg, false));
+                            }
+                        }
+                    });
+                }
+            });
+        });
+
+        if let Some(m) = &meta {
+            if !m.episodes.is_empty() {
+                ui.add_space(8.0);
+                self.episodes(ui, m, acts);
+            }
+        }
+        self.sources_section(ui, acts);
+        ui.add_space(40.0);
+    }
+
+    fn episodes(&mut self, ui: &mut Ui, m: &Meta, acts: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
+        let d = self.detail.as_ref().unwrap();
+        let season = d.season;
+        let current = d.target.clone();
+        let seasons: BTreeSet<u32> = m.episodes.iter().map(|e| e.season).collect();
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(PAD);
+            ui.label(RichText::new("Bölümler").font(t::fs(20.0)));
+            ui.add_space(12.0);
+            if seasons.len() > 1 {
+                for s in &seasons {
+                    let label = if *s == 0 { "Özel".to_string() } else { format!("{s}. Sezon") };
+                    if t::chip(ui, &label, None, season == *s).clicked() {
+                        acts.push(Action::Season(*s));
+                    }
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let eps: Vec<_> = m.episodes.iter().filter(|e| e.season == season).cloned().collect();
+        let avail = ui.available_width() - PAD * 2.0;
+        let n = ((avail + GAP) / (280.0 + GAP)).floor().max(1.0);
+        let cw = (avail - GAP * (n - 1.0)) / n;
+        let watched: HashMap<String, f32> = self.history.iter().map(|h| (h.key.clone(), h.progress())).collect();
+        for row in eps.chunks(n as usize) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.add_space(PAD);
+                for e in row {
+                    ui.allocate_ui_with_layout(Vec2::new(cw, cw * 9.0 / 16.0 + 64.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(cw);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let ih = cw * 9.0 / 16.0;
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(cw, ih), Sense::click());
+                        ui.painter().rect_filled(rect, CornerRadius::same(10), t::SURFACE_2);
+                        if let Some(tx) = e.thumbnail.as_deref().and_then(|u| self.texture(u, (640, 360), &ctx)) {
+                            t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 10, Color32::WHITE);
+                        } else {
+                            let g = ui.painter().layout_no_wrap(format!("{}", e.episode), t::fd(30.0), t::TEXT_FAINT);
+                            ui.painter().galley(rect.center() - g.size() / 2.0, g, t::TEXT_FAINT);
+                        }
+                        let key = target_key(&e.target);
+                        let selected = current.as_ref().map(|c| target_key(c) == key).unwrap_or(false);
+                        if let Some(p) = watched.get(&key) {
+                            t::progress_bar(ui, Rect::from_min_size(rect.left_bottom() + Vec2::new(10.0, -10.0), Vec2::new(cw - 20.0, 3.0)), p.max(0.03));
+                        }
+                        if r.hovered() || selected {
+                            hover_ring(ui, rect, 10, selected);
+                        }
+                        if r.hovered() {
+                            play_icon(ui, rect.center(), 22.0);
+                        }
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(RichText::new(format!("{}. {}", e.episode, e.title)).font(t::fs(13.5))).truncate());
+                        if let Some(o) = &e.overview {
+                            ui.add(egui::Label::new(RichText::new(clip(o, 90)).font(t::f(12.0)).color(t::TEXT_FAINT)).wrap());
+                        }
+                        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Tıkla: sürümleri göster · Çift tıkla: hemen izle");
+                        if r.double_clicked() {
+                            acts.push(Action::FindSources(e.target.clone(), true));
+                        } else if r.clicked() {
+                            acts.push(Action::FindSources(e.target.clone(), false));
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.0);
+        }
+    }
+
+    fn sources_section(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let Some(d) = self.detail.as_ref() else { return };
+        let Some(target) = d.target.clone() else { return };
+        let filter = d.filter;
+        let sources = d.sources.clone();
+        let loading = d.sources_loading;
+        let warnings = d.warnings.clone();
+        let only_cached = self.cfg.only_cached;
+        let list: Vec<&Source> = sources.iter().filter(|s| !only_cached || s.cached).collect();
+
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let heading = match (target.season, target.episode, &target.kitsu) {
+                    (_, _, Some((_, e))) => format!("Sürüm seç · {e}. bölüm"),
+                    (Some(s), Some(e), _) => format!("Sürüm seç · S{s} B{e}"),
+                    _ => "Sürüm seç".to_string(),
+                };
+                ui.label(RichText::new(heading).font(t::fs(20.0)));
+                let ready = list.iter().filter(|s| s.cached).count();
+                ui.label(RichText::new(format!("{} seçenek · {} hemen hazır", list.len(), ready)).font(t::f(12.5)).color(t::TEXT_FAINT));
+            });
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(PAD);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for f in [Filter::All, Filter::Uhd, Filter::Dv, Filter::Atmos, Filter::Remux, Filter::Ready] {
+                let n = list.iter().filter(|s| f.matches(s)).count();
+                if n == 0 && f != Filter::All {
+                    continue;
+                }
+                if t::chip(ui, f.label(), Some(n), filter == f).clicked() {
+                    acts.push(Action::Filter(f));
+                }
+            }
+        });
+        ui.add_space(10.0);
+        if loading {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.spinner();
+                ui.label(RichText::new("Kaynaklar aranıyor, TorBox önbelleği kontrol ediliyor…").color(t::TEXT_DIM));
+            });
+        }
+        if !loading && list.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.label(RichText::new("Kaynak bulunamadı.").color(t::TEXT_DIM));
+            });
+            for w in &warnings {
+                ui.horizontal(|ui| {
+                    ui.add_space(PAD);
+                    ui.label(RichText::new(clip(w, 160)).font(t::f(12.0)).color(t::TEXT_FAINT));
+                });
+            }
+        }
+        let card_w = (ui.available_width() - PAD * 2.0).min(940.0);
+        for s in list.into_iter().filter(|s| filter.matches(s)).take(60) {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                let resp = egui::Frame::new()
+                    .fill(t::SURFACE)
+                    .stroke(Stroke::new(1.0, t::BORDER))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::symmetric(18, 14))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 36.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(card_w - 36.0 - 200.0);
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for tag in &s.tags {
+                                        let kind = match *tag {
+                                            "4K" => BadgeKind::Strong,
+                                            "HEVC" | "AV1" | "1080p" | "720p" | "SD" | "1440p" => continue,
+                                            _ => BadgeKind::Plain,
+                                        };
+                                        t::badge(ui, tag, kind);
+                                    }
+                                    if s.cached {
+                                        t::badge(ui, "Hemen hazır", BadgeKind::Ready);
+                                    }
+                                });
+                                egui::Grid::new(("src", &s.hash)).num_columns(3).min_col_width(150.0).spacing([24.0, 1.0]).show(ui, |ui| {
+                                    for l in ["Görüntü", "Ses", "Kaynak"] {
+                                        ui.label(RichText::new(l).font(t::f(11.0)).color(t::TEXT_FAINT));
+                                    }
+                                    ui.end_row();
+                                    ui.label(RichText::new(video_label(s)).font(t::fs(13.0)));
+                                    ui.label(RichText::new(audio_label(&s.title)).font(t::fs(13.0)));
+                                    ui.label(RichText::new(origin_label(s)).font(t::fs(13.0)));
+                                    ui.end_row();
+                                });
+                                ui.add(egui::Label::new(RichText::new(&s.title).font(egui::FontId::monospace(11.0)).color(t::TEXT_FAINT)).truncate())
+                                    .on_hover_text(&s.title);
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if t::pill_small(ui, "İzle", true).clicked() {
+                                    acts.push(Action::Watch(target.clone(), s.clone()));
+                                }
+                                ui.add_space(10.0);
+                                ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.add_space(14.0);
+                                    ui.label(RichText::new(s.size.map(human_size).unwrap_or_else(|| "—".into())).font(t::fd(19.0)));
+                                    if let Some(x) = s.seeders {
+                                        ui.label(RichText::new(format!("{x} kaynak")).font(t::f(12.0)).color(t::TEXT_FAINT));
+                                    }
+                                });
+                            });
+                        });
+                    });
+                let _ = resp;
+            });
+            ui.add_space(8.0);
+        }
+        if !warnings.is_empty() && !sources.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.collapsing(RichText::new("Bazı kaynak servislerine ulaşılamadı").font(t::f(12.0)).color(t::TEXT_FAINT), |ui| {
+                    for w in &warnings {
+                        ui.label(RichText::new(w).font(t::f(11.5)).color(t::TEXT_FAINT));
+                    }
+                });
+            });
+        }
+    }
+
+    // ----- kütüphane & ayarlar
+
+    fn library_view(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            ui.label(RichText::new("TorBox kütüphanem").font(t::fd(34.0)));
+            ui.add_space(10.0);
+            if t::pill_small(ui, "Yenile", false).clicked() {
+                let ctx = ui.ctx().clone();
                 self.load_library(&ctx);
             }
             if self.lib_loading {
                 ui.spinner();
             }
         });
+        ui.add_space(12.0);
         if let Some(e) = &self.lib_error {
-            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.label(RichText::new(e).color(t::DANGER));
+            });
         }
-        let mut play: Option<(i64, TbFile)> = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for t in &self.library {
-                let state = if t.ready() {
-                    RichText::new("hazır").color(Color32::LIGHT_GREEN)
-                } else {
-                    let pct = if t.progress <= 1.0 { t.progress * 100.0 } else { t.progress };
-                    RichText::new(format!("{} %{pct:.0}", t.download_state)).weak()
-                };
-                egui::CollapsingHeader::new(format!("{}  ({})", t.name, human_size(t.size)))
-                    .id_salt(t.id)
-                    .show(ui, |ui| {
-                        ui.label(state);
-                        for f in t.files.iter().filter(|f| play::is_video(&f.name)) {
-                            ui.horizontal(|ui| {
-                                if ui.add_enabled(t.ready(), egui::Button::new("Oynat")).clicked() {
-                                    play = Some((t.id, f.clone()));
+        let w = (ui.available_width() - PAD * 2.0).min(940.0);
+        for tr in self.library.clone() {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                egui::Frame::new()
+                    .fill(t::SURFACE)
+                    .stroke(Stroke::new(1.0, t::BORDER))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::symmetric(18, 14))
+                    .show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(w - 36.0);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(&tr.name).font(t::fs(14.0))).truncate());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if tr.ready() {
+                                    t::badge(ui, "Hazır", BadgeKind::Ready);
+                                } else {
+                                    let pct = if tr.progress <= 1.0 { tr.progress * 100.0 } else { tr.progress };
+                                    t::badge(ui, &format!("%{pct:.0}"), BadgeKind::Plain);
                                 }
-                                ui.label(&f.short_name);
-                                ui.label(RichText::new(human_size(f.size)).weak());
+                                ui.label(RichText::new(human_size(tr.size)).color(t::TEXT_FAINT));
+                            });
+                        });
+                        for f in tr.files.iter().filter(|f| play::is_video(&f.name)) {
+                            ui.horizontal(|ui| {
+                                let r = ui.add_enabled_ui(tr.ready(), |ui| t::pill_small(ui, "Oynat", false)).inner;
+                                if r.clicked() {
+                                    acts.push(Action::PlayLib(tr.id, f.clone()));
+                                }
+                                ui.add(egui::Label::new(RichText::new(&f.short_name).font(t::f(13.0)).color(t::TEXT_DIM)).truncate());
+                                ui.label(RichText::new(human_size(f.size)).font(t::f(12.0)).color(t::TEXT_FAINT));
                             });
                         }
-                    });
-            }
-        });
-        if let Some((id, f)) = play {
-            self.play_library_file(id, f, &ctx);
+                    }));
+            });
+            ui.add_space(8.0);
         }
     }
 
-    fn settings_view(&mut self, ui: &mut egui::Ui) {
+    fn settings_view(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        ui.heading("Ayarlar");
-        ui.add_space(6.0);
-        egui::Grid::new("settings").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
-            ui.label("TorBox API anahtarı");
-            ui.add(egui::TextEdit::singleline(&mut self.key_input).password(true).desired_width(360.0));
-            ui.end_row();
-            ui.label("Oynatıcı");
-            ui.add(egui::TextEdit::singleline(&mut self.player_input).hint_text("mpv").desired_width(360.0));
-            ui.end_row();
-            ui.label("Altyazı dilleri");
-            ui.add(egui::TextEdit::singleline(&mut self.langs_input).hint_text("tur, eng").desired_width(360.0));
-            ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut self.cfg.only_cached, "Sadece anında açılan (önbellekteki) kaynakları göster");
-            ui.end_row();
-        });
+        ui.add_space(18.0);
         ui.horizontal(|ui| {
-            if ui.button("Kaydet").clicked() {
-                self.cfg.api_key = self.key_input.trim().to_string();
-                self.cfg.player = self.player_input.trim().to_string();
-                self.cfg.sub_langs = self
-                    .langs_input
-                    .split(',')
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                self.settings_msg = Some(match self.cfg.save() {
-                    Ok(p) => format!("Kaydedildi: {}", p.display()),
-                    Err(e) => format!("Kaydedilemedi: {e}"),
-                });
-            }
-            if ui.button("Bağlantıyı test et").clicked() {
-                let tb = TorBox::new(self.key_input.trim().to_string());
-                let tx = self.tx.clone();
-                let ctx = ctx.clone();
-                self.settings_msg = Some("Test ediliyor…".into());
-                std::thread::spawn(move || {
-                    let res = tb.me().map(|v| {
-                        let email = v.get("email").and_then(|x| x.as_str()).unwrap_or("?");
-                        let plan = v.get("plan").map(|p| p.to_string()).unwrap_or_default();
-                        format!("{email} (plan {plan})")
+            ui.add_space(PAD);
+            ui.label(RichText::new("Ayarlar").font(t::fd(34.0)));
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            egui::Frame::new()
+                .fill(t::SURFACE)
+                .stroke(Stroke::new(1.0, t::BORDER))
+                .corner_radius(14.0)
+                .inner_margin(egui::Margin::same(24))
+                .show(ui, |ui| ui.vertical(|ui| {
+                    ui.set_width(640.0);
+                    let field = |ui: &mut Ui, label: &str, hint: &str| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(label).font(t::fs(13.5)));
+                        if !hint.is_empty() {
+                            ui.add_space(-6.0);
+                            ui.label(RichText::new(hint).font(t::f(12.0)).color(t::TEXT_FAINT));
+                        }
+                    };
+                    let key_hint = if Config::has_default_key() {
+                        "Boş bırakırsan uygulamanın varsayılan anahtarı kullanılır. Kendi hesabın için kendi anahtarını gir."
+                    } else {
+                        "torbox.app → Settings → API Key"
+                    };
+                    field(ui, "TorBox API anahtarı", key_hint);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.key_input)
+                            .password(true)
+                            .hint_text(if Config::has_default_key() { "Varsayılan anahtar kullanılıyor" } else { "" })
+                            .margin(Vec2::new(12.0, 8.0))
+                            .desired_width(f32::INFINITY),
+                    );
+                    field(ui, "Oynatıcı", "mpv önerilir. Bulunamazsa tam yolunu yaz.");
+                    ui.add(egui::TextEdit::singleline(&mut self.player_input).hint_text("mpv").margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
+                    field(ui, "Altyazı dilleri", "Öncelik sırasıyla, virgülle: tur, eng");
+                    ui.add(egui::TextEdit::singleline(&mut self.langs_input).hint_text("tur, eng").margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
+                    ui.add_space(8.0);
+                    ui.checkbox(&mut self.cfg.embed_player, "Videoyu uygulamanın içinde oynat (ayrı pencere açma)");
+                    ui.checkbox(&mut self.cfg.only_cached, "Sadece hemen hazır (TorBox önbelleğindeki) sürümleri göster");
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if t::pill_small(ui, "Kaydet", true).clicked() {
+                            self.cfg.api_key = self.key_input.trim().to_string();
+                            self.cfg.player = self.player_input.trim().to_string();
+                            self.cfg.sub_langs = self.langs_input.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+                            self.settings_msg = Some(match self.cfg.save() {
+                                Ok(_) => "Kaydedildi.".into(),
+                                Err(e) => format!("Kaydedilemedi: {e}"),
+                            });
+                        }
+                        if t::pill_small(ui, "Bağlantıyı test et", false).clicked() {
+                            let key = if self.key_input.trim().is_empty() { self.cfg.effective_key() } else { self.key_input.trim().to_string() };
+                            let tb = TorBox::new(key);
+                            let tx = self.tx.clone();
+                            let ctx = ctx.clone();
+                            self.settings_msg = Some("Test ediliyor…".into());
+                            std::thread::spawn(move || {
+                                let res = tb.me().map(|v| {
+                                    let plan = v.get("plan").map(|p| p.to_string()).unwrap_or_default();
+                                    format!("plan {plan}")
+                                });
+                                let _ = tx.send(Msg::KeyTest(res));
+                                ctx.request_repaint();
+                            });
+                        }
                     });
-                    let _ = tx.send(Msg::KeyTest(res));
-                    ctx.request_repaint();
+                    if let Some(m) = &self.settings_msg {
+                        ui.label(RichText::new(m).color(t::TEXT_DIM));
+                    }
+                    ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Sürüm v{}", updater::CURRENT)).color(t::TEXT_DIM));
+                        if t::pill_small(ui, "Güncellemeleri kontrol et", false).clicked() {
+                            self.check_update(&ctx, true);
+                        }
+                        if self.update.is_none() {
+                            if let Some(m) = &self.update_msg {
+                                ui.label(RichText::new(m).color(t::TEXT_DIM));
+                            }
+                        }
+                    });
+                }));
+        });
+    }
+
+    // ----- katmanlar: oynatma kartı, bildirim
+
+    fn overlays(&mut self, ctx: &egui::Context) {
+        if let Some(p) = &self.playback {
+            let screen = ctx.content_rect();
+            egui::Area::new(egui::Id::unique("playback_dim"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 200));
+                    ui.allocate_rect(screen, Sense::click());
                 });
-            }
-        });
-        if let Some(m) = &self.settings_msg {
-            ui.label(m);
+            let cancel = p.cancel.clone();
+            egui::Area::new(egui::Id::unique("playback_card"))
+                .order(egui::Order::Tooltip)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(t::SURFACE)
+                        .stroke(Stroke::new(1.0, t::BORDER))
+                        .corner_radius(16.0)
+                        .inner_margin(egui::Margin::same(26))
+                        .show(ui, |ui| {
+                            ui.set_width(440.0);
+                            ui.label(RichText::new(if p.playing { "Oynatılıyor" } else { "Hazırlanıyor" }).font(t::fm(12.0)).color(t::TEXT_FAINT));
+                            ui.add(egui::Label::new(RichText::new(&p.label).font(t::fd(22.0))).wrap());
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if !p.playing {
+                                    ui.spinner();
+                                }
+                                ui.add(egui::Label::new(RichText::new(&p.status).color(t::TEXT_DIM)).wrap());
+                            });
+                            if p.playing && p.duration > 0.0 {
+                                ui.add_space(8.0);
+                                let (r, _) = ui.allocate_exact_size(Vec2::new(440.0, 4.0), Sense::hover());
+                                t::progress_bar(ui, r, (p.position / p.duration) as f32);
+                            }
+                            if p.playing {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Videodan çıkmak için ESC").font(t::f(12.0)).color(t::TEXT_FAINT));
+                            }
+                            ui.add_space(12.0);
+                            if t::pill_small(ui, if p.playing { "Durdur" } else { "İptal" }, false).clicked() {
+                                cancel.store(true, Ordering::Relaxed);
+                            }
+                        });
+                });
         }
-        ui.add_space(12.0);
-        ui.label(RichText::new(
-            "API anahtarı yalnızca bu bilgisayardaki ayar dosyasında saklanır, repoya girmez. \
-             TORBOX_API_KEY ortam değişkeni varsa o önceliklidir. \
-             Oynatma için mpv önerilir (gömülü + harici altyazı, 4K/HDR desteği).",
-        ).weak());
-        if let Some(p) = Config::path() {
-            ui.label(RichText::new(format!("Ayar dosyası: {}", p.display())).weak().small());
+
+        if let Some((text, error, at)) = self.toast.clone() {
+            let now = ctx.input(|i| i.time);
+            if now - at > 10.0 {
+                self.toast = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                egui::Area::new(egui::Id::unique("toast"))
+                    .order(egui::Order::Tooltip)
+                    .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -28.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(t::SURFACE_2)
+                            .stroke(Stroke::new(1.0, if error { t::alpha(t::DANGER, 120) } else { t::BORDER }))
+                            .corner_radius(12.0)
+                            .inner_margin(egui::Margin::symmetric(18, 12))
+                            .show(ui, |ui| {
+                                ui.set_max_width(640.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(&text).color(if error { t::DANGER } else { t::TEXT })).wrap());
+                                    if error && self.last_link.is_some() && t::pill_small(ui, "Linki kopyala", false).clicked() {
+                                        ui.ctx().copy_text(self.last_link.clone().unwrap_or_default());
+                                    }
+                                    if t::pill_small(ui, "Kapat", false).clicked() {
+                                        self.toast = None;
+                                    }
+                                });
+                            });
+                    });
+            }
         }
-        ui.add_space(12.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(format!("Sürüm: v{}", updater::CURRENT));
-            if ui.button("Güncellemeleri kontrol et").clicked() {
-                self.check_update(&ctx, true);
-            }
-            if self.update.is_none() {
-                if let Some(m) = &self.update_msg {
-                    ui.label(m);
-                }
-            }
-        });
     }
 }
 
@@ -925,47 +1782,52 @@ impl eframe::App for App {
         if !self.started {
             self.started = true;
             self.check_update(ctx, false);
-            if let Tab::Browse(_) = self.tab {
-                self.load_catalog(ctx);
-            }
         }
         self.process_messages(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("top").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.top_bar(ui);
-            ui.add_space(2.0);
-        });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            self.status_bar(ui);
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut acts = Vec::new();
+        egui::Panel::top("nav").frame(egui::Frame::new().fill(t::BG)).show_separator_line(false).show(ui, |ui| {
+            self.nav(ui, &mut acts);
             self.update_banner(ui);
-            self.central(ui);
         });
-    }
-}
-
-impl App {
-    fn central(&mut self, ui: &mut egui::Ui) {
-        match self.tab {
-            Tab::Settings => self.settings_view(ui),
-            Tab::Library => self.library_view(ui),
-            Tab::Browse(_) => {
-                if self.cfg.api_key.is_empty() {
-                    ui.colored_label(
-                        Color32::from_rgb(230, 180, 80),
-                        "TorBox API anahtarı ayarlanmamış. Ayarlar sekmesinden ekleyin.",
-                    );
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(t::BG)).show(ui, |ui| {
+            let mut sa = egui::ScrollArea::vertical().auto_shrink(false);
+            if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("scroll_top"))).unwrap_or(false) {
+                sa = sa.vertical_scroll_offset(0.0);
+            }
+            let id = match (self.detail.is_some(), self.page) {
+                (true, _) => "detail".to_string(),
+                (_, Page::Home) => "home".into(),
+                (_, Page::Browse(k)) => format!("browse-{}", k.key()),
+                (_, Page::Search) => "search".into(),
+                (_, Page::Library) => "library".into(),
+                (_, Page::Settings) => "settings".into(),
+            };
+            sa.id_salt(id).show(ui, |ui| {
+                if self.cfg.effective_key().is_empty() && self.page != Page::Settings {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(PAD);
+                        ui.label(RichText::new("TorBox API anahtarı ayarlanmamış. Ayarlar'dan ekleyin.").color(t::READY_FG));
+                    });
                 }
                 if self.detail.is_some() {
-                    self.detail_view(ui);
+                    self.detail_view(ui, &mut acts);
                 } else {
-                    self.grid(ui);
+                    match self.page {
+                        Page::Home => self.home(ui, &mut acts),
+                        Page::Browse(k) => self.browse(ui, k, &mut acts),
+                        Page::Search => self.search(ui, &mut acts),
+                        Page::Library => self.library_view(ui, &mut acts),
+                        Page::Settings => self.settings_view(ui),
+                    }
                 }
-            }
-        }
+            });
+        });
+        self.overlays(&ctx);
+        self.apply(acts, &ctx);
     }
 }

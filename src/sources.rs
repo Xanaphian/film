@@ -10,7 +10,9 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
 
-const TORRENTIO: &str = "https://torrentio.strem.fun";
+fn torrentio_base() -> String {
+    std::env::var("TORBANK_TORRENTIO").unwrap_or_else(|_| "https://torrentio.strem.fun".to_string())
+}
 
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -116,13 +118,14 @@ static SEEDERS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"👤\s*(\d+)").unwrap
 static SIZE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"💾\s*([\d.]+)\s*(GB|MB|TB)").unwrap());
 
 fn torrentio(target: &Target) -> Result<Vec<Source>> {
+    let base = torrentio_base();
     let url = if let Some((kid, ep)) = &target.kitsu {
-        format!("{TORRENTIO}/stream/anime/kitsu:{kid}:{ep}.json")
+        format!("{base}/stream/anime/kitsu:{kid}:{ep}.json")
     } else if let (Some(imdb), Some(s), Some(e)) = (&target.imdb, target.season, target.episode)
     {
-        format!("{TORRENTIO}/stream/series/{imdb}:{s}:{e}.json")
+        format!("{base}/stream/series/{imdb}:{s}:{e}.json")
     } else if let Some(imdb) = &target.imdb {
-        format!("{TORRENTIO}/stream/movie/{imdb}.json")
+        format!("{base}/stream/movie/{imdb}.json")
     } else {
         return Ok(vec![]);
     };
