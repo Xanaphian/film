@@ -68,7 +68,7 @@ pub fn pick_file<'a>(files: &'a [TbFile], target: &Target, hint: Option<&str>) -
 pub enum Event {
     Status(String),
     /// Oynatıcı açıldı
-    Playing { player: String, url: String, note: String },
+    Playing { player: String, url: String, note: String, ipc: Option<String>, embedded: bool },
     /// Konum / süre (saniye)
     Progress(f64, f64),
     /// Oynatıcıdaki tam ekran düğmesi
@@ -180,7 +180,13 @@ fn run_player(
             })
         }
     };
-    emit(Event::Playing { player: run.player.clone(), url: url.to_string(), note: note.clone() });
+    emit(Event::Playing {
+        player: run.player.clone(),
+        url: url.to_string(),
+        note: note.clone(),
+        ipc: run.ipc.clone(),
+        embedded: req.wid.is_some(),
+    });
 
     let (mut pos, mut dur) = (None, None);
     let mut fs = false;
