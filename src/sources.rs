@@ -1,0 +1,283 @@
+//! Kaynak bulma ve kalite sıralaması.
+//! Önce TorBox'un kendi arama API'si, yedek olarak Torrentio kullanılır;
+//! sonuçlar birleştirilir ve en yüksek kaliteli/anında açılan kaynak en üste çıkar.
+
+use crate::catalog::Target;
+use crate::http::{get_json, Result};
+use crate::torbox::TorBox;
+use once_cell::sync::Lazy;
+use regex::Regex;
+use serde_json::Value;
+use std::collections::HashMap;
+
+const TORRENTIO: &str = "https://torrentio.strem.fun";
+
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub hash: String,
+    pub title: String,
+    pub size: Option<u64>,
+    pub seeders: Option<i64>,
+    pub cached: bool,
+    pub origin: String,
+    /// Torrentio'nun önerdiği dosya adı (bölüm eşleştirmede yardımcı)
+    pub filename: Option<String>,
+    pub score: i64,
+    pub tags: Vec<&'static str>,
+}
+
+impl Source {
+    pub fn magnet(&self) -> String {
+        format!(
+            "magnet:?xt=urn:btih:{}&dn={}",
+            self.hash,
+            urlencoding::encode(&self.title)
+        )
+    }
+}
+
+/// Başlıktan kalite puanı ve etiketler.
+pub fn score_title(title: &str) -> (i64, Vec<&'static str>) {
+    let t = format!(" {} ", title.to_uppercase().replace(['.', '_', '[', ']', '(', ')'], " "));
+    let has = |pats: &[&str]| pats.iter().any(|p| t.contains(p));
+    let mut score = 0i64;
+    let mut tags = Vec::new();
+
+    if has(&[" 2160P ", " 4K ", " UHD "]) {
+        score += 400;
+        tags.push("4K");
+    } else if has(&[" 1440P "]) {
+        score += 260;
+        tags.push("1440p");
+    } else if has(&[" 1080P ", " 1080I "]) {
+        score += 200;
+        tags.push("1080p");
+    } else if has(&[" 720P "]) {
+        score += 100;
+        tags.push("720p");
+    } else if has(&[" 480P ", " 576P ", " SD "]) {
+        score += 20;
+        tags.push("SD");
+    }
+
+    if has(&[" REMUX ", " BDREMUX "]) {
+        score += 120;
+        tags.push("REMUX");
+    } else if has(&[" BLURAY ", " BLU-RAY ", " BDRIP ", " BRRIP "]) {
+        score += 50;
+        tags.push("BluRay");
+    } else if has(&[" WEB-DL ", " WEBDL ", " WEB "]) {
+        score += 30;
+        tags.push("WEB-DL");
+    } else if has(&[" WEBRIP "]) {
+        score += 15;
+        tags.push("WEBRip");
+    }
+
+    if has(&[" IMAX "]) {
+        score += 60;
+        tags.push("IMAX");
+    }
+    if has(&[" DV ", " DOVI ", " DOLBY VISION ", " DOLBYVISION "]) {
+        score += 40;
+        tags.push("Dolby Vision");
+    }
+    if has(&[" HDR10+ ", " HDR10PLUS "]) {
+        score += 35;
+        tags.push("HDR10+");
+    } else if has(&[" HDR ", " HDR10 "]) {
+        score += 30;
+        tags.push("HDR");
+    }
+    if has(&[" ATMOS "]) {
+        score += 20;
+        tags.push("Atmos");
+    }
+    if has(&[" TRUEHD ", " DTS-HD ", " DTS-X ", " DTSX ", " DTS-HD MA "]) {
+        score += 20;
+        tags.push("HD Ses");
+    }
+    if has(&[" X265 ", " H265 ", " H 265 ", " HEVC "]) {
+        score += 5;
+        tags.push("HEVC");
+    }
+    if has(&[" AV1 "]) {
+        score += 5;
+        tags.push("AV1");
+    }
+    if has(&[" CAM ", " HDCAM ", " TS ", " TELESYNC ", " HDTS ", " TC ", " SCR "]) {
+        score -= 1000;
+        tags.push("CAM");
+    }
+    (score, tags)
+}
+
+static SEEDERS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"👤\s*(\d+)").unwrap());
+static SIZE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"💾\s*([\d.]+)\s*(GB|MB|TB)").unwrap());
+
+fn torrentio(target: &Target) -> Result<Vec<Source>> {
+    let url = if let Some((kid, ep)) = &target.kitsu {
+        format!("{TORRENTIO}/stream/anime/kitsu:{kid}:{ep}.json")
+    } else if let (Some(imdb), Some(s), Some(e)) = (&target.imdb, target.season, target.episode)
+    {
+        format!("{TORRENTIO}/stream/series/{imdb}:{s}:{e}.json")
+    } else if let Some(imdb) = &target.imdb {
+        format!("{TORRENTIO}/stream/movie/{imdb}.json")
+    } else {
+        return Ok(vec![]);
+    };
+    let v = get_json(&url)?;
+    let mut out = Vec::new();
+    for st in v.get("streams").and_then(Value::as_array).into_iter().flatten() {
+        let Some(hash) = st.get("infoHash").and_then(Value::as_str) else { continue };
+        let desc = st.get("title").and_then(Value::as_str).unwrap_or("");
+        let name = st.get("name").and_then(Value::as_str).unwrap_or("");
+        let title = desc.lines().next().unwrap_or(desc).to_string();
+        let seeders = SEEDERS_RE
+            .captures(desc)
+            .and_then(|c| c[1].parse().ok());
+        let size = SIZE_RE.captures(desc).and_then(|c| {
+            let n: f64 = c[1].parse().ok()?;
+            let mult = match &c[2] {
+                "TB" => 1e12,
+                "GB" => 1e9,
+                _ => 1e6,
+            };
+            Some((n * mult) as u64)
+        });
+        let filename = st
+            .pointer("/behaviorHints/filename")
+            .and_then(Value::as_str)
+            .map(String::from);
+        // Torrentio isim satırında çözünürlüğü verir ("Torrentio\n4k") — puana katılsın
+        let full = format!("{title} {}", name.replace('\n', " "));
+        let (score, tags) = score_title(&full);
+        out.push(Source {
+            hash: hash.to_lowercase(),
+            title,
+            size,
+            seeders,
+            cached: false,
+            origin: "Torrentio".into(),
+            filename,
+            score,
+            tags,
+        });
+    }
+    Ok(out)
+}
+
+fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
+    let Some(imdb) = &target.imdb else { return Ok(vec![]) };
+    let list = tb.search_imdb(imdb, target.season, target.episode)?;
+    Ok(list
+        .into_iter()
+        .filter(|t| !t.hash.is_empty())
+        .map(|t| {
+            let title = if t.raw_title.is_empty() { t.title.clone() } else { t.raw_title.clone() };
+            let (score, tags) = score_title(&title);
+            Source {
+                hash: t.hash.to_lowercase(),
+                title,
+                size: t.size.filter(|s| *s > 0),
+                seeders: t.last_known_seeders,
+                cached: t.cached.unwrap_or(false),
+                origin: t.tracker.unwrap_or_else(|| "TorBox".into()),
+                filename: None,
+                score,
+                tags,
+            }
+        })
+        .collect())
+}
+
+/// Tüm kaynakları bul, birleştir, sırala. Hatalar uyarı olarak döner.
+pub fn find(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let (a, b) = std::thread::scope(|sc| {
+        let h1 = sc.spawn(|| torbox_search(tb, target));
+        let h2 = sc.spawn(|| torrentio(target));
+        (h1.join().unwrap_or_else(|_| Err("panik".into())), h2.join().unwrap_or_else(|_| Err("panik".into())))
+    });
+
+    let mut by_hash: HashMap<String, Source> = HashMap::new();
+    for (res, label) in [(a, "TorBox arama"), (b, "Torrentio")] {
+        match res {
+            Ok(list) => {
+                for s in list {
+                    by_hash
+                        .entry(s.hash.clone())
+                        .and_modify(|e| {
+                            e.cached |= s.cached;
+                            e.seeders = e.seeders.max(s.seeders);
+                            e.size = e.size.or(s.size);
+                            if e.filename.is_none() {
+                                e.filename = s.filename.clone();
+                            }
+                            if s.score > e.score {
+                                e.score = s.score;
+                                e.tags = s.tags.clone();
+                            }
+                        })
+                        .or_insert(s);
+                }
+            }
+            Err(e) => warnings.push(format!("{label}: {e}")),
+        }
+    }
+
+    // Torrentio'dan gelenlerin önbellek durumunu TorBox'a sor
+    let unknown: Vec<String> = by_hash.values().filter(|s| !s.cached).map(|s| s.hash.clone()).collect();
+    if !unknown.is_empty() {
+        match tb.check_cached(&unknown) {
+            Ok(cached) => {
+                for h in cached {
+                    if let Some(s) = by_hash.get_mut(&h) {
+                        s.cached = true;
+                    }
+                }
+            }
+            Err(e) => warnings.push(format!("Önbellek kontrolü: {e}")),
+        }
+    }
+
+    let mut list: Vec<Source> = by_hash.into_values().collect();
+    list.sort_by_key(|s| std::cmp::Reverse(rank(s)));
+    (list, warnings)
+}
+
+/// Sıralama: anında açılan > kalite > boyut > seed.
+pub fn rank(s: &Source) -> (bool, i64, u64, i64) {
+    (s.cached, s.score, s.size.unwrap_or(0) / 100_000_000, s.seeders.unwrap_or(0))
+}
+
+pub fn human_size(b: u64) -> String {
+    let b = b as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else {
+        format!("{:.0} MB", b / 1e6)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remux_4k_beats_1080p() {
+        let (a, ta) = score_title("Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.Atmos.7.1-FGT");
+        let (b, _) = score_title("Dune.Part.Two.2024.1080p.WEB-DL.x264");
+        assert!(a > b);
+        assert!(ta.contains(&"4K") && ta.contains(&"REMUX") && ta.contains(&"Dolby Vision"));
+    }
+
+    #[test]
+    fn imax_bonus_and_cam_penalty() {
+        let (a, t) = score_title("Oppenheimer 2023 IMAX 2160p WEB-DL");
+        let (b, _) = score_title("Oppenheimer 2023 2160p WEB-DL");
+        assert!(a > b && t.contains(&"IMAX"));
+        let (c, _) = score_title("Oppenheimer 2023 HDCAM");
+        assert!(c < 0);
+    }
+}
