@@ -8,6 +8,7 @@ mod play;
 mod player;
 mod skip;
 mod sources;
+mod sports;
 mod subs;
 mod torbox;
 mod updater;

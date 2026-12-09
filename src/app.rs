@@ -28,6 +28,7 @@ enum Page {
     Browse(Kind),
     Search,
     Library,
+    Sports,
     Settings,
     Person(u64),
 }
@@ -198,6 +199,7 @@ pub struct App {
     updating: bool,
     started: bool,
     req_counter: u64,
+    sports: crate::sports::Sports,
 }
 
 fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, (u32, u32), egui::Context)> {
@@ -412,6 +414,7 @@ impl App {
             updating: false,
             started: false,
             req_counter: 0,
+            sports: Default::default(),
         }
     }
 
@@ -998,6 +1001,7 @@ impl App {
                 ("Diziler", Page::Browse(Kind::Series)),
                 ("Anime", Page::Browse(Kind::Anime)),
                 ("Kütüphanem", Page::Library),
+                ("Spor", Page::Sports),
             ];
             ui.spacing_mut().item_spacing.x = 4.0;
             for (label, p) in items {
@@ -1591,6 +1595,7 @@ impl eframe::App for App {
                 (_, Page::Browse(k)) => format!("browse-{}", k.key()),
                 (_, Page::Search) => "search".into(),
                 (_, Page::Library) => "library".into(),
+                (_, Page::Sports) => "sports".into(),
                 (_, Page::Settings) => "settings".into(),
                 (_, Page::Person(id)) => format!("person-{id}"),
             };
@@ -1616,6 +1621,11 @@ impl eframe::App for App {
                         Page::Browse(k) => self.browse(ui, k, &mut acts),
                         Page::Search => self.search(ui, &mut acts),
                         Page::Library => self.library_view(ui, &mut acts),
+                        Page::Sports => {
+                            let mut sports = std::mem::take(&mut self.sports);
+                            sports.ui(ui, &mut |u| self.texture(u, (128, 128), &ctx));
+                            self.sports = sports;
+                        }
                         Page::Settings => self.settings_view(ui),
                         Page::Person(_) => self.person_view(ui, &mut acts),
                     }
