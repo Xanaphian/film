@@ -52,18 +52,6 @@ jobs:
             target: x86_64-pc-windows-msvc
             bin: torbank.exe
             asset: torbank-windows-x86_64.exe
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin: torbank
-            asset: torbank-macos-aarch64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bin: torbank
-            asset: torbank-macos-x86_64
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bin: torbank
-            asset: torbank-linux-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -73,9 +61,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Linux bağımlılıkları
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev
       - run: cargo build --release --target ${{ matrix.target }}
         env:
           # Varsayılan TorBox anahtarı repoda değil, Actions gizli değişkeninde

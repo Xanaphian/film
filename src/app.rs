@@ -689,6 +689,9 @@ impl App {
                                     e.updated = history::now();
                                 }
                             }
+                            Event::Fullscreen(on) => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+                            }
                         }
                     }
                     if save {
