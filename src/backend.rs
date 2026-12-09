@@ -19,6 +19,8 @@ use std::time::Duration;
 pub struct Session {
     /// Ortak giriş şifresi bir kez doğru girildi mi
     pub access_ok: bool,
+    /// Kayıt sırasında sunucuya gönderilen ortak giriş şifresi
+    pub access_password: String,
     pub token: String,
     pub username: String,
     /// Son seçilen profil

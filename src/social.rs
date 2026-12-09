@@ -292,7 +292,11 @@ impl SocialUi {
                     self.busy = false;
                     match r {
                         Ok(()) => {
-                            backend::update_session(|s| s.access_ok = true);
+                            let pw = self.access_input.trim().to_string();
+                            backend::update_session(|s| {
+                                s.access_ok = true;
+                                s.access_password = pw;
+                            });
                             self.error = None;
                         }
                         Err(e) => self.error = Some(e),
@@ -383,6 +387,11 @@ impl SocialUi {
                     if let Some(ob) = self.onboard.as_mut() {
                         if ob.searched == q {
                             ob.loading = false;
+                            if let Err(e) = &r {
+                                self.error = Some(format!("Liste yüklenemedi: {e}"));
+                            } else {
+                                self.error = None;
+                            }
                             ob.results.insert(kind, r.unwrap_or_default());
                         }
                     }
@@ -647,7 +656,7 @@ impl SocialUi {
             }
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 ui.add_space(12.0);
-                if ui.add(egui::Button::new(RichText::new("✕").size(15.0)).frame(false)).clicked() {
+                if close_button(ui).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -771,7 +780,7 @@ impl SocialUi {
                     } else {
                         me.busy = true;
                         me.error = None;
-                        let access = me.access_input.trim().to_string();
+                        let access = if me.access_input.trim().is_empty() { backend::session().access_password } else { me.access_input.trim().to_string() };
                         spawn(&me.tx, ui.ctx(), move || {
                             Msg::Auth(if reg { backend::register(&access, &u, &p) } else { backend::login(&u, &p) })
                         });
@@ -781,7 +790,7 @@ impl SocialUi {
                     ui.spinner();
                 }
             });
-            if reg && me.access_input.trim().is_empty() {
+            if reg && me.access_input.trim().is_empty() && backend::session().access_password.is_empty() {
                 ui.add_space(4.0);
                 if ui.link(RichText::new("Giriş şifresini tekrar gir").font(t::f(12.5))).clicked() {
                     backend::update_session(|s| s.access_ok = false);
@@ -837,7 +846,7 @@ impl SocialUi {
                     if self.managing {
                         let c = r.rect.center();
                         ui.painter().circle_filled(c, 56.0, Color32::from_rgba_unmultiplied(0, 0, 0, 120));
-                        let g = ui.painter().layout_no_wrap("✎".into(), t::f(30.0), Color32::WHITE);
+                        let g = ui.painter().layout_no_wrap("Düzenle".into(), t::fs(14.0), Color32::WHITE);
                         ui.painter().galley(c - g.size() / 2.0, g, Color32::WHITE);
                     }
                     ui.add_space(8.0);
@@ -1090,7 +1099,7 @@ impl SocialUi {
                 // seçilenler
                 let picked = list_mut(&mut ob.picked, kind).clone();
                 for it in picked {
-                    if t::chip(ui, &format!("{}  ✕", crate_clip(&it.name, 22)), None, true).clicked() {
+                    if t::chip(ui, &format!("{}  ×", crate_clip(&it.name, 22)), None, true).clicked() {
                         list_mut(&mut ob.picked, kind).retain(|x| x.id != it.id);
                     }
                 }
@@ -1118,8 +1127,7 @@ impl SocialUi {
                                 ui.painter().rect_stroke(prect, CornerRadius::same(10), Stroke::new(3.0, Color32::WHITE), egui::StrokeKind::Inside);
                                 let c = prect.center();
                                 ui.painter().circle_filled(c, 22.0, Color32::WHITE);
-                                let g = ui.painter().layout_no_wrap("✓".into(), t::fs(24.0), Color32::BLACK);
-                                ui.painter().galley(c - g.size() / 2.0, g, Color32::BLACK);
+                                paint_check(ui, c, Color32::BLACK);
                             } else if r.hovered() {
                                 ui.painter().rect_stroke(prect, CornerRadius::same(10), Stroke::new(1.5, t::TEXT_DIM), egui::StrokeKind::Inside);
                             }
@@ -1138,7 +1146,7 @@ impl SocialUi {
                     ui.add_space(10.0);
                 }
                 if items.is_empty() && !ob.loading {
-                    ui.label(RichText::new("Sonuç yok").color(t::TEXT_FAINT));
+                    ui.label(RichText::new(self.error.clone().unwrap_or_else(|| "Sonuç yok".into())).color(t::TEXT_FAINT));
                 }
             });
         });
@@ -1192,7 +1200,7 @@ impl SocialUi {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Sohbet").font(t::fd(20.0)));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new("✕").frame(false)).clicked() {
+                        if close_button(ui).clicked() {
                             self.chat_open = false;
                         }
                     });
@@ -1231,7 +1239,7 @@ impl SocialUi {
                         egui::TextEdit::singleline(&mut self.chat_input)
                             .hint_text(RichText::new("Mesaj yaz…").color(t::TEXT_FAINT))
                             .margin(Vec2::new(12.0, 8.0))
-                            .desired_width(ui.available_width() - 70.0),
+                            .desired_width(ui.available_width() - 84.0),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if (t::pill_small(ui, "Gönder", true).clicked() || enter) && !self.chat_input.trim().is_empty() {
@@ -1289,7 +1297,12 @@ impl SocialUi {
                         });
                         ui.add_space(8.0);
                         let item = |ui: &mut Ui, text: &str| {
-                            let r = ui.add_sized([252.0, 30.0], egui::Button::new(RichText::new(text).font(t::fm(13.5))).frame(false));
+                            let (rect, r) = ui.allocate_exact_size(Vec2::new(252.0, 32.0), Sense::click());
+                            if r.hovered() {
+                                ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(255, 255, 255, 16));
+                            }
+                            let g = ui.painter().layout_no_wrap(text.to_string(), t::fm(13.5), t::TEXT);
+                            ui.painter().galley(Pos2::new(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, t::TEXT);
                             r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                         };
                         ui.separator();
@@ -1692,7 +1705,8 @@ impl SocialUi {
         let mark = Mark { id: p.id.clone(), name: p.name.clone(), kind: p.kind.key().into(), poster: p.poster.clone(), year: p.year.clone() };
         let (liked, later, likes) = self.social.as_ref().map(|s| (s.liked, s.later, s.likes)).unwrap_or((false, false, 0));
         ui.horizontal(|ui| {
-            let like_label = if likes > 0 { format!("{} Beğen · {likes}", if liked { "♥" } else { "♡" }) } else { format!("{} Beğen", if liked { "♥" } else { "♡" }) };
+            let word = if liked { "Beğendin" } else { "Beğen" };
+            let like_label = if likes > 0 { format!("{word} · {likes}") } else { word.to_string() };
             if t::pill(ui, &like_label, liked).clicked() && self.social.is_some() {
                 if let Some(s) = self.social.as_mut() {
                     s.liked = !liked;
@@ -1704,7 +1718,7 @@ impl SocialUi {
                 });
                 self.update_local_marks(true, &mark, !liked);
             }
-            let later_label = if later { "✓ Listemde" } else { "+ Sonra izle" };
+            let later_label = if later { "Listemde" } else { "+ Sonra izle" };
             if t::pill(ui, later_label, later).clicked() && self.social.is_some() {
                 if let Some(s) = self.social.as_mut() {
                     s.later = !later;
@@ -1830,4 +1844,25 @@ fn pick_image() -> Option<std::path::PathBuf> {
 #[cfg(not(windows))]
 fn pick_image() -> Option<std::path::PathBuf> {
     None
+}
+
+/// Çizilmiş kapatma (X) düğmesi
+fn close_button(ui: &mut Ui) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    if r.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(255, 255, 255, 20));
+    }
+    let c = rect.center();
+    let d = 5.5;
+    let stroke = Stroke::new(1.5, if r.hovered() { t::TEXT } else { t::TEXT_DIM });
+    ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+    ui.painter().line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Çizilmiş onay işareti
+fn paint_check(ui: &Ui, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(3.0, color);
+    ui.painter().line_segment([c + Vec2::new(-8.0, 0.0), c + Vec2::new(-2.5, 6.0)], stroke);
+    ui.painter().line_segment([c + Vec2::new(-2.5, 6.0), c + Vec2::new(9.0, -6.0)], stroke);
 }
