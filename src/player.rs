@@ -57,10 +57,19 @@ fn ipc_path() -> String {
     }
 }
 
+/// Kendi kontrol arayüzümüz (mpv'nin varsayılan OSC'si yerine).
+const OSC_LUA: &str = include_str!("../assets/torbank-osc.lua");
+
 fn input_conf() -> Option<PathBuf> {
     let p = std::env::temp_dir().join("torbank-input.conf");
-    let conf = "ESC quit\nq quit\nBS quit\n";
+    // ESC / geri / tam ekran torbank-osc.lua içinde ele alınıyor
+    let conf = "q quit\nBS quit\n";
     std::fs::write(&p, conf).ok().map(|_| p)
+}
+
+fn osc_script() -> Option<PathBuf> {
+    let p = std::env::temp_dir().join("torbank-osc.lua");
+    std::fs::write(&p, OSC_LUA).ok().map(|_| p)
 }
 
 pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
@@ -78,12 +87,18 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
             .arg("--demuxer-max-bytes=512MiB")
             .arg("--demuxer-readahead-secs=60")
             .arg("--hwdec=auto-safe")
-            .arg("--osc=yes")
+            .arg("--osc=no")
+            .arg("--osd-bar=no")
+            .arg("--cursor-autohide=1500")
             .arg("--keep-open=no")
             .arg("--force-window=immediate")
             .arg("--osd-duration=2500")
-            .arg("--osd-playing-msg=${media-title}   ·   Çıkmak için ESC")
+            .arg("--osd-font=Segoe UI")
+            .arg("--osd-font-size=30")
             .arg(format!("--input-ipc-server={ipc}"));
+        if let Some(sc) = osc_script() {
+            c.arg(format!("--script={}", sc.display()));
+        }
         if let Some(conf) = input_conf() {
             c.arg(format!("--input-conf={}", conf.display()));
         }

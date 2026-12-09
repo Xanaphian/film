@@ -71,6 +71,8 @@ pub enum Event {
     Playing { player: String, url: String, note: String },
     /// Konum / süre (saniye)
     Progress(f64, f64),
+    /// Oynatıcıdaki tam ekran düğmesi
+    Fullscreen(bool),
 }
 
 pub struct Outcome {
@@ -181,6 +183,8 @@ fn run_player(
     emit(Event::Playing { player: run.player.clone(), url: url.to_string(), note: note.clone() });
 
     let (mut pos, mut dur) = (None, None);
+    let mut fs = false;
+    let mut tick: u32 = 0;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = run.child.kill();
@@ -190,19 +194,36 @@ fn run_player(
             Ok(None) => {}
         }
         if let Some(ipc) = &run.ipc {
-            if let Some(v) = crate::player::query(ipc, &["time-pos", "duration"]) {
-                if let Some(p) = v[0] {
-                    pos = Some(p);
+            let want_pos = tick % 6 == 0;
+            let props: &[&str] = if want_pos {
+                &["user-data/torbank/fs", "time-pos", "duration"]
+            } else {
+                &["user-data/torbank/fs"]
+            };
+            if let Some(v) = crate::player::query(ipc, props) {
+                let now_fs = v[0].map(|x| x > 0.5).unwrap_or(false);
+                if now_fs != fs {
+                    fs = now_fs;
+                    emit(Event::Fullscreen(fs));
                 }
-                if let Some(d) = v[1] {
-                    dur = Some(d);
-                }
-                if let (Some(p), Some(d)) = (pos, dur) {
-                    emit(Event::Progress(p, d));
+                if want_pos {
+                    if let Some(p) = v[1] {
+                        pos = Some(p);
+                    }
+                    if let Some(d) = v[2] {
+                        dur = Some(d);
+                    }
+                    if let (Some(p), Some(d)) = (pos, dur) {
+                        emit(Event::Progress(p, d));
+                    }
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(1500));
+        tick = tick.wrapping_add(1);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if fs {
+        emit(Event::Fullscreen(false));
     }
     Ok(Outcome {
         url: url.to_string(),
