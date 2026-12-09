@@ -95,7 +95,8 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
             .arg("--osd-duration=2500")
             .arg("--osd-font=Segoe UI")
             .arg("--osd-font-size=30")
-            .arg(format!("--input-ipc-server={ipc}"));
+            .arg(format!("--input-ipc-server={ipc}"))
+            .arg(format!("--log-file={}", std::env::temp_dir().join("torbank-mpv.log").display()));
         if let Some(sc) = osc_script() {
             c.arg(format!("--script={}", sc.display()));
         }

@@ -529,6 +529,7 @@ mp.add_forced_key_binding("m", "tb-mute", function() mp.commandv("cycle", "mute"
 
 mp.observe_property("mouse-pos", "native", function(_, p)
     if not p then return end
+    mp.msg.trace("mouse " .. tostring(p.x) .. "," .. tostring(p.y) .. " hover=" .. tostring(p.hover))
     local moved = (p.x ~= mouse.x or p.y ~= mouse.y)
     mouse.x, mouse.y = p.x, p.y
     mouse.inside = p.hover ~= false
@@ -554,5 +555,18 @@ do
     if embedded then mp.set_property_native("user-data/torbank/fs", 0) end
 end
 
+-- Hata olursa arayüz donmasın: yakala, kaydet, ekranda göster
+local last_err = nil
+local function safe_render()
+    local ok, err = pcall(render)
+    if not ok then
+        if err ~= last_err then
+            mp.msg.error("torbank-osc: " .. tostring(err))
+            last_err = err
+        end
+        mp.osd_message("Oynatıcı arayüzü hatası: " .. tostring(err), 5)
+    end
+end
+
 last_move = now()
-mp.add_periodic_timer(1 / 20, render)
+mp.add_periodic_timer(1 / 20, safe_render)
