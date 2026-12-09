@@ -1,5 +1,6 @@
 # main'e her push'ta Cargo.toml'daki sürümün etiketi (vX.Y.Z) yoksa
-# tüm platformlar için derleyip GitHub Release yayınlar.
+# release'i hemen açar; her platform derlenince dosyasını kendisi ekler
+# (Windows, Mac kuyruğunu beklemez).
 # Uygulama içi güncelleyici bu release dosyalarını indirir.
 name: release
 
@@ -31,6 +32,14 @@ jobs:
           else
             echo "is_new=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Release'i hemen oluştur (dosyalar hazır oldukça eklenir)
+        if: steps.v.outputs.is_new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ steps.v.outputs.version }}" \
+            --title "torbank v${{ steps.v.outputs.version }}" \
+            --target "${{ github.sha }}" --generate-notes
 
   build:
     needs: version
@@ -71,23 +80,8 @@ jobs:
       - name: Dosyayı adlandır
         shell: bash
         run: cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
-
-  release:
-    needs: [version, build]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ needs.version.outputs.version }}
-          name: torbank v${{ needs.version.outputs.version }}
-          target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          files: dist/*
+      - name: Release'e ekle (diğer platformları beklemeden)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v${{ needs.version.outputs.version }}" "${{ matrix.asset }}" --clobber --repo "${{ github.repository }}"
