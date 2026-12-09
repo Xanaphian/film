@@ -254,6 +254,52 @@ pub fn rank(s: &Source) -> (bool, i64, u64, i64) {
     (s.cached, s.score, s.size.unwrap_or(0) / 100_000_000, s.seeders.unwrap_or(0))
 }
 
+/// Akış için "en mantıklı" sürüm: hemen açılan, CAM olmayan, kalite sınırına uyan
+/// ve çok büyük olmayan (40 GB üstü takılabilir) en kaliteli kaynak.
+pub fn best<'a>(list: &'a [Source], ok: impl Fn(&Source) -> bool, only_cached: bool) -> Option<&'a Source> {
+    let usable = |s: &&Source| !s.tags.contains(&"CAM") && (!only_cached || s.cached);
+    let streamable = |s: &Source| s.score - if s.size.unwrap_or(0) > 40_000_000_000 { 150 } else { 0 };
+    let pick = |pool: Vec<&'a Source>| pool.into_iter().max_by_key(|s| (s.cached, streamable(s), s.seeders.unwrap_or(0)));
+    let all: Vec<&Source> = list.iter().filter(usable).collect();
+    pick(all.iter().copied().filter(|s| ok(s)).collect())
+        .or_else(|| pick(all))
+        .or_else(|| list.first())
+}
+
+/// Kalite sınıfı (çözünürlük + HDR): alternatifleri sadeleştirmek için.
+pub fn quality_class(s: &Source) -> String {
+    let res = s.tags.iter().find(|x| ["4K", "1440p", "1080p", "720p", "SD"].contains(x)).copied().unwrap_or("?");
+    let hdr = if s.tags.contains(&"Dolby Vision") {
+        " Dolby Vision"
+    } else if s.tags.contains(&"HDR10+") || s.tags.contains(&"HDR") {
+        " HDR"
+    } else {
+        ""
+    };
+    format!("{res}{hdr}")
+}
+
+/// En iyi seçimin dışında her kalite sınıfından birer seçenek (en fazla `n`).
+pub fn alternatives<'a>(list: &'a [Source], best: Option<&Source>, only_cached: bool, n: usize) -> Vec<&'a Source> {
+    let mut seen = std::collections::HashSet::new();
+    if let Some(b) = best {
+        seen.insert(quality_class(b));
+    }
+    let mut out = Vec::new();
+    for s in list.iter().filter(|s| !s.tags.contains(&"CAM") && (!only_cached || s.cached)) {
+        if best.is_some_and(|b| b.hash == s.hash) {
+            continue;
+        }
+        if seen.insert(quality_class(s)) {
+            out.push(s);
+        }
+        if out.len() >= n {
+            break;
+        }
+    }
+    out
+}
+
 pub fn human_size(b: u64) -> String {
     let b = b as f64;
     if b >= 1e9 {
@@ -273,6 +319,25 @@ mod tests {
         let (b, _) = score_title("Dune.Part.Two.2024.1080p.WEB-DL.x264");
         assert!(a > b);
         assert!(ta.contains(&"4K") && ta.contains(&"REMUX") && ta.contains(&"Dolby Vision"));
+    }
+
+    fn src(hash: &str, title: &str, cached: bool, gb: u64) -> Source {
+        let (score, tags) = score_title(title);
+        Source { hash: hash.into(), title: title.into(), size: Some(gb * 1_000_000_000), seeders: Some(10), cached, origin: String::new(), filename: None, score, tags }
+    }
+
+    #[test]
+    fn best_prefers_cached_and_streamable() {
+        let list = vec![
+            src("a", "Movie 2160p REMUX DV", true, 80),
+            src("b", "Movie 2160p WEB-DL DV", true, 20),
+            src("c", "Movie 2160p REMUX DV IMAX", false, 70),
+            src("d", "Movie 1080p WEB-DL", true, 4),
+        ];
+        assert_eq!(best(&list, |_| true, false).unwrap().hash, "b");
+        let alts = alternatives(&list, best(&list, |_| true, false), false, 3);
+        assert!(alts.iter().any(|s| s.hash == "d"));
+        assert!(alts.iter().all(|s| s.hash != "b"));
     }
 
     #[test]

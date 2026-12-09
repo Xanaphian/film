@@ -13,6 +13,9 @@ mod torbox;
 mod updater;
 mod history;
 mod theme;
+mod tmdb;
+mod downloads;
+mod local;
 
 fn app_icon() -> egui::IconData {
     let img = image::load_from_memory(include_bytes!("../assets/logo.png"))
