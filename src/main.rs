@@ -7,6 +7,7 @@ mod http;
 mod play;
 mod player;
 mod sources;
+mod sports;
 mod subs;
 mod torbox;
 mod updater;
