@@ -839,6 +839,17 @@ impl App {
     // ------------------------------------------------------------------ görünüm
 
     fn nav(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        // Üst çubuğun boş yerleri pencereyi taşır (çift tık: büyüt/küçült)
+        let ctx = ui.ctx().clone();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let top = ui.max_rect().min;
+        let drag_rect = egui::Rect::from_min_size(top, Vec2::new(ui.max_rect().width(), 62.0));
+        let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(PAD - 8.0);
@@ -871,8 +882,11 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(10.0);
+                window_buttons(ui, &ctx, maximized);
+                ui.add_space(14.0);
                 ui.spacing_mut().item_spacing.x = 10.0;
-                ui.add_space(PAD - 8.0);
                 if t::pill_small(ui, "Ayarlar", self.page == Page::Settings && self.detail.is_none()).clicked() {
                     acts.push(Action::Nav(Page::Settings));
                 }
@@ -1787,6 +1801,92 @@ impl App {
     }
 }
 
+/// Küçült / büyüt / kapat (sağdan sola eklenir)
+fn window_buttons(ui: &mut Ui, ctx: &egui::Context, maximized: bool) {
+    #[derive(Clone, Copy)]
+    enum B {
+        Close,
+        Max,
+        Min,
+    }
+    for b in [B::Close, B::Max, B::Min] {
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(40.0, 32.0), Sense::click());
+        let p = ui.painter();
+        if r.hovered() {
+            let fill = match b {
+                B::Close => Color32::from_rgb(196, 43, 28),
+                _ => Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+            };
+            p.rect_filled(rect, CornerRadius::same(8), fill);
+        }
+        let c = rect.center();
+        let col = if r.hovered() { t::TEXT } else { t::TEXT_DIM };
+        let st = egui::Stroke::new(1.3, col);
+        let h = 5.0;
+        match b {
+            B::Close => {
+                p.line_segment([c + Vec2::new(-h, -h), c + Vec2::new(h, h)], st);
+                p.line_segment([c + Vec2::new(-h, h), c + Vec2::new(h, -h)], st);
+            }
+            B::Max => {
+                if maximized {
+                    let back = egui::Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(8.0));
+                    let front = egui::Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(8.0));
+                    p.rect_stroke(back, CornerRadius::same(2), st, egui::StrokeKind::Middle);
+                    p.rect_filled(front, CornerRadius::same(2), t::BG);
+                    p.rect_stroke(front, CornerRadius::same(2), st, egui::StrokeKind::Middle);
+                } else {
+                    p.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(10.0)), CornerRadius::same(2), st, egui::StrokeKind::Middle);
+                }
+            }
+            B::Min => {
+                p.line_segment([c + Vec2::new(-h, 0.0), c + Vec2::new(h, 0.0)], st);
+            }
+        }
+        if r.clicked() {
+            match b {
+                B::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                B::Max => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                B::Min => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+            }
+        }
+    }
+}
+
+/// Başlık çubuğu olmadığı için kenarlardan boyutlandırma
+fn edge_resize(ctx: &egui::Context) {
+    let (maximized, fullscreen) = ctx.input(|i| {
+        (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false))
+    });
+    if maximized || fullscreen {
+        return;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let screen = ctx.content_rect();
+    let m = 6.0;
+    let (l, r) = (pos.x - screen.left() < m, screen.right() - pos.x < m);
+    let (tp, b) = (pos.y - screen.top() < m, screen.bottom() - pos.y < m);
+    use egui::viewport::ResizeDirection as D;
+    use egui::CursorIcon as C;
+    let dir = match (l, r, tp, b) {
+        (true, _, true, _) => Some((D::NorthWest, C::ResizeNorthWest)),
+        (_, true, true, _) => Some((D::NorthEast, C::ResizeNorthEast)),
+        (true, _, _, true) => Some((D::SouthWest, C::ResizeSouthWest)),
+        (_, true, _, true) => Some((D::SouthEast, C::ResizeSouthEast)),
+        (true, ..) => Some((D::West, C::ResizeWest)),
+        (_, true, ..) => Some((D::East, C::ResizeEast)),
+        (_, _, true, _) => Some((D::North, C::ResizeNorth)),
+        (_, _, _, true) => Some((D::South, C::ResizeSouth)),
+        _ => None,
+    };
+    if let Some((d, cursor)) = dir {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
+    }
+}
+
 impl App {
     /// Windows'ta gömülü mpv fare/klavye almaz: olayları IPC ile ona iletiriz.
     fn forward_input(&mut self, ctx: &egui::Context) {
@@ -1906,5 +2006,6 @@ impl eframe::App for App {
         });
         self.overlays(&ctx);
         self.apply(acts, &ctx);
+        edge_resize(&ctx);
     }
 }
