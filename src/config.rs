@@ -17,7 +17,28 @@ pub struct Config {
     pub only_cached: bool,
     /// Videoyu ayrı pencere yerine uygulamanın içinde oynat
     pub embed_player: bool,
+    /// Altyazı otomatik açılsın
+    pub sub_auto: bool,
+    /// Altyazı boyutu: 0 küçük, 1 orta, 2 büyük, 3 çok büyük
+    pub sub_size: u8,
+    /// Altyazı stili: 0 klasik, 1 gölgeli, 2 kalın
+    pub sub_style: u8,
+    /// Altyazı rengi: 0 beyaz, 1 sarı
+    pub sub_color: u8,
+    /// Tercih edilen ses dili ("" = orijinal)
+    pub audio_lang: String,
+    /// Kaldığın yerden devam et
+    pub resume: bool,
+    /// En yüksek çözünürlük (0 = sınırsız, 1080, 720)
+    pub max_quality: u32,
+    /// Watch Naphian sunucusu (boşsa varsayılan)
+    pub backend_url: String,
 }
+
+pub const DEFAULT_BACKEND: &str = "https://film.45-87-173-18.sslip.io";
+
+pub const SUB_SCALES: [f32; 4] = [0.8, 1.0, 1.25, 1.55];
+pub const SUB_YELLOW: (u8, u8, u8) = (255, 228, 92);
 
 impl Default for Config {
     fn default() -> Self {
@@ -27,6 +48,14 @@ impl Default for Config {
             sub_langs: vec!["tur".into(), "eng".into()],
             only_cached: false,
             embed_player: true,
+            sub_auto: true,
+            sub_size: 1,
+            sub_style: 0,
+            sub_color: 0,
+            audio_lang: String::new(),
+            resume: true,
+            max_quality: 0,
+            backend_url: String::new(),
         }
     }
 }
@@ -42,6 +71,64 @@ impl Config {
             self.api_key.trim().to_string()
         } else {
             DEFAULT_KEY.unwrap_or("").trim().to_string()
+        }
+    }
+
+    /// Kullanıcının görünüm tercihlerinden mpv seçenekleri
+    pub fn mpv_args(&self) -> Vec<String> {
+        let mut v = vec![format!("--sub-scale={}", SUB_SCALES[(self.sub_size as usize).min(3)])];
+        match self.sub_style {
+            1 => {
+                v.push("--sub-border-size=1".into());
+                v.push("--sub-shadow-offset=2.5".into());
+            }
+            2 => {
+                v.push("--sub-bold=yes".into());
+                v.push("--sub-border-size=3.5".into());
+                v.push("--sub-shadow-offset=0".into());
+            }
+            _ => {
+                v.push("--sub-border-size=3".into());
+                v.push("--sub-shadow-offset=0".into());
+            }
+        }
+        if self.sub_color == 1 {
+            let (r, g, b) = SUB_YELLOW;
+            v.push(format!("--sub-color=#{r:02X}{g:02X}{b:02X}"));
+        }
+        if !self.sub_auto {
+            v.push("--sid=no".into());
+        }
+        match self.audio_lang.as_str() {
+            "tur" => v.push("--alang=tr,tur,tr-TR".into()),
+            "eng" => v.push("--alang=en,eng,en-US".into()),
+            _ => {}
+        }
+        v
+    }
+
+    /// Sunucu adresi: TORBANK_BACKEND > ayar > varsayılan
+    pub fn backend(&self) -> String {
+        std::env::var("TORBANK_BACKEND")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if self.backend_url.trim().is_empty() {
+                    DEFAULT_BACKEND.to_string()
+                } else {
+                    self.backend_url.trim().to_string()
+                }
+            })
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    /// Kalite sınırına uyuyor mu (etiketlere göre)
+    pub fn quality_ok(&self, tags: &[&str]) -> bool {
+        match self.max_quality {
+            1080 => !tags.iter().any(|t| *t == "4K" || *t == "1440p"),
+            720 => !tags.iter().any(|t| *t == "4K" || *t == "1440p" || *t == "1080p"),
+            _ => true,
         }
     }
 

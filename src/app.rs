@@ -146,6 +146,8 @@ pub struct App {
     rows: HashMap<Slot, Row>,
     detail: Option<Detail>,
     images: HashMap<String, Img>,
+    logo: Option<egui::TextureHandle>,
+    adv_open: bool,
     playback: Option<Playback>,
     last_link: Option<String>,
     toast: Option<(String, bool, f64)>,
@@ -300,6 +302,45 @@ fn origin_label(s: &Source) -> String {
     format!("{kind} · {}", s.origin)
 }
 
+/// Altyazı görünüm önizlemesi
+fn sub_preview(ui: &mut Ui, cfg: &Config) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 150.0), Sense::hover());
+    // basit "sahne": üstten alta koyulaşan gök
+    t::vgradient(ui, rect, Color32::from_rgb(70, 92, 120), Color32::from_rgb(18, 20, 26));
+    let p = ui.painter();
+    p.text(rect.left_top() + Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, "Önizleme", t::fm(11.5), Color32::from_rgba_unmultiplied(255, 255, 255, 150));
+    let size = 22.0 * crate::config::SUB_SCALES[(cfg.sub_size as usize).min(3)];
+    let font = if cfg.sub_style == 2 { t::fd(size) } else { t::fm(size) };
+    let color = if cfg.sub_color == 1 {
+        let (r, g, b) = crate::config::SUB_YELLOW;
+        Color32::from_rgb(r, g, b)
+    } else {
+        Color32::WHITE
+    };
+    let text = "Yüzünü bile görmemiştin.";
+    let pos = egui::pos2(rect.center().x, rect.bottom() - 22.0);
+    let al = egui::Align2::CENTER_BOTTOM;
+    match cfg.sub_style {
+        1 => {
+            p.text(pos + Vec2::new(2.5, 2.5), al, text, font.clone(), Color32::from_black_alpha(200));
+        }
+        _ => {
+            let o = if cfg.sub_style == 2 { 2.4 } else { 1.8 };
+            for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o), (-o, -o), (o, o), (-o, o), (o, -o)] {
+                p.text(pos + Vec2::new(dx, dy), al, text, font.clone(), Color32::BLACK);
+            }
+        }
+    }
+    p.text(pos, al, text, font, color);
+}
+
+fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?.to_rgba8();
+    let ci = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    Some(ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR))
+}
+
 fn play_icon(ui: &Ui, c: Pos2, r: f32) {
     ui.painter().circle_filled(c, r, Color32::from_rgba_unmultiplied(255, 255, 255, 235));
     let s = r * 0.42;
@@ -333,6 +374,8 @@ impl App {
             rows: HashMap::new(),
             detail: None,
             images: HashMap::new(),
+            logo: load_logo(&cc.egui_ctx),
+            adv_open: false,
             playback: None,
             last_link: None,
             toast: None,
@@ -462,6 +505,7 @@ impl App {
     }
 
     fn start_watch(&mut self, target: Target, source: Source, start: Option<f64>, entry: Entry, ctx: &egui::Context) {
+        let start = if self.cfg.resume { start } else { None };
         if self.playback.is_some() {
             self.toast(ctx, "Zaten bir video hazırlanıyor", true);
             return;
@@ -653,7 +697,14 @@ impl App {
                         if d.autoplay {
                             d.autoplay = false;
                             let only_cached = self.cfg.only_cached;
-                            match (d.target.clone(), d.sources.iter().find(|s| !only_cached || s.cached).cloned()) {
+                            let cfg = &self.cfg;
+                            let pick = d
+                                .sources
+                                .iter()
+                                .find(|s| (!only_cached || s.cached) && cfg.quality_ok(&s.tags))
+                                .or_else(|| d.sources.iter().find(|s| !only_cached || s.cached))
+                                .cloned();
+                            match (d.target.clone(), pick) {
                                 (Some(t), Some(s)) => auto = Some((t, s)),
                                 _ => none = true,
                             }
@@ -681,7 +732,7 @@ impl App {
                             Event::Playing { player, url, note, ipc, embedded } => {
                                 p.playing = true;
                                 if cfg!(windows) && embedded {
-                                    p.remote = ipc.map(crate::player::Remote::connect);
+                                    p.remote = ipc.map(|i| crate::player::Remote::connect(i, self.wid));
                                 }
                                 p.status = if note.is_empty() { player } else { note };
                                 self.last_link = Some(url);
@@ -839,10 +890,33 @@ impl App {
     // ------------------------------------------------------------------ görünüm
 
     fn nav(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        // Üst çubuğun boş yerleri pencereyi taşır (çift tık: büyüt/küçült)
+        let ctx = ui.ctx().clone();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let top = ui.max_rect().min;
+        let drag_rect = egui::Rect::from_min_size(top, Vec2::new(ui.max_rect().width(), 62.0));
+        let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(PAD - 8.0);
-            let brand = ui.add(egui::Label::new(RichText::new("torbank").font(t::fd(23.0)).color(t::TEXT)).sense(Sense::click()));
+            let brand = ui
+                .scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.horizontal(|ui| {
+                        if let Some(logo) = &self.logo {
+                            ui.add(egui::Image::new((logo.id(), Vec2::splat(36.0))));
+                        }
+                        ui.label(RichText::new("Watch Naphian").font(t::fd(21.0)).color(t::TEXT));
+                    })
+                    .response
+                })
+                .inner
+                .interact(Sense::click());
             if brand.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 acts.push(Action::Nav(Page::Home));
             }
@@ -871,8 +945,11 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(10.0);
+                window_buttons(ui, &ctx, maximized);
+                ui.add_space(14.0);
                 ui.spacing_mut().item_spacing.x = 10.0;
-                ui.add_space(PAD - 8.0);
                 if t::pill_small(ui, "Ayarlar", self.page == Page::Settings && self.detail.is_none()).clicked() {
                     acts.push(Action::Nav(Page::Settings));
                 }
@@ -1424,7 +1501,12 @@ impl App {
         let loading = d.sources_loading;
         let warnings = d.warnings.clone();
         let only_cached = self.cfg.only_cached;
-        let list: Vec<&Source> = sources.iter().filter(|s| !only_cached || s.cached).collect();
+        let mut list: Vec<&Source> =
+            sources.iter().filter(|s| (!only_cached || s.cached) && self.cfg.quality_ok(&s.tags)).collect();
+        if list.is_empty() {
+            // Sınırın altında kaynak yoksa hepsini göster
+            list = sources.iter().filter(|s| !only_cached || s.cached).collect();
+        }
 
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -1612,96 +1694,272 @@ impl App {
     }
 
     fn settings_view(&mut self, ui: &mut Ui) {
+        const LANGS: [(&str, &str); 10] = [
+            ("tur", "Türkçe"),
+            ("eng", "İngilizce"),
+            ("ger", "Almanca"),
+            ("fre", "Fransızca"),
+            ("spa", "İspanyolca"),
+            ("ita", "İtalyanca"),
+            ("ara", "Arapça"),
+            ("rus", "Rusça"),
+            ("jpn", "Japonca"),
+            ("por", "Portekizce"),
+        ];
         let ctx = ui.ctx().clone();
+        let mut changed = false;
+        let width = (ui.available_width() - PAD * 2.0).min(820.0);
+
         ui.add_space(18.0);
         ui.horizontal(|ui| {
             ui.add_space(PAD);
-            ui.label(RichText::new("Ayarlar").font(t::fd(34.0)));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Ayarlar").font(t::fd(34.0)));
+                ui.label(RichText::new("Değişiklikler otomatik kaydedilir.").font(t::f(13.0)).color(t::TEXT_FAINT));
+            });
         });
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(PAD);
-            egui::Frame::new()
-                .fill(t::SURFACE)
-                .stroke(Stroke::new(1.0, t::BORDER))
-                .corner_radius(14.0)
-                .inner_margin(egui::Margin::same(24))
-                .show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(640.0);
-                    let field = |ui: &mut Ui, label: &str, hint: &str| {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(label).font(t::fs(13.5)));
-                        if !hint.is_empty() {
-                            ui.add_space(-6.0);
-                            ui.label(RichText::new(hint).font(t::f(12.0)).color(t::TEXT_FAINT));
-                        }
-                    };
-                    let key_hint = if Config::has_default_key() {
-                        "Boş bırakırsan uygulamanın varsayılan anahtarı kullanılır. Kendi hesabın için kendi anahtarını gir."
-                    } else {
-                        "torbox.app → Settings → API Key"
-                    };
-                    field(ui, "TorBox API anahtarı", key_hint);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.key_input)
-                            .password(true)
-                            .hint_text(if Config::has_default_key() { "Varsayılan anahtar kullanılıyor" } else { "" })
-                            .margin(Vec2::new(12.0, 8.0))
-                            .desired_width(f32::INFINITY),
-                    );
-                    field(ui, "Oynatıcı", "mpv önerilir. Bulunamazsa tam yolunu yaz.");
-                    ui.add(egui::TextEdit::singleline(&mut self.player_input).hint_text("mpv").margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
-                    field(ui, "Altyazı dilleri", "Öncelik sırasıyla, virgülle: tur, eng");
-                    ui.add(egui::TextEdit::singleline(&mut self.langs_input).hint_text("tur, eng").margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
-                    ui.add_space(8.0);
-                    ui.checkbox(&mut self.cfg.embed_player, "Videoyu uygulamanın içinde oynat (ayrı pencere açma)");
-                    ui.checkbox(&mut self.cfg.only_cached, "Sadece hemen hazır (TorBox önbelleğindeki) sürümleri göster");
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if t::pill_small(ui, "Kaydet", true).clicked() {
-                            self.cfg.api_key = self.key_input.trim().to_string();
-                            self.cfg.player = self.player_input.trim().to_string();
-                            self.cfg.sub_langs = self.langs_input.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
-                            self.settings_msg = Some(match self.cfg.save() {
-                                Ok(_) => "Kaydedildi.".into(),
-                                Err(e) => format!("Kaydedilemedi: {e}"),
-                            });
-                        }
-                        if t::pill_small(ui, "Bağlantıyı test et", false).clicked() {
-                            let key = if self.key_input.trim().is_empty() { self.cfg.effective_key() } else { self.key_input.trim().to_string() };
-                            let tb = TorBox::new(key);
-                            let tx = self.tx.clone();
-                            let ctx = ctx.clone();
-                            self.settings_msg = Some("Test ediliyor…".into());
-                            std::thread::spawn(move || {
-                                let res = tb.me().map(|v| {
-                                    let plan = v.get("plan").map(|p| p.to_string()).unwrap_or_default();
-                                    format!("plan {plan}")
-                                });
-                                let _ = tx.send(Msg::KeyTest(res));
-                                ctx.request_repaint();
-                            });
-                        }
+        ui.add_space(14.0);
+
+        // Kart + satır yardımcıları
+        let card = |ui: &mut Ui, title: &str, sub: &str, body: &mut dyn FnMut(&mut Ui)| {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                egui::Frame::new()
+                    .fill(t::SURFACE)
+                    .stroke(Stroke::new(1.0, t::BORDER))
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::symmetric(24, 20))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(width - 48.0);
+                            ui.label(RichText::new(title).font(t::fd(19.0)));
+                            if !sub.is_empty() {
+                                ui.label(RichText::new(sub).font(t::f(12.5)).color(t::TEXT_FAINT));
+                            }
+                            ui.add_space(12.0);
+                            body(ui);
+                        });
                     });
-                    if let Some(m) = &self.settings_msg {
+            });
+            ui.add_space(14.0);
+        };
+        fn row(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&mut Ui)) {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(label).font(t::fm(14.0)));
+                    if !hint.is_empty() {
+                        ui.label(RichText::new(hint).font(t::f(12.0)).color(t::TEXT_FAINT));
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), control);
+            });
+            ui.add_space(10.0);
+        }
+
+        // --- Altyazı
+        let cfg = &mut self.cfg;
+        card(ui, "Altyazı", "Altyazılar otomatik indirilir. Video oynarken alttaki menüden de değiştirebilirsin.", &mut |ui| {
+            ui.label(RichText::new("Diller").font(t::fm(14.0)));
+            ui.label(RichText::new("Önce 1 numaralı dil aranır. Sırayı değiştirmek için kaldırıp yeniden seç.").font(t::f(12.0)).color(t::TEXT_FAINT));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                for (code, name) in LANGS {
+                    let order = cfg.sub_langs.iter().position(|l| l == code);
+                    if t::order_chip(ui, name, order).clicked() {
+                        if let Some(i) = order {
+                            if cfg.sub_langs.len() > 1 {
+                                cfg.sub_langs.remove(i);
+                            }
+                        } else {
+                            cfg.sub_langs.push(code.to_string());
+                        }
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(16.0);
+            row(ui, "Altyazıyı otomatik aç", "Kapalıysa altyazı indirilir ama sen açana kadar görünmez.", |ui| {
+                changed |= t::toggle(ui, &mut cfg.sub_auto).changed();
+            });
+            row(ui, "Boyut", "", |ui| {
+                let mut v = cfg.sub_size as usize;
+                if t::segmented(ui, &mut v, &["Küçük", "Orta", "Büyük", "Çok büyük"]) {
+                    cfg.sub_size = v as u8;
+                    changed = true;
+                }
+            });
+            row(ui, "Stil", "", |ui| {
+                let mut v = cfg.sub_style as usize;
+                if t::segmented(ui, &mut v, &["Klasik", "Gölgeli", "Kalın"]) {
+                    cfg.sub_style = v as u8;
+                    changed = true;
+                }
+            });
+            row(ui, "Renk", "", |ui| {
+                let mut v = cfg.sub_color as usize;
+                if t::segmented(ui, &mut v, &["Beyaz", "Sarı"]) {
+                    cfg.sub_color = v as u8;
+                    changed = true;
+                }
+            });
+            ui.add_space(4.0);
+            sub_preview(ui, cfg);
+        });
+
+        // --- Oynatma
+        card(ui, "Oynatma", "", &mut |ui| {
+            row(ui, "Kaldığın yerden devam et", "Yarım kalan filmler ve bölümler aynı saniyeden açılır.", |ui| {
+                changed |= t::toggle(ui, &mut cfg.resume).changed();
+            });
+            row(ui, "Uygulamanın içinde oynat", "Kapalıysa video ayrı bir pencerede açılır.", |ui| {
+                changed |= t::toggle(ui, &mut cfg.embed_player).changed();
+            });
+            row(ui, "Ses dili", "Videoda varsa bu dil seçilir.", |ui| {
+                let opts = ["", "tur", "eng"];
+                let mut v = opts.iter().position(|o| *o == cfg.audio_lang).unwrap_or(0);
+                if t::segmented(ui, &mut v, &["Orijinal", "Türkçe", "İngilizce"]) {
+                    cfg.audio_lang = opts[v].to_string();
+                    changed = true;
+                }
+            });
+        });
+
+        // --- Kalite
+        card(ui, "Kalite", "", &mut |ui| {
+            row(ui, "En yüksek çözünürlük", "İnternetin yavaşsa düşür; yoksa en iyisi seçilir.", |ui| {
+                let opts = [0u32, 1080, 720];
+                let mut v = opts.iter().position(|o| *o == cfg.max_quality).unwrap_or(0);
+                if t::segmented(ui, &mut v, &["En iyi (4K)", "1080p", "720p"]) {
+                    cfg.max_quality = opts[v];
+                    changed = true;
+                }
+            });
+            row(ui, "Sadece hemen açılanlar", "Beklemeden başlayan (TorBox'ta hazır) sürümleri göster.", |ui| {
+                changed |= t::toggle(ui, &mut cfg.only_cached).changed();
+            });
+        });
+
+        if changed {
+            self.langs_input = self.cfg.sub_langs.join(", ");
+            self.settings_msg = match self.cfg.save() {
+                Ok(_) => None,
+                Err(e) => Some(format!("Kaydedilemedi: {e}")),
+            };
+        }
+
+        // --- Gelişmiş
+        let adv_open = self.adv_open;
+        let mut toggle_adv = false;
+        let mut save_adv = false;
+        let mut test = false;
+        let key_input = &mut self.key_input;
+        let player_input = &mut self.player_input;
+        let settings_msg = self.settings_msg.clone();
+        card(ui, "Gelişmiş", "", &mut |ui| {
+            let r = ui.horizontal(|ui| {
+                ui.label(RichText::new("TorBox hesabı ve oynatıcı").font(t::fm(14.0)).color(t::TEXT_DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    t::pill_small(ui, if adv_open { "Gizle" } else { "Göster" }, false)
+                })
+                .inner
+            });
+            if r.inner.clicked() {
+                toggle_adv = true;
+            }
+            if adv_open {
+                ui.add_space(12.0);
+                ui.label(RichText::new("TorBox API anahtarı").font(t::fm(14.0)));
+                let hint = if Config::has_default_key() {
+                    "Boş bırakırsan uygulamanın ortak anahtarı kullanılır."
+                } else {
+                    "torbox.app → Settings → API Key"
+                };
+                ui.label(RichText::new(hint).font(t::f(12.0)).color(t::TEXT_FAINT));
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(key_input)
+                        .password(true)
+                        .hint_text(if Config::has_default_key() { "Ortak anahtar kullanılıyor" } else { "" })
+                        .margin(Vec2::new(12.0, 8.0))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(12.0);
+                ui.label(RichText::new("Oynatıcı").font(t::fm(14.0)));
+                ui.label(RichText::new("mpv otomatik bulunur. Bulunamazsa mpv.exe'nin tam yolunu yaz.").font(t::f(12.0)).color(t::TEXT_FAINT));
+                ui.add_space(6.0);
+                ui.add(egui::TextEdit::singleline(player_input).hint_text("mpv").margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if t::pill_small(ui, "Kaydet", true).clicked() {
+                        save_adv = true;
+                    }
+                    if t::pill_small(ui, "Bağlantıyı test et", false).clicked() {
+                        test = true;
+                    }
+                    if let Some(m) = &settings_msg {
                         ui.label(RichText::new(m).color(t::TEXT_DIM));
                     }
-                    ui.add_space(14.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Sürüm v{}", updater::CURRENT)).color(t::TEXT_DIM));
-                        if t::pill_small(ui, "Güncellemeleri kontrol et", false).clicked() {
-                            self.check_update(&ctx, true);
-                        }
-                        if self.update.is_none() {
-                            if let Some(m) = &self.update_msg {
-                                ui.label(RichText::new(m).color(t::TEXT_DIM));
-                            }
-                        }
-                    });
-                }));
+                });
+            }
         });
+        if toggle_adv {
+            self.adv_open = !self.adv_open;
+        }
+        if save_adv {
+            self.cfg.api_key = self.key_input.trim().to_string();
+            self.cfg.player = self.player_input.trim().to_string();
+            self.settings_msg = Some(match self.cfg.save() {
+                Ok(_) => "Kaydedildi.".into(),
+                Err(e) => format!("Kaydedilemedi: {e}"),
+            });
+        }
+        if test {
+            let key = if self.key_input.trim().is_empty() { self.cfg.effective_key() } else { self.key_input.trim().to_string() };
+            let tb = TorBox::new(key);
+            let tx = self.tx.clone();
+            let c2 = ctx.clone();
+            self.settings_msg = Some("Test ediliyor…".into());
+            std::thread::spawn(move || {
+                let res = tb.me().map(|v| {
+                    let plan = v.get("plan").map(|p| p.to_string()).unwrap_or_default();
+                    format!("plan {plan}")
+                });
+                let _ = tx.send(Msg::KeyTest(res));
+                c2.request_repaint();
+            });
+        }
+
+        // --- Hakkında
+        let logo = self.logo.clone();
+        let mut check = false;
+        let update_msg = if self.update.is_none() { self.update_msg.clone() } else { None };
+        card(ui, "Hakkında", "", &mut |ui| {
+            ui.horizontal(|ui| {
+                if let Some(l) = &logo {
+                    ui.add(egui::Image::new((l.id(), Vec2::splat(56.0))));
+                }
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Watch Naphian").font(t::fd(18.0)));
+                    ui.label(RichText::new(format!("Sürüm {}", updater::CURRENT)).font(t::f(12.5)).color(t::TEXT_DIM));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if t::pill_small(ui, "Güncellemeleri kontrol et", false).clicked() {
+                        check = true;
+                    }
+                    if let Some(m) = &update_msg {
+                        ui.label(RichText::new(m).color(t::TEXT_DIM));
+                    }
+                });
+            });
+        });
+        if check {
+            self.check_update(&ctx, true);
+        }
+        ui.add_space(20.0);
     }
 
     // ----- katmanlar: oynatma kartı, bildirim
@@ -1787,6 +2045,92 @@ impl App {
     }
 }
 
+/// Küçült / büyüt / kapat (sağdan sola eklenir)
+fn window_buttons(ui: &mut Ui, ctx: &egui::Context, maximized: bool) {
+    #[derive(Clone, Copy)]
+    enum B {
+        Close,
+        Max,
+        Min,
+    }
+    for b in [B::Close, B::Max, B::Min] {
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(40.0, 32.0), Sense::click());
+        let p = ui.painter();
+        if r.hovered() {
+            let fill = match b {
+                B::Close => Color32::from_rgb(196, 43, 28),
+                _ => Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+            };
+            p.rect_filled(rect, CornerRadius::same(8), fill);
+        }
+        let c = rect.center();
+        let col = if r.hovered() { t::TEXT } else { t::TEXT_DIM };
+        let st = egui::Stroke::new(1.3, col);
+        let h = 5.0;
+        match b {
+            B::Close => {
+                p.line_segment([c + Vec2::new(-h, -h), c + Vec2::new(h, h)], st);
+                p.line_segment([c + Vec2::new(-h, h), c + Vec2::new(h, -h)], st);
+            }
+            B::Max => {
+                if maximized {
+                    let back = egui::Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(8.0));
+                    let front = egui::Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(8.0));
+                    p.rect_stroke(back, CornerRadius::same(2), st, egui::StrokeKind::Middle);
+                    p.rect_filled(front, CornerRadius::same(2), t::BG);
+                    p.rect_stroke(front, CornerRadius::same(2), st, egui::StrokeKind::Middle);
+                } else {
+                    p.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(10.0)), CornerRadius::same(2), st, egui::StrokeKind::Middle);
+                }
+            }
+            B::Min => {
+                p.line_segment([c + Vec2::new(-h, 0.0), c + Vec2::new(h, 0.0)], st);
+            }
+        }
+        if r.clicked() {
+            match b {
+                B::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                B::Max => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                B::Min => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+            }
+        }
+    }
+}
+
+/// Başlık çubuğu olmadığı için kenarlardan boyutlandırma
+fn edge_resize(ctx: &egui::Context) {
+    let (maximized, fullscreen) = ctx.input(|i| {
+        (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false))
+    });
+    if maximized || fullscreen {
+        return;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let screen = ctx.content_rect();
+    let m = 6.0;
+    let (l, r) = (pos.x - screen.left() < m, screen.right() - pos.x < m);
+    let (tp, b) = (pos.y - screen.top() < m, screen.bottom() - pos.y < m);
+    use egui::viewport::ResizeDirection as D;
+    use egui::CursorIcon as C;
+    let dir = match (l, r, tp, b) {
+        (true, _, true, _) => Some((D::NorthWest, C::ResizeNorthWest)),
+        (_, true, true, _) => Some((D::NorthEast, C::ResizeNorthEast)),
+        (true, _, _, true) => Some((D::SouthWest, C::ResizeSouthWest)),
+        (_, true, _, true) => Some((D::SouthEast, C::ResizeSouthEast)),
+        (true, ..) => Some((D::West, C::ResizeWest)),
+        (_, true, ..) => Some((D::East, C::ResizeEast)),
+        (_, _, true, _) => Some((D::North, C::ResizeNorth)),
+        (_, _, _, true) => Some((D::South, C::ResizeSouth)),
+        _ => None,
+    };
+    if let Some((d, cursor)) = dir {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
+    }
+}
+
 impl App {
     /// Windows'ta gömülü mpv fare/klavye almaz: olayları IPC ile ona iletiriz.
     fn forward_input(&mut self, ctx: &egui::Context) {
@@ -1796,11 +2140,12 @@ impl App {
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
             match ev {
-                egui::Event::PointerMoved(p) => {
+                // Windows'ta imleç, tıklama ve tuşlar doğrudan okunuyor (player::win_input)
+                egui::Event::PointerMoved(p) if !cfg!(windows) => {
                     let (x, y) = px(p);
                     remote.mouse(x, y);
                 }
-                egui::Event::PointerButton { pos, button, pressed, .. } => {
+                egui::Event::PointerButton { pos, button, pressed, .. } if !cfg!(windows) => {
                     let (x, y) = px(pos);
                     remote.mouse(x, y);
                     let name = match button {
@@ -1822,7 +2167,7 @@ impl App {
                         remote.key_press("WHEEL_DOWN");
                     }
                 }
-                egui::Event::Key { key, pressed: true, .. } => {
+                egui::Event::Key { key, pressed: true, .. } if !cfg!(windows) => {
                     use egui::Key as K;
                     let name = match key {
                         K::Space => "SPACE",
@@ -1906,5 +2251,6 @@ impl eframe::App for App {
         });
         self.overlays(&ctx);
         self.apply(acts, &ctx);
+        edge_resize(&ctx);
     }
 }

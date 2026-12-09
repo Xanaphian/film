@@ -150,6 +150,7 @@ local LANGS = {
 }
 
 local function track_label(t)
+    if t.title and t.title:find("Türkçe (AI)", 1, true) then return "Türkçe (AI)" end
     local parts = {}
     local lang_code = t.lang
     local title = t.title
@@ -249,6 +250,20 @@ local function gradient(y, h, top_dark)
     end
 end
 
+local SPEEDS = { 1.0, 25 / 23.976, 23.976 / 25 }
+local SPEED_LABELS = { "Normal", "23.976 → 25", "25 → 23.976" }
+
+local function ai_state()
+    return mp.get_property("user-data/torbank/ai_state", "") or ""
+end
+
+local function has_ai_track(list)
+    for _, t in ipairs(list) do
+        if t.title and t.title:find("Türkçe (AI)", 1, true) then return true end
+    end
+    return false
+end
+
 local function draw_menu(kind, anchor_x, bottom_y)
     local list = tracks(kind)
     local items = {}
@@ -259,16 +274,27 @@ local function draw_menu(kind, anchor_x, bottom_y)
     for _, t in ipairs(list) do
         items[#items + 1] = { label = track_label(t), id = t.id, on = t.selected }
     end
+    if kind == "sub" and not has_ai_track(list) then
+        local st = ai_state()
+        local label = "Türkçe (AI)"
+        if st == "working" then
+            label = "Türkçe (AI) · çevriliyor…"
+        elseif st:sub(1, 6) == "error:" then
+            label = "Türkçe (AI) · " .. st:sub(7)
+        end
+        items[#items + 1] = { label = label, ai = true, on = false }
+    end
     if #items == 0 then
         items[#items + 1] = { label = "Ses izi yok", id = nil, on = false }
     end
 
-    local pw = 330 * S
+    local pw = (kind == "sub" and 410 or 360) * S
     local ih = 42 * S
     local head = 46 * S
-    local maxn = math.max(1, math.floor((bottom_y - 120 * S) / ih))
+    local sync_h = (kind == "sub") and (2 * 46 * S + 14 * S) or 0
+    local maxn = math.max(1, math.floor((bottom_y - 120 * S - sync_h) / ih))
     local shown = math.min(#items, maxn)
-    local ph = head + shown * ih + 10 * S
+    local ph = head + shown * ih + 10 * S + sync_h
     local px = math.min(anchor_x - pw / 2, W - pw - 20 * S)
     px = math.max(20 * S, px)
     local py = bottom_y - ph
@@ -282,7 +308,14 @@ local function draw_menu(kind, anchor_x, bottom_y)
         local it = items[i]
         local y = py + head + (i - 1) * ih
         local over = false
-        if it.id ~= nil then
+        if it.ai then
+            over = button(px + 6 * S, y, pw - 12 * S, ih, function()
+                if ai_state() ~= "working" then
+                    mp.set_property("user-data/torbank/ai_state", "working")
+                    mp.set_property_native("user-data/torbank/ai", 1)
+                end
+            end)
+        elseif it.id ~= nil then
             over = button(px + 6 * S, y, pw - 12 * S, ih, function()
                 if kind == "sub" then
                     mp.set_property("sid", tostring(it.id))
@@ -294,8 +327,101 @@ local function draw_menu(kind, anchor_x, bottom_y)
         end
         if over then rrect(px + 6 * S, y + 2 * S, pw - 12 * S, ih - 4 * S, 9 * S, WHITE, 225) end
         if it.on then icon(I.check, px + 28 * S, y + ih / 2, 18 * S, WHITE, 0) end
-        text(px + 48 * S, y + ih / 2, it.label, 18 * S, it.on and WHITE or "DCDCDC", 0, 4, it.on)
+        local col = it.on and WHITE or (it.ai and "FFD49F" or "DCDCDC")
+        text(px + 48 * S, y + ih / 2, it.label, 18 * S, col, 0, 4, it.on)
     end
+
+    if kind == "sub" then
+        local y = py + head + shown * ih + 8 * S
+        shape(string.format("m %s %s l %s %s l %s %s l %s %s", n(px + 16 * S), n(y), n(px + pw - 16 * S), n(y),
+            n(px + pw - 16 * S), n(y + 1), n(px + 16 * S), n(y + 1)), WHITE, 220)
+        y = y + 6 * S
+        -- Senkron: altyazı erken geliyorsa + (geciktir), geç geliyorsa −
+        local delay = mp.get_property_number("sub-delay", 0) or 0
+        text(px + 20 * S, y + 23 * S, "Senkron", 16 * S, DIM, 0, 4, true)
+        local bw, bh = 46 * S, 30 * S
+        local bx = px + pw - 16 * S - 4 * bw - 3 * 6 * S - 70 * S
+        local function sbtn(x, label, d)
+            local over = button(x, y + 8 * S, bw, bh, function()
+                mp.set_property_number("sub-delay", (mp.get_property_number("sub-delay", 0) or 0) + d)
+            end)
+            rrect(x, y + 8 * S, bw, bh, bh / 2, WHITE, over and 200 or 228)
+            text(x + bw / 2, y + 8 * S + bh / 2, label, 15 * S, WHITE, 0, 5, false)
+        end
+        sbtn(bx, "−5", -5)
+        sbtn(bx + bw + 6 * S, "−0.5", -0.5)
+        local vx = bx + 2 * (bw + 6 * S)
+        local over_v = button(vx, y + 8 * S, 70 * S, bh, function() mp.set_property_number("sub-delay", 0) end)
+        text(vx + 35 * S, y + 8 * S + bh / 2, string.format("%+.1f sn", delay), 15 * S, over_v and "FFD49F" or WHITE, 0, 5, true)
+        sbtn(vx + 70 * S + 6 * S, "+0.5", 0.5)
+        sbtn(vx + 70 * S + 6 * S + bw + 6 * S, "+5", 5)
+
+        y = y + 46 * S
+        local sp = mp.get_property_number("sub-speed", 1) or 1
+        local idx = 1
+        for i, v in ipairs(SPEEDS) do if math.abs(v - sp) < 0.001 then idx = i end end
+        text(px + 20 * S, y + 23 * S, "Kayma giderek artıyorsa", 16 * S, DIM, 0, 4, true)
+        local lw = 120 * S
+        local lx = px + pw - 16 * S - lw
+        local over = button(lx, y + 8 * S, lw, bh, function()
+            mp.set_property_number("sub-speed", SPEEDS[idx % #SPEEDS + 1])
+        end)
+        rrect(lx, y + 8 * S, lw, bh, bh / 2, WHITE, over and 200 or 228)
+        text(lx + lw / 2, y + 8 * S + bh / 2, SPEED_LABELS[idx], 14 * S, WHITE, 0, 5, false)
+    end
+end
+
+-- İntro / özet / jenerik atlama aralıkları: uygulamadan (AniSkip) ve bölüm adlarından
+local segments = {}
+
+local function parse_skip_opt()
+    local raw = mp.get_opt("torbank-skip") or ""
+    for kind, a, b in raw:gmatch("(%a+):([%d%.]+)%-([%d%.]+)") do
+        segments[#segments + 1] = { kind = kind, s = tonumber(a), e = tonumber(b) }
+    end
+end
+
+local function chapter_segments()
+    local list = mp.get_property_native("chapter-list") or {}
+    local dur = mp.get_property_number("duration", 0) or 0
+    for i, c in ipairs(list) do
+        local t = (c.title or ""):lower()
+        local kind = nil
+        if t:find("intro") or t:find("opening") or t == "op" or t:find("^op%s") or t:find("açılış") then
+            kind = "op"
+        elseif t:find("recap") or t:find("previously") or t:find("özet") then
+            kind = "recap"
+        elseif t:find("credits") or t:find("ending") or t == "ed" or t:find("^ed%s") then
+            kind = "ed"
+        end
+        if kind then
+            local e = (list[i + 1] and list[i + 1].time) or dur
+            if e > c.time + 5 then
+                segments[#segments + 1] = { kind = kind, s = c.time, e = e }
+            end
+        end
+    end
+end
+
+local SKIP_LABEL = { op = "İntroyu geç", recap = "Özeti geç", ed = "Jeneriği geç" }
+
+local function current_segment(pos)
+    for _, sg in ipairs(segments) do
+        if pos >= sg.s and pos < sg.e - 1 then return sg end
+    end
+end
+
+local function draw_skip(pos, controls_visible)
+    local sg = current_segment(pos)
+    if not sg or menu then return end
+    local label = SKIP_LABEL[sg.kind] or "Geç"
+    local bw, bh = (#label * 9 + 64) * S, 46 * S
+    local x = W - bw - 36 * S
+    local y = H - (controls_visible and 170 or 110) * S
+    local over = button(x, y, bw, bh, function() mp.commandv("seek", tostring(sg.e), "absolute+exact") end)
+    rrect(x, y, bw, bh, 12 * S, over and "FFFFFF" or "000000", over and 0 or 80)
+    shape(rrect_path(x, y, bw, bh, 12 * S), "FFFFFF", 255, "\\bord" .. n(1.5 * S) .. "\\3c&HFFFFFF&\\3a&H40&")
+    text(x + bw / 2, y + bh / 2, label .. "  ›", 18 * S, over and "000000" or WHITE, 0, 5, true)
 end
 
 local function render()
@@ -334,6 +460,7 @@ local function render()
     end
 
     local vis = visible()
+    draw_skip(pos, vis)
     if vis ~= sub_lifted then
         sub_lifted = vis
         mp.set_property_number("sub-margin-y", vis and 150 or 34)
@@ -529,9 +656,11 @@ mp.add_forced_key_binding("m", "tb-mute", function() mp.commandv("cycle", "mute"
 
 mp.observe_property("mouse-pos", "native", function(_, p)
     if not p then return end
+    mp.msg.trace("mouse " .. tostring(p.x) .. "," .. tostring(p.y) .. " hover=" .. tostring(p.hover))
     local moved = (p.x ~= mouse.x or p.y ~= mouse.y)
     mouse.x, mouse.y = p.x, p.y
-    mouse.inside = p.hover ~= false
+    -- gömülü modda imleci uygulama iletiyor; hover bilgisine güvenme
+    mouse.inside = p.x >= 0 and p.y >= 0
     if moved then
         last_move = now()
         if drag == "seek" and geo.seek then
@@ -546,7 +675,12 @@ mp.observe_property("fullscreen", "bool", function(_, v)
     if not embedded and v ~= nil then fs = v end
 end)
 
-mp.register_event("file-loaded", function() last_move = now() end)
+mp.register_event("file-loaded", function()
+    last_move = now()
+    segments = {}
+    parse_skip_opt()
+    chapter_segments()
+end)
 
 do
     local wid = mp.get_property_number("options/wid", -1)
@@ -554,5 +688,18 @@ do
     if embedded then mp.set_property_native("user-data/torbank/fs", 0) end
 end
 
+-- Hata olursa arayüz donmasın: yakala, kaydet, ekranda göster
+local last_err = nil
+local function safe_render()
+    local ok, err = pcall(render)
+    if not ok then
+        if err ~= last_err then
+            mp.msg.error("torbank-osc: " .. tostring(err))
+            last_err = err
+        end
+        mp.osd_message("Oynatıcı arayüzü hatası: " .. tostring(err), 5)
+    end
+end
+
 last_move = now()
-mp.add_periodic_timer(1 / 20, render)
+mp.add_periodic_timer(1 / 20, safe_render)
