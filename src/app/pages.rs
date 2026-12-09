@@ -743,6 +743,7 @@ impl App {
         self.hero(ui, acts);
         ui.add_space(6.0);
         self.continue_row(ui, acts);
+        self.personal_rows(ui, acts);
         let more = |k: Kind| Some(Action::Nav(Page::Browse(k)));
         self.poster_row(ui, Feed::new(Kind::Movie, Src::Top), "Çok izlenen filmler", more(Kind::Movie), acts);
         self.poster_row(ui, Feed::new(Kind::Series, Src::Top), "Çok izlenen diziler", more(Kind::Series), acts);
@@ -1007,6 +1008,9 @@ impl App {
                 if meta.is_some() {
                     self.watch_panel(ui, &extras, &meta, acts);
                 }
+                ui.add_space(8.0);
+                let pv = preview.clone();
+                self.with_social(|s, app| s.detail_section(ui, &pv, app));
             });
         });
 
@@ -1038,6 +1042,14 @@ impl App {
                 self.reviews(ui, &x.reviews);
             }
         }
+        ui.add_space(24.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            ui.vertical(|ui| {
+                ui.set_max_width((w - PAD * 2.0).min(900.0));
+                self.with_social(|s, app| s.comments_section(ui, &preview, app));
+            });
+        });
         ui.add_space(40.0);
     }
 

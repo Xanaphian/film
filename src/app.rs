@@ -9,6 +9,7 @@ use crate::tmdb;
 use crate::config::Config;
 use crate::history::{self, Entry};
 use crate::play::{self, Event, Outcome, PlayOptions};
+use crate::social::{self, SocialUi};
 use crate::sources::{self, human_size, Source};
 use crate::theme::{self as t, BadgeKind};
 use crate::torbox::{TbFile, TbTorrent, TorBox};
@@ -200,6 +201,8 @@ pub struct App {
     started: bool,
     req_counter: u64,
     sports: crate::sports::Sports,
+    /// Hesap, profil ve sosyal özellikler
+    social: SocialUi,
 }
 
 fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, (u32, u32), egui::Context)> {
@@ -368,6 +371,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         t::install(&cc.egui_ctx);
         let cfg = Config::load();
+        crate::backend::set_base(&cfg);
         let (tx, rx) = channel();
         let img_tx = spawn_image_pool(tx.clone());
         let page = if cfg.effective_key().is_empty() { Page::Settings } else { Page::Home };
@@ -415,6 +419,7 @@ impl App {
             started: false,
             req_counter: 0,
             sports: Default::default(),
+            social: SocialUi::default(),
         }
     }
 
@@ -670,6 +675,7 @@ impl App {
 
     fn save_progress(&mut self) {
         if let Some(e) = self.playback.as_ref().and_then(|p| p.entry.clone()) {
+            self.social.push_history(&e);
             history::upsert(&mut self.history, e);
             history::save(&self.history);
         }
@@ -870,6 +876,7 @@ impl App {
                 Action::Watch(tg, s) => self.watch_with_history(tg, s, ctx),
                 Action::Resume(e) => self.resume(e, ctx),
                 Action::Forget(key) => {
+                    self.social.forget_history(&key);
                     self.history.retain(|e| e.key != key);
                     history::save(&self.history);
                 }
@@ -1025,6 +1032,7 @@ impl App {
                 window_buttons(ui, &ctx, maximized);
                 ui.add_space(14.0);
                 ui.spacing_mut().item_spacing.x = 10.0;
+                self.with_social(|s, app| s.nav_buttons(ui, app));
                 if t::pill_small(ui, "Ayarlar", self.page == Page::Settings && self.detail.is_none()).clicked() {
                     acts.push(Action::Nav(Page::Settings));
                 }
@@ -1041,6 +1049,61 @@ impl App {
             });
         });
         ui.add_space(12.0);
+    }
+
+    /// Sosyal arayüzü, App'in doku önbelleğini kullanarak çalıştırır.
+    fn with_social<R>(&mut self, f: impl FnOnce(&mut SocialUi, &mut App) -> R) -> R {
+        let mut s = std::mem::take(&mut self.social);
+        let r = f(&mut s, self);
+        self.social = s;
+        r
+    }
+
+    /// Ana sayfada profile özel, türlere ayrılmış öneri satırları
+    fn personal_rows(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
+        self.social.ensure_recs(&ctx);
+        let rows = self.social.rec_rows();
+        let (loading, error) = self.social.recs_status();
+        if rows.is_empty() {
+            if loading {
+                ui.horizontal(|ui| {
+                    ui.add_space(PAD);
+                    ui.spinner();
+                    ui.label(RichText::new("Sana özel öneriler hazırlanıyor…").color(t::TEXT_DIM));
+                });
+                ui.add_space(16.0);
+            } else if let Some(e) = error {
+                ui.horizontal(|ui| {
+                    ui.add_space(PAD);
+                    ui.label(RichText::new(format!("Öneriler alınamadı: {}", clip(&e, 120))).color(t::TEXT_FAINT).font(t::f(12.5)));
+                });
+                ui.add_space(10.0);
+            }
+            return;
+        }
+        for (title, items) in rows {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                ui.label(RichText::new(&title).font(t::fs(19.0)));
+                ui.label(RichText::new("Sana özel").font(t::fm(11.5)).color(t::READY_FG));
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::horizontal()
+                .id_salt(("rec", title.clone()))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        ui.add_space(PAD);
+                        for p in &items {
+                            self.poster_card(ui, p, 168.0, acts);
+                        }
+                        ui.add_space(PAD);
+                    });
+                });
+            ui.add_space(20.0);
+        }
     }
 
     // ----- ayarlar
@@ -1573,6 +1636,19 @@ impl eframe::App for App {
             self.check_update(ctx, false);
         }
         self.process_messages(ctx);
+        for ev in self.social.poll(ctx) {
+            match ev {
+                social::Event::Open(p) => self.apply(vec![Action::Open(p)], ctx),
+                social::Event::History(list) => {
+                    self.history = list;
+                    history::save(&self.history);
+                }
+                social::Event::Toast(m, err) => self.toast(ctx, m, err),
+            }
+        }
+        if let Some(p) = SocialUi::take_open(ctx) {
+            self.apply(vec![Action::Open(p)], ctx);
+        }
         self.forward_input(ctx);
     }
 
@@ -1583,7 +1659,13 @@ impl eframe::App for App {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(egui::Color32::BLACK)).show(ui, |_| {});
             return;
         }
+        // Giriş şifresi, hesap ve profil seçimi tamamlanmadan ana arayüz açılmaz
+        if !self.with_social(|s, app| s.gate(ui, app)) {
+            edge_resize(&ctx);
+            return;
+        }
         let mut acts = Vec::new();
+        self.with_social(|s, app| s.chat_panel(ui, app));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t::BG)).show(ui, |ui| {
             let mut sa = egui::ScrollArea::vertical().auto_shrink(false);
             if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("scroll_top"))).unwrap_or(false) {
@@ -1635,7 +1717,15 @@ impl eframe::App for App {
         // Yarı saydam, arkası bulanık görünen üst çubuk (içeriğin üstünde durur)
         self.nav_overlay(&ctx, &mut acts);
         self.overlays(&ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("history-snapshot"), self.history.clone()));
+        self.with_social(|s, app| s.overlays(&ctx, app));
         self.apply(acts, &ctx);
         edge_resize(&ctx);
+    }
+}
+
+impl social::Textures for App {
+    fn tex(&mut self, url: &str, ctx: &egui::Context) -> Option<TextureHandle> {
+        self.texture(url, (400, 600), ctx)
     }
 }
