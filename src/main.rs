@@ -6,6 +6,7 @@ mod config;
 mod http;
 mod play;
 mod player;
+mod skip;
 mod sources;
 mod subs;
 mod torbox;

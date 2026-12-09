@@ -31,7 +31,11 @@ pub struct Config {
     pub resume: bool,
     /// En yüksek çözünürlük (0 = sınırsız, 1080, 720)
     pub max_quality: u32,
+    /// Watch Naphian sunucusu (boşsa varsayılan)
+    pub backend_url: String,
 }
+
+pub const DEFAULT_BACKEND: &str = "https://45-87-173-18.sslip.io";
 
 pub const SUB_SCALES: [f32; 4] = [0.8, 1.0, 1.25, 1.55];
 pub const SUB_YELLOW: (u8, u8, u8) = (255, 228, 92);
@@ -51,6 +55,7 @@ impl Default for Config {
             audio_lang: String::new(),
             resume: true,
             max_quality: 0,
+            backend_url: String::new(),
         }
     }
 }
@@ -100,6 +105,22 @@ impl Config {
             _ => {}
         }
         v
+    }
+
+    /// Sunucu adresi: TORBANK_BACKEND > ayar > varsayılan
+    pub fn backend(&self) -> String {
+        std::env::var("TORBANK_BACKEND")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if self.backend_url.trim().is_empty() {
+                    DEFAULT_BACKEND.to_string()
+                } else {
+                    self.backend_url.trim().to_string()
+                }
+            })
+            .trim_end_matches('/')
+            .to_string()
     }
 
     /// Kalite sınırına uyuyor mu (etiketlere göre)

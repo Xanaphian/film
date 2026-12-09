@@ -285,7 +285,7 @@ mod tests {
     fn mpv_ipc_reports_position() {
         let video = std::env::var("TORBANK_TEST_VIDEO").expect("TORBANK_TEST_VIDEO");
         let wid = std::env::var("TORBANK_TEST_WID").ok().and_then(|w| w.parse().ok());
-        let req = PlayRequest { url: &video, title: "test", subs: &[], langs: &["tur".into()], start: Some(8.0), wid };
+        let req = PlayRequest { url: &video, title: "test", subs: &[], langs: &["tur".into()], start: Some(8.0), wid, extra: vec![] };
         let mut run = play("mpv", &req).expect("mpv");
         std::thread::sleep(std::time::Duration::from_secs(4));
         let v = query(run.ipc.as_deref().unwrap(), &["time-pos", "duration"]).expect("ipc");
@@ -462,4 +462,15 @@ mod win_input {
             }
         }
     }
+}
+
+/// mpv'ye tek seferlik IPC komutu gönderir.
+pub fn command(ipc: &str, cmd: serde_json::Value) -> bool {
+    use std::io::Write;
+    #[cfg(windows)]
+    let stream = std::fs::OpenOptions::new().read(true).write(true).open(ipc);
+    #[cfg(unix)]
+    let stream = std::os::unix::net::UnixStream::connect(ipc);
+    let Ok(mut s) = stream else { return false };
+    s.write_all(cmd_line(cmd).as_bytes()).is_ok() && s.flush().is_ok()
 }
