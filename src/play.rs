@@ -166,6 +166,7 @@ fn run_player(
         langs: &cfg.sub_langs,
         start: opts.start,
         wid: if cfg.embed_player { opts.wid } else { None },
+        extra: cfg.mpv_args(),
     };
     let mut run = match crate::player::play(&cfg.player, &req) {
         Ok(r) => r,

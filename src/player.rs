@@ -38,6 +38,8 @@ pub struct PlayRequest<'a> {
     pub start: Option<f64>,
     /// Uygulama penceresinin kimliği: verilirse video uygulamanın içinde oynar
     pub wid: Option<i64>,
+    /// Kullanıcı tercihlerinden ek mpv seçenekleri
+    pub extra: Vec<String>,
 }
 
 pub struct Running {
@@ -116,6 +118,7 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
         for s in req.subs {
             c.arg(format!("--sub-file={}", s.display()));
         }
+        c.args(&req.extra);
         hide_console(&mut c);
         c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|ch| (ch, ipc))
     };
