@@ -59,26 +59,87 @@ pub fn play(player: &str, url: &str, title: &str, subs: &[PathBuf], langs: &[Str
     if first.is_ok() {
         return Ok(player.to_string());
     }
-    // Yedekler
-    #[allow(unused_mut)]
-    let mut candidates: Vec<&str> = vec!["mpv", "vlc"];
-    #[cfg(target_os = "windows")]
-    candidates.extend([
-        r"C:\Program Files\mpv\mpv.exe",
-        r"C:\Program Files\VideoLAN\VLC\vlc.exe",
-    ]);
-    #[cfg(target_os = "macos")]
-    candidates.extend([
-        "/opt/homebrew/bin/mpv",
-        "/usr/local/bin/mpv",
-        "/Applications/mpv.app/Contents/MacOS/mpv",
-        "/Applications/VLC.app/Contents/MacOS/VLC",
-    ]);
-    for c in candidates {
+    // Yedekler: PATH'te olmasa da bilinen kurulum yerlerini tara
+    let candidates = candidates();
+    for c in &candidates {
         let r = if c.to_lowercase().contains("vlc") { try_vlc(c) } else { try_mpv(c) };
         if r.is_ok() {
             return Ok(c.to_string());
         }
     }
     Err("Oynatıcı bulunamadı. mpv kurun (https://mpv.io) ya da Ayarlar'dan oynatıcı yolunu girin. Link panoya kopyalanabilir.".into())
+}
+
+/// mpv/VLC için olası konumlar (önce mpv).
+fn candidates() -> Vec<String> {
+    let mut v: Vec<String> = vec!["mpv".into()];
+    // torbank'ın yanına konmuş taşınabilir mpv
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        for n in ["mpv.exe", "mpv/mpv.exe", "mpv"] {
+            let p = dir.join(n);
+            if p.is_file() {
+                v.push(p.display().to_string());
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let local = env("LOCALAPPDATA");
+        let home = env("USERPROFILE");
+        let mut fixed = vec![
+            format!(r"{local}\Microsoft\WinGet\Links\mpv.exe"),
+            format!(r"{home}\scoop\apps\mpv\current\mpv.exe"),
+            format!(r"{home}\scoop\shims\mpv.exe"),
+            format!(r"{}\chocolatey\bin\mpv.exe", env("ProgramData")),
+            r"C:\Program Files\mpv\mpv.exe".to_string(),
+            r"C:\Program Files\MPV Player\mpv.exe".to_string(),
+            format!(r"{local}\Programs\mpv\mpv.exe"),
+        ];
+        // winget paketleri: %LOCALAPPDATA%\Microsoft\WinGet\Packages\*mpv*\**\mpv.exe
+        let pkgs = std::path::Path::new(&local).join(r"Microsoft\WinGet\Packages");
+        if let Ok(rd) = std::fs::read_dir(&pkgs) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().to_lowercase().contains("mpv") {
+                    if let Some(p) = find_file(&e.path(), "mpv.exe", 3) {
+                        fixed.push(p.display().to_string());
+                    }
+                }
+            }
+        }
+        fixed.push(r"C:\Program Files\VideoLAN\VLC\vlc.exe".into());
+        fixed.push(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe".into());
+        v.extend(fixed.into_iter().filter(|p| std::path::Path::new(p).is_file()));
+    }
+    #[cfg(target_os = "macos")]
+    v.extend(
+        [
+            "/opt/homebrew/bin/mpv",
+            "/usr/local/bin/mpv",
+            "/Applications/mpv.app/Contents/MacOS/mpv",
+            "/Applications/VLC.app/Contents/MacOS/VLC",
+        ]
+        .map(String::from),
+    );
+    v.push("vlc".into());
+    v
+}
+
+#[allow(dead_code)]
+fn find_file(dir: &std::path::Path, name: &str, depth: u32) -> Option<std::path::PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_file() && e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            return Some(p);
+        }
+        if p.is_dir() {
+            subdirs.push(p);
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    subdirs.into_iter().find_map(|d| find_file(&d, name, depth - 1))
 }
