@@ -159,6 +159,8 @@ After=network.target
 User=naphian
 EnvironmentFile=$ENV_FILE
 ExecStart=/opt/naphian/bin/naphian-cekirdek
+# altyazı önbelleği (OpenSubtitles günlük indirme sınırı düşük)
+StateDirectory=naphian-cekirdek
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

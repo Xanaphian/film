@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 mod altyazi_esle;
+mod altyazi_kaynak;
 mod catalog;
 mod hizala;
 mod http;

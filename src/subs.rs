@@ -1,4 +1,5 @@
-//! Altyazılar: OpenSubtitles (Stremio v3 eklentisi, anahtarsız).
+//! Altyazılar: OpenSubtitles (Stremio v3 eklentisi, anahtarsız); sunucu
+//! çekirdeğinde ayrıca SubDL ve OpenSubtitles.com (altyazi_kaynak.rs).
 //! Ayrıca mpv, videonun içindeki gömülü altyazıları da otomatik gösterir.
 
 use crate::catalog::Target;
@@ -144,12 +145,16 @@ pub fn fetch(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHin
     let tag = target.imdb.clone().unwrap_or_default()
         + &target.season.map(|s| format!("-s{s}")).unwrap_or_default()
         + &target.episode.map(|e| format!("e{e}")).unwrap_or_default();
-    // Videoyla aynı kopyadan olanlar öne (aynı kopyanın altyazısı tam oturur;
-    // sinema kaydı CAM/TS altyazıları sona)
     let mut all = all;
-    all.sort_by_key(|s| std::cmp::Reverse(s.uyum(hint)));
+    all.extend(ek_kaynaklar(target, hint, langs));
+    // Videoyla aynı kopyadan olanlar öne (aynı kopyanın altyazısı tam oturur;
+    // sinema kaydı CAM/TS altyazıları sona). Eşitlikte sınırsız kaynak önce.
+    all.sort_by_key(|s| (std::cmp::Reverse(s.uyum(hint)), s.url.starts_with("osc:")));
     let indir = |sub: &Sub| -> Option<String> {
-        let bytes = CLIENT.get(&sub.url).send().ok()?.bytes().ok()?;
+        let bytes = match ek_indir(&sub.url, target) {
+            Some(b) => b?,
+            None => CLIENT.get(&sub.url).send().ok()?.bytes().ok()?.to_vec(),
+        };
         (!bytes.is_empty()).then(|| fix_encoding(&bytes, &sub.lang.to_lowercase()))
     };
     // Zamanlaması güvenilir referans: videoyla aynı kopyanın altyazısı (dil fark etmez)
@@ -168,6 +173,35 @@ pub fn fetch(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHin
         }
     }
     Ok(out)
+}
+
+/// SubDL ve OpenSubtitles.com (yalnız sunucu çekirdeğinde, anahtar varsa), paralel.
+#[cfg(feature = "sunucu")]
+fn ek_kaynaklar(target: &Target, hint: &VideoHint, langs: &[String]) -> Vec<Sub> {
+    let mut l: Vec<String> = langs.iter().map(|x| x.trim().to_lowercase()).collect();
+    if !l.iter().any(|x| x == "eng") {
+        l.push("eng".into()); // hizalama referansı ve Türkçe (AI) için
+    }
+    std::thread::scope(|s| {
+        let a = s.spawn(|| crate::altyazi_kaynak::subdl(target, &l));
+        let b = s.spawn(|| crate::altyazi_kaynak::opensubtitles(target, hint, &l));
+        let mut v = a.join().unwrap_or_default();
+        v.extend(b.join().unwrap_or_default());
+        v
+    })
+}
+#[cfg(not(feature = "sunucu"))]
+fn ek_kaynaklar(_target: &Target, _hint: &VideoHint, _langs: &[String]) -> Vec<Sub> {
+    Vec::new()
+}
+
+#[cfg(feature = "sunucu")]
+fn ek_indir(url: &str, target: &Target) -> Option<Option<Vec<u8>>> {
+    crate::altyazi_kaynak::indir(url, target)
+}
+#[cfg(not(feature = "sunucu"))]
+fn ek_indir(_url: &str, _target: &Target) -> Option<Option<Vec<u8>>> {
+    None
 }
 
 /// Hizalamada kaynak olacak altyazı: dosya özeti eşleşmiş ya da yayın adı,
