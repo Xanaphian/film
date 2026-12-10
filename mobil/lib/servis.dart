@@ -106,7 +106,11 @@ class Hazirlik {
   final String dosyaAdi;
   final List<(String, String)> altyazilar; // (ad, srt metni)
   final List<Segment> atlamalar;
-  Hazirlik(this.url, this.dosyaAdi, this.altyazilar, this.atlamalar);
+
+  /// Altyazı kayması bildirimi için video kimliği: "h:<moviehash>" ya da
+  /// "f:<dosya adı küçük harf>" (sunucudaki _video_anahtari ile aynı).
+  final String videoAnahtari;
+  Hazirlik(this.url, this.dosyaAdi, this.altyazilar, this.atlamalar, this.videoAnahtari);
 }
 
 class Iptal {
@@ -138,7 +142,7 @@ Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) duru
   final url = await _api.cekirdek('torbox/stream_link', {'torrent_id': id, 'file_id': f.id}) as String;
 
   durum('Altyazılar hazırlanıyor…');
-  final alt = await altyazilar(h, url, f.temelAd);
+  final (alt, videoAnahtari) = await altyazilar(h, url, f.temelAd);
 
   var atlama = <Segment>[];
   if (h.kitsu != null) {
@@ -147,7 +151,7 @@ Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) duru
       atlama = (v as List).map((e) => Segment.oku(e as Map<String, dynamic>)).toList();
     } catch (_) {}
   }
-  return Hazirlik(url, f.temelAd, alt, atlama);
+  return Hazirlik(url, f.temelAd, alt, atlama, videoAnahtari);
 }
 
 int _i(dynamic v) => v is int ? v : (v as num).toInt();
@@ -182,8 +186,11 @@ Future<(String, int)?> filmHash(String url) async {
   }
 }
 
-Future<List<(String, String)>> altyazilar(Hedef h, String url, String dosyaAdi) async {
+/// İndirilen altyazılar ve video kimliği.
+Future<(List<(String, String)>, String)> altyazilar(Hedef h, String url, String dosyaAdi) async {
   final hash = await filmHash(url);
+  final ad = dosyaAdi.toLowerCase();
+  final video = hash != null ? 'h:${hash.$1}' : 'f:${ad.length > 200 ? ad.substring(0, 200) : ad}';
   final diller = [..._api.oturum.altyaziDilleri];
   try {
     final v = await _api.cekirdek(
@@ -195,20 +202,36 @@ Future<List<(String, String)>> altyazilar(Hedef h, String url, String dosyaAdi) 
           'hint': {'hash': hash?.$1, 'size': hash?.$2, 'filename': dosyaAdi},
         },
         sure: const Duration(seconds: 60));
-    return (v as List).map((e) {
+    final liste = (v as List).map((e) {
       final l = e as List;
       return (l[0] as String, l[1] as String);
     }).toList();
+    return (liste, video);
   } catch (_) {
-    return [];
+    return (<(String, String)>[], video);
   }
 }
 
+/// Altyazı dosya adının parçaları. Sunucu adı "<etiket>.<dil>.<sıra>.srt"
+/// ya da (kayma hafızasıyla) "<etiket>.<dil>.<sıra>.<16 hex kimlik>.srt" verir.
+({String dil, int sira, String? kimlik}) altyaziParcalari(String dosya) {
+  var p = dosya.split('.');
+  if (p.isNotEmpty && p.last.toLowerCase() == 'srt') p = p.sublist(0, p.length - 1);
+  String? kimlik;
+  if (p.isNotEmpty && RegExp(r'^[0-9a-f]{16}$').hasMatch(p.last)) {
+    kimlik = p.last;
+    p = p.sublist(0, p.length - 1);
+  }
+  final sira = p.isNotEmpty ? int.tryParse(p.last) : null;
+  final dil = (sira != null && p.length >= 2) ? p[p.length - 2] : '';
+  return (dil: dil, sira: sira ?? 0, kimlik: kimlik);
+}
+
+String altyaziDili(String dosya) => altyaziParcalari(dosya).dil;
+
 /// "dosya.tur.0.srt" → "Türkçe 1"
 String altyaziAdi(String dosya) {
-  final p = dosya.split('.');
-  final dil = p.length >= 3 ? p[p.length - 3] : '';
-  final no = p.length >= 2 ? (int.tryParse(p[p.length - 2]) ?? 0) + 1 : 1;
+  final a = altyaziParcalari(dosya);
   final ad = const {
         'tur': 'Türkçe',
         'eng': 'İngilizce',
@@ -217,14 +240,19 @@ String altyaziAdi(String dosya) {
         'spa': 'İspanyolca',
         'ara': 'Arapça',
         'rus': 'Rusça',
-      }[dil] ??
-      dil.toUpperCase();
-  return '$ad $no';
+      }[a.dil] ??
+      a.dil.toUpperCase();
+  return '$ad ${a.sira + 1}';
 }
 
-String altyaziDili(String dosya) {
-  final p = dosya.split('.');
-  return p.length >= 3 ? p[p.length - 3] : '';
+/// Kullanıcı altyazıyı elle kaydırdıysa sunucuya bildirir; aynı videoyu açan
+/// sonraki herkese bu kayma uygulanmış gelir. Sessizce başarısız olabilir.
+Future<void> altyaziKaymasiBildir(String video, String dosya, double gecikme) async {
+  final kimlik = altyaziParcalari(dosya).kimlik;
+  if (kimlik == null || video.isEmpty || gecikme.abs() < 0.05) return;
+  try {
+    await _api.post('/api/altyazi/kayma', {'video': video, 'sub': kimlik, 'delay': gecikme});
+  } catch (_) {}
 }
 
 // ----------------------------------------------------------- izleme geçmişi
