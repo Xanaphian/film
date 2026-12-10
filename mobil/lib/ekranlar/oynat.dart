@@ -320,6 +320,53 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   String? _seciliHarici; // seçili harici altyazının adı
   Segment? _atlanacak;
 
+  /// İki parmakla dışa açınca ekranı doldur (kırparak), içe kapatınca sığdır.
+  /// Seçim uygulama açık kaldıkça sonraki videolarda da geçerli.
+  static BoxFit _secilenSigdirma = BoxFit.contain;
+  final Map<int, Offset> _parmaklar = {};
+  double? _ilkAralik;
+  double _oran = 1;
+  String? _sigdirmaYazisi;
+  Timer? _yaziZamani;
+
+  double _aralik() {
+    final p = _parmaklar.values.toList();
+    return (p[0] - p[1]).distance;
+  }
+
+  void _parmakIndi(PointerDownEvent e) {
+    _parmaklar[e.pointer] = e.position;
+    if (_parmaklar.length == 2) {
+      _ilkAralik = _aralik();
+      _oran = 1;
+    }
+  }
+
+  void _parmakOynadi(PointerMoveEvent e) {
+    if (!_parmaklar.containsKey(e.pointer)) return;
+    _parmaklar[e.pointer] = e.position;
+    if (_parmaklar.length == 2 && _ilkAralik != null && _ilkAralik! > 0) _oran = _aralik() / _ilkAralik!;
+  }
+
+  void _parmakKalkti(PointerEvent e) {
+    final ikiParmakti = _parmaklar.length == 2 && _ilkAralik != null;
+    _parmaklar.remove(e.pointer);
+    if (!ikiParmakti) return;
+    _ilkAralik = null;
+    BoxFit? yeni;
+    if (_oran > 1.12) yeni = BoxFit.cover;
+    if (_oran < 0.9) yeni = BoxFit.contain;
+    if (yeni == null || yeni == _secilenSigdirma) return;
+    _yaziZamani?.cancel();
+    setState(() {
+      _secilenSigdirma = yeni!;
+      _sigdirmaYazisi = yeni == BoxFit.cover ? 'Ekranı doldur' : 'Sığdır';
+    });
+    _yaziZamani = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _sigdirmaYazisi = null);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -420,6 +467,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   @override
   void dispose() {
     _kayitZamani?.cancel();
+    _yaziZamani?.cancel();
     _kaydet();
     for (final a in _abonelikler) {
       a.cancel();
@@ -538,12 +586,29 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     );
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(children: [
+      // Listener jest yarışına girmez: oynatıcı denetimlerinin dokunma,
+      // çift dokunma ve kaydırma hareketleri olduğu gibi çalışır.
+      body: Listener(
+        onPointerDown: _parmakIndi,
+        onPointerMove: _parmakOynadi,
+        onPointerUp: _parmakKalkti,
+        onPointerCancel: _parmakKalkti,
+        child: Stack(children: [
         MaterialVideoControlsTheme(
           normal: tema,
           fullscreen: tema,
-          child: Video(controller: _vc, controls: MaterialVideoControls),
+          child: Video(controller: _vc, fit: _secilenSigdirma, controls: MaterialVideoControls),
         ),
+        if (_sigdirmaYazisi != null)
+          IgnorePointer(
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(20)),
+                child: Text(_sigdirmaYazisi!, style: const TextStyle(color: Colors.white, fontSize: 15)),
+              ),
+            ),
+          ),
         if (_atlanacak != null)
           Positioned(
             right: 24,
@@ -558,6 +623,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
             ),
           ),
       ]),
+      ),
     );
   }
 
