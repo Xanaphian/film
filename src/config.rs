@@ -35,6 +35,10 @@ pub struct Config {
     pub backend_url: String,
     /// TMDB anahtarı (boşsa derlemeye gömülü olan kullanılır)
     pub tmdb_key: String,
+    /// Altyazıyı sese göre otomatik eşitle
+    pub auto_sync: bool,
+    /// Yabancı yapımlarda Türkçe altyazıyı yapay zekâyla otomatik hazırla
+    pub ai_subs: bool,
 }
 
 pub const DEFAULT_BACKEND: &str = "https://film.xanaphian.com";
@@ -59,6 +63,8 @@ impl Default for Config {
             max_quality: 0,
             backend_url: String::new(),
             tmdb_key: String::new(),
+            auto_sync: true,
+            ai_subs: true,
         }
     }
 }
@@ -101,6 +107,9 @@ impl Config {
         }
         if !self.sub_auto {
             v.push("--sid=no".into());
+        }
+        if !self.auto_sync {
+            v.push("--script-opts-append=torbank-autosync=no".into());
         }
         match self.audio_lang.as_str() {
             "tur" => v.push("--alang=tr,tur,tr-TR".into()),

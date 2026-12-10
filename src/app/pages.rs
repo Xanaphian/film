@@ -1062,7 +1062,10 @@ impl App {
         let loading = d.sources_loading;
         let only_cached = self.cfg.only_cached;
         let cfg = self.cfg.clone();
-        let sources = d.sources.clone();
+        let yt = d.yt.clone();
+        let yt_loading = d.yt_loading;
+        let turkish = self.detail_turkish();
+        let sources = self.usable_sources();
         let alt_open = d.alt_open;
         let warnings = d.warnings.clone();
         let best = sources::best(&sources, |s| cfg.quality_ok(&s.tags), only_cached).cloned();
@@ -1078,9 +1081,10 @@ impl App {
         ui.horizontal(|ui| {
             let label = format!("▶  İzle{ep_label}");
             if t::pill(ui, &label, true).clicked() {
-                match &best {
-                    Some(s) => acts.push(Action::Watch(target.clone(), s.clone())),
-                    None => acts.push(Action::FindSources(target.clone(), true)),
+                match (&best, yt.first()) {
+                    (Some(s), _) => acts.push(Action::Watch(target.clone(), s.clone())),
+                    (None, Some(v)) if !loading => acts.push(Action::WatchYoutube(target.clone(), v.clone())),
+                    _ => acts.push(Action::FindSources(target.clone(), true)),
                 }
             }
             if let Some(k) = &trailer {
@@ -1150,8 +1154,23 @@ impl App {
                         }
                     }
                 }
+                None if !loading && !yt.is_empty() => {
+                    ui.label(RichText::new("Oynatılacak").font(t::f(12.5)).color(t::TEXT_FAINT));
+                    t::badge(ui, "YouTube", BadgeKind::Strong);
+                    t::badge(ui, "Türkçe", BadgeKind::Plain);
+                    ui.label(RichText::new(clip(&yt[0].channel, 40)).font(t::f(12.5)).color(t::TEXT_DIM));
+                }
+                None if !loading && yt_loading => {
+                    ui.spinner();
+                    ui.label(RichText::new("Türkçe sesli kaynak yok, YouTube'a bakılıyor…").font(t::f(13.0)).color(t::TEXT_DIM));
+                }
                 None if !loading => {
-                    ui.label(RichText::new("Bu içerik için kaynak bulunamadı.").font(t::f(13.0)).color(t::TEXT_DIM));
+                    let msg = if turkish {
+                        "Türkçe sesli kaynak bulunamadı."
+                    } else {
+                        "Bu içerik için kaynak bulunamadı."
+                    };
+                    ui.label(RichText::new(msg).font(t::f(13.0)).color(t::TEXT_DIM));
                     if let Some(w) = warnings.first() {
                         ui.label(RichText::new(clip(w, 90)).font(t::f(11.5)).color(t::TEXT_FAINT));
                     }
@@ -1170,6 +1189,20 @@ impl App {
                     }
                     if t::chip(ui, &label, None, false).on_hover_text("Bu kaliteyle oynat").clicked() {
                         acts.push(Action::Watch(target.clone(), s.clone()));
+                    }
+                }
+            });
+        }
+        // Türk yapımları: YouTube'daki resmi yayınlar da seçenek olarak
+        if turkish && !yt.is_empty() && (best.is_some() || yt.len() > 1) {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                ui.label(RichText::new("YouTube'da").font(t::f(12.5)).color(t::TEXT_FAINT));
+                for v in yt.iter().take(3) {
+                    let label = format!("{} · {}", clip(&v.channel, 24), v.duration_label());
+                    if t::chip(ui, &label, None, false).on_hover_text(&v.title).clicked() {
+                        acts.push(Action::WatchYoutube(target.clone(), v.clone()));
                     }
                 }
             });

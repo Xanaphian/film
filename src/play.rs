@@ -165,7 +165,12 @@ pub fn watch(
             extra.push(o);
         }
     }
-    run_player(cfg, &url, &title, &subs, opts, cancel, &emit, sub_note, Some(filename), extra)
+    // Türk yapımı: Türkçe ses; diğerlerinde Türkçe altyazı yapay zekâyla hazırlanır
+    if target.turkish {
+        extra.push("--alang=tr,tur,tr-TR".into());
+    }
+    let auto_ai = cfg.ai_subs && !target.turkish && !crate::backend::token().is_empty();
+    run_player(cfg, &url, &title, &subs, opts, cancel, &emit, sub_note, Some(filename), extra, auto_ai)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -180,6 +185,7 @@ fn run_player(
     note: String,
     filename: Option<String>,
     extra: Vec<String>,
+    auto_ai: bool,
 ) -> Result<Outcome, String> {
     emit(Event::Status("Oynatıcı açılıyor…".into()));
     let req = crate::player::PlayRequest {
@@ -211,6 +217,9 @@ fn run_player(
         ipc: run.ipc.clone(),
         embedded: req.wid.is_some(),
     });
+    if let (true, Some(ipc)) = (auto_ai, &run.ipc) {
+        start_ai_translation(cfg.backend(), ipc.clone(), subs.to_vec(), title.to_string(), opts.start.unwrap_or(0.0), true);
+    }
 
     let (mut pos, mut dur) = (None, None);
     let mut fs = false;
@@ -233,7 +242,7 @@ fn run_player(
             if let Some(v) = crate::player::query(ipc, props) {
                 if v[1].map(|x| x > 0.5).unwrap_or(false) {
                     crate::player::command(ipc, serde_json::json!(["set_property", "user-data/torbank/ai", 0]));
-                    start_ai_translation(cfg.backend(), ipc.clone(), subs.to_vec(), title.to_string());
+                    start_ai_translation(cfg.backend(), ipc.clone(), subs.to_vec(), title.to_string(), pos.unwrap_or(0.0), false);
                 }
                 let now_fs = v[0].map(|x| x > 0.5).unwrap_or(false);
                 if now_fs != fs {
@@ -269,36 +278,87 @@ fn run_player(
     })
 }
 
-/// Kütüphaneden doğrudan bir dosyayı oynat.
-/// "Türkçe (AI)": indirilen İngilizce altyazıyı sunucuda çevirip oynatıcıya ekler.
-fn start_ai_translation(backend: String, ipc: String, subs: Vec<std::path::PathBuf>, title: String) {
+/// "Türkçe (AI)": indirilen İngilizce altyazıyı sunucuda parça parça çevirip
+/// oynatıcıya ekler. Önce izlenen yerin çevresi çevrilir, dosya ilerledikçe yenilenir.
+fn start_ai_translation(backend: String, ipc: String, subs: Vec<std::path::PathBuf>, title: String, from: f64, auto: bool) {
     std::thread::spawn(move || {
+        // Oynatıcının IPC'si hazır olana kadar bekle
+        for _ in 0..60 {
+            if crate::player::query(&ipc, &["pid"]).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let cmd = |v: serde_json::Value| crate::player::command(&ipc, v);
         let state = |s: &str| {
-            crate::player::command(&ipc, serde_json::json!(["set_property", "user-data/torbank/ai_state", s]));
+            cmd(serde_json::json!(["set_property", "user-data/torbank/ai_state", s]));
         };
+        // Saate göre en iyi eşleşen (hash ile gelen) İngilizce altyazı listede önce gelir
         let src = subs.iter().find(|p| {
             let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            n.contains(".eng.") || n.contains(".en.")
+            (n.contains(".eng.") || n.contains(".en.")) && !n.contains("tr-ai")
         });
         let Some(src) = src else {
-            state("error:İngilizce altyazı yok");
+            if !auto {
+                state("error:İngilizce altyazı yok");
+            }
             return;
         };
         let Ok(text) = std::fs::read_to_string(src) else {
             state("error:dosya okunamadı");
             return;
         };
-        match crate::subs::translate_srt(&backend, &text, &title) {
-            Ok(tr) => {
-                let out = src.with_extension("tr-ai.srt");
-                if std::fs::write(&out, tr.as_bytes()).is_err() {
-                    state("error:kaydedilemedi");
-                    return;
+        state("working");
+        let out = src.with_extension("tr-ai.srt");
+        let path = out.display().to_string();
+        let track: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+        // Bu dosyadan eklenmiş altyazı izinin kimliği (sub-add'in bitmesini bekleyerek)
+        let find_id = |not: Option<i64>| -> Option<i64> {
+            for _ in 0..30 {
+                let list = crate::player::query_values(&ipc, &["track-list"]).and_then(|mut v| v.remove(0));
+                let id = list.as_ref().and_then(|l| l.as_array()).and_then(|a| {
+                    a.iter().find_map(|t| {
+                        let ext = t.get("external-filename").and_then(|x| x.as_str())?;
+                        let id = t.get("id").and_then(|x| x.as_i64())?;
+                        (t.get("type").and_then(|x| x.as_str()) == Some("sub") && ext == path && Some(id) != not).then_some(id)
+                    })
+                });
+                if id.is_some() {
+                    return id;
                 }
-                let path = out.display().to_string();
-                crate::player::command(&ipc, serde_json::json!(["sub-add", path, "select", "Türkçe (AI)", "tr"]));
-                state("");
+                std::thread::sleep(Duration::from_millis(100));
             }
+            None
+        };
+        let res = crate::subs::translate_progressive(&backend, &text, &title, from, |srt, done| {
+            if std::fs::write(&out, srt.as_bytes()).is_err() {
+                return;
+            }
+            let mut t = track.lock().unwrap();
+            match *t {
+                None => {
+                    cmd(serde_json::json!(["sub-add", path, "select", "Türkçe (AI)", "tr"]));
+                    if !done {
+                        cmd(serde_json::json!(["show-text", "Türkçe (AI) altyazı açıldı · çeviri sürüyor", 3000]));
+                    }
+                }
+                Some(old) => {
+                    // Önce yenisini ekle, sonra eskisini kaldır (altyazı bir an bile kaybolmasın)
+                    let sid = crate::player::query(&ipc, &["sid"]).and_then(|v| v[0]).map(|x| x as i64);
+                    let flag = if sid == Some(old) { "select" } else { "auto" };
+                    cmd(serde_json::json!(["sub-add", path, flag, "Türkçe (AI)", "tr"]));
+                    if let Some(new) = find_id(Some(old)) {
+                        cmd(serde_json::json!(["sub-remove", old]));
+                        *t = Some(new);
+                        return;
+                    }
+                }
+            }
+            let old = *t;
+            *t = find_id(old).or(old);
+        });
+        match res {
+            Ok(()) => state(""),
             Err(e) => {
                 let short: String = e.chars().take(40).collect();
                 state(&format!("error:{short}"));
@@ -307,6 +367,22 @@ fn start_ai_translation(backend: String, ipc: String, subs: Vec<std::path::PathB
     });
 }
 
+/// YouTube'daki resmi yayını oynat (Türk yapımları için).
+pub fn play_youtube(
+    cfg: &Config,
+    video: &crate::youtube::Video,
+    title: &str,
+    opts: PlayOptions,
+    cancel: Arc<AtomicBool>,
+    emit: impl Fn(Event),
+) -> Result<Outcome, String> {
+    emit(Event::Status("YouTube hazırlanıyor…".into()));
+    let mut extra = crate::youtube::mpv_args();
+    extra.push("--alang=tr,tur".into());
+    run_player(cfg, &video.url(), title, &[], opts, cancel, &emit, "YouTube".into(), None, extra, false)
+}
+
+/// Kütüphaneden doğrudan bir dosyayı oynat.
 pub fn play_file(
     tb: &TorBox,
     cfg: &Config,
@@ -319,7 +395,7 @@ pub fn play_file(
     emit(Event::Status("Akış linki alınıyor…".into()));
     let url = tb.stream_link(torrent_id, file.id)?;
     let name = base_name(file);
-    run_player(cfg, &url, &name, &[], opts, cancel, &emit, String::new(), Some(name.clone()), vec![])
+    run_player(cfg, &url, &name, &[], opts, cancel, &emit, String::new(), Some(name.clone()), vec![], false)
 }
 
 /// İndirme için: kaynağı TorBox'a ekler, hazır olmasını bekler ve dosyanın
@@ -366,7 +442,7 @@ pub fn play_local(
 ) -> Result<Outcome, String> {
     let url = path.to_string_lossy().to_string();
     let name = path.file_name().map(|n| n.to_string_lossy().to_string());
-    run_player(cfg, &url, title, subs, opts, cancel, &emit, String::new(), name, vec![])
+    run_player(cfg, &url, title, subs, opts, cancel, &emit, String::new(), name, vec![], false)
 }
 
 #[cfg(test)]
@@ -428,7 +504,7 @@ mod ai_tests {
         let backend = std::env::var("TORBANK_TEST_BACKEND").unwrap();
         let ipc = std::env::var("TORBANK_TEST_IPC").unwrap();
         let sub = std::path::PathBuf::from(std::env::var("TORBANK_TEST_SUB").unwrap());
-        super::start_ai_translation(backend, ipc.clone(), vec![sub], "Test".into());
+        super::start_ai_translation(backend, ipc.clone(), vec![sub], "Test".into(), 0.0, false);
         std::thread::sleep(std::time::Duration::from_secs(3));
         let tracks = crate::player::query(&ipc, &["track-list/count"]).unwrap();
         assert!(tracks[0].unwrap() >= 4.0, "{tracks:?}");

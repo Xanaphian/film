@@ -57,7 +57,7 @@ pub fn to_opt(segs: &[Segment]) -> Option<String> {
         return None;
     }
     let s: Vec<String> = segs.iter().map(|g| format!("{}:{:.1}-{:.1}", g.kind, g.start, g.end)).collect();
-    Some(format!("--script-opts=torbank-skip={}", s.join(",")))
+    Some(format!("--script-opts-append=torbank-skip={}", s.join(",")))
 }
 
 #[cfg(test)]
@@ -72,6 +72,6 @@ mod tests {
         .unwrap();
         let s = parse_aniskip(&v);
         assert_eq!(s.len(), 2);
-        assert_eq!(to_opt(&s).unwrap(), "--script-opts=torbank-skip=op:84.5-174.2,ed:1300.0-1390.0");
+        assert_eq!(to_opt(&s).unwrap(), "--script-opts-append=torbank-skip=op:84.5-174.2,ed:1300.0-1390.0");
     }
 }

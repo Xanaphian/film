@@ -9,6 +9,7 @@ mod http;
 mod play;
 mod player;
 mod skip;
+mod youtube;
 mod sources;
 mod sports;
 mod subs;

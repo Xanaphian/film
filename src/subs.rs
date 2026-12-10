@@ -160,6 +160,148 @@ pub fn translate_srt(backend: &str, srt: &str, title: &str) -> Result<String> {
     v.get("srt").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "boş cevap".into())
 }
 
+/// SRT satırı: zaman satırı, başlangıç saniyesi, metin.
+#[derive(Debug, Clone)]
+pub struct Cue {
+    pub time: String,
+    pub start: f64,
+    pub text: String,
+}
+
+pub fn parse_srt(srt: &str) -> Vec<Cue> {
+    static TIME: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}").unwrap()
+    });
+    let srt = srt.replace("\r\n", "\n").replace('\r', "\n");
+    let srt = srt.trim_start_matches('\u{feff}');
+    let mut out = Vec::new();
+    for block in srt.split("\n\n") {
+        let lines: Vec<&str> = block.lines().collect();
+        let Some(i) = lines.iter().take(3).position(|l| TIME.is_match(l)) else { continue };
+        let c = TIME.captures(lines[i]).unwrap();
+        let num = |k: usize| c[k].parse::<f64>().unwrap_or(0.0);
+        let ms = &c[4];
+        let start = num(1) * 3600.0 + num(2) * 60.0 + num(3) + num(4) / 10f64.powi(ms.len() as i32);
+        let text = lines[i + 1..].join("\n").trim().to_string();
+        out.push(Cue { time: lines[i].trim().to_string(), start, text });
+    }
+    out
+}
+
+pub fn write_srt(cues: &[Cue], texts: &[Option<String>]) -> String {
+    let mut s = String::new();
+    for (n, (c, t)) in cues.iter().zip(texts).enumerate() {
+        let body = t.as_deref().unwrap_or(&c.text);
+        s.push_str(&format!("{}\n{}\n{}\n\n", n + 1, c.time, body));
+    }
+    s
+}
+
+/// Bir parça satırı sunucuda çevirir (sunucu aynı parçayı önbellekten verir).
+fn translate_lines(backend: &str, lines: &[String], title: &str) -> Result<Vec<String>> {
+    let mut req = CLIENT
+        .post(format!("{backend}/api/ai/translate"))
+        .timeout(std::time::Duration::from_secs(120))
+        .json(&serde_json::json!({ "lines": lines, "title": title }));
+    let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::backend::token());
+    if !tok.is_empty() {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().map_err(|e| format!("sunucuya ulaşılamadı ({e})"))?;
+    let status = resp.status();
+    let v: Value = resp.json().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = v.get("error").and_then(Value::as_str).unwrap_or("bilinmeyen hata").to_string();
+        return Err(match status.as_u16() {
+            401 => "giriş yapmalısın".into(),
+            429 => "günlük çeviri sınırı doldu".into(),
+            _ => msg,
+        });
+    }
+    let out: Vec<String> = v
+        .get("lines")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
+        .unwrap_or_default();
+    if out.len() != lines.len() {
+        return Err("çeviri eksik geldi".into());
+    }
+    Ok(out)
+}
+
+/// Altyazıyı parça parça çevirir: önce izlenen yerin (`from` saniye) çevresi, sonra
+/// devamı, en son başı. Her ilerlemede o ana kadarki dosya `update` ile verilir
+/// (henüz çevrilmeyen satırlar İngilizce kalır). `done` = hepsi bitti mi.
+pub fn translate_progressive(
+    backend: &str,
+    srt: &str,
+    title: &str,
+    from: f64,
+    update: impl Fn(String, bool) + Sync,
+) -> Result<()> {
+    const CHUNK: usize = 40;
+    let cues = parse_srt(srt);
+    if cues.is_empty() {
+        return Err("altyazı okunamadı".into());
+    }
+    let chunks: Vec<std::ops::Range<usize>> =
+        (0..cues.len()).step_by(CHUNK).map(|i| i..(i + CHUNK).min(cues.len())).collect();
+    let first = chunks.iter().position(|r| cues[r.end - 1].start >= from - 5.0).unwrap_or(0);
+    let mut order: Vec<usize> = (first..chunks.len()).collect();
+    order.extend((0..first).rev());
+
+    let texts = std::sync::Mutex::new(vec![None::<String>; cues.len()]);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let finished = std::sync::atomic::AtomicUsize::new(0);
+    let error = std::sync::Mutex::new(None::<String>);
+    let total = order.len();
+    std::thread::scope(|sc| {
+        for _ in 0..4 {
+            sc.spawn(|| loop {
+                if error.lock().unwrap().is_some() {
+                    return;
+                }
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Some(&ci) = order.get(k) else { return };
+                let r = chunks[ci].clone();
+                let idx: Vec<usize> = r.clone().filter(|&i| !cues[i].text.trim().is_empty()).collect();
+                let lines: Vec<String> = idx.iter().map(|&i| cues[i].text.clone()).collect();
+                let res = if lines.is_empty() { Ok(vec![]) } else { translate_lines(backend, &lines, title) };
+                match res {
+                    Ok(tr) => {
+                        let snapshot = {
+                            let mut t = texts.lock().unwrap();
+                            for (&i, s) in idx.iter().zip(tr) {
+                                t[i] = Some(s);
+                            }
+                            let n = finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            // İlk parça hemen, sonra her 4 parçada bir ve sonunda dosyayı yenile
+                            (n == 1 || n % 4 == 0 || n == total).then(|| (write_srt(&cues, &t), n == total))
+                        };
+                        if let Some((s, done)) = snapshot {
+                            update(s, done);
+                        }
+                    }
+                    Err(e) => {
+                        *error.lock().unwrap() = Some(e);
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    match error.into_inner().unwrap() {
+        Some(e) if finished.load(std::sync::atomic::Ordering::SeqCst) == 0 => Err(e),
+        Some(e) => {
+            // Bir kısmı çevrildi: elde olanla devam
+            let t = texts.into_inner().unwrap();
+            update(write_srt(&cues, &t), true);
+            Err(e)
+        }
+        None => Ok(()),
+    }
+}
+
 /// Bozuk karakter işaretleri: UTF-8 baytları cp1252 sanılıp tekrar UTF-8'e
 /// çevrilince "Ã¼", "ÅŸ", "Ä±" gibi diziler oluşur.
 fn looks_mojibake(s: &str) -> bool {
@@ -217,6 +359,17 @@ pub fn fix_encoding(bytes: &[u8], lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_and_writes_srt() {
+        let srt = "1\r\n00:00:01,500 --> 00:00:03,000\r\nHello\r\nthere\r\n\r\n2\n00:01:00,000 --> 00:01:02,000\nBye\n";
+        let c = parse_srt(srt);
+        assert_eq!(c.len(), 2);
+        assert!((c[0].start - 1.5).abs() < 1e-9);
+        assert_eq!(c[0].text, "Hello\nthere");
+        let out = write_srt(&c, &[Some("Merhaba".into()), None]);
+        assert!(out.contains("1\n00:00:01,500 --> 00:00:03,000\nMerhaba\n") && out.contains("Bye"));
+    }
 
     #[test]
     fn moviehash_sums_words() {

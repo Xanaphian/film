@@ -95,6 +95,8 @@ pub struct Target {
     pub episode: Option<u32>,
     /// Anime için kitsu kimliği + bölüm (Torrentio yedeği)
     pub kitsu: Option<(String, u32)>,
+    /// Türk yapımı: yalnızca Türkçe sesli kaynaklar, AI altyazı gerekmez
+    pub turkish: bool,
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -291,6 +293,7 @@ pub fn meta(p: &Preview) -> Result<Meta> {
                     season: u(vid, "imdbSeason").or(Some(season)),
                     episode: u(vid, "imdbEpisode").or(Some(episode)),
                     kitsu: Some((kitsu_id, episode)),
+                    turkish: false,
                 }
             } else {
                 Target {
@@ -299,6 +302,7 @@ pub fn meta(p: &Preview) -> Result<Meta> {
                     season: Some(season),
                     episode: Some(episode),
                     kitsu: None,
+                    turkish: is_turkish_country(s(m, "country").as_deref()),
                 }
             };
             let overview = match vid.get("overview").or_else(|| vid.get("description")) {
@@ -377,6 +381,15 @@ pub fn meta(p: &Preview) -> Result<Meta> {
     })
 }
 
+/// Cinemeta "country" alanı Türkiye mi
+pub fn is_turkish_country(c: Option<&str>) -> bool {
+    c.map(|c| {
+        let c = c.to_lowercase();
+        c.contains("turkey") || c.contains("türkiye") || c.contains("turkiye")
+    })
+    .unwrap_or(false)
+}
+
 /// Film için kaynak hedefi.
 pub fn movie_target(m: &Meta) -> Target {
     Target {
@@ -389,5 +402,6 @@ pub fn movie_target(m: &Meta) -> Target {
         } else {
             None
         },
+        turkish: is_turkish_country(m.country.as_deref()),
     }
 }

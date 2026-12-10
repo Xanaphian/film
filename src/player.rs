@@ -69,6 +69,14 @@ fn input_conf() -> Option<PathBuf> {
     std::fs::write(&p, conf).ok().map(|_| p)
 }
 
+/// Altyazıyı sese göre otomatik eşitleyen betik.
+const SYNC_LUA: &str = include_str!("../assets/torbank-sync.lua");
+
+fn sync_script() -> Option<PathBuf> {
+    let p = std::env::temp_dir().join("torbank_sync.lua");
+    std::fs::write(&p, SYNC_LUA).ok().map(|_| p)
+}
+
 fn osc_script() -> Option<PathBuf> {
     let p = std::env::temp_dir().join("torbank-osc.lua");
     std::fs::write(&p, OSC_LUA).ok().map(|_| p)
@@ -100,6 +108,9 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
             .arg(format!("--input-ipc-server={ipc}"))
             .arg(format!("--log-file={}", std::env::temp_dir().join("torbank-mpv.log").display()));
         if let Some(sc) = osc_script() {
+            c.arg(format!("--script={}", sc.display()));
+        }
+        if let Some(sc) = sync_script() {
             c.arg(format!("--script={}", sc.display()));
         }
         if let Some(conf) = input_conf() {
@@ -163,6 +174,12 @@ fn hide_console(_c: &mut Command) {}
 
 /// mpv'ye JSON IPC ile özellik sorar (time-pos, duration...).
 pub fn query(ipc: &str, props: &[&str]) -> Option<Vec<Option<f64>>> {
+    let v = query_values(ipc, props)?;
+    Some(v.into_iter().map(|x| x.and_then(|d| d.as_f64())).collect())
+}
+
+/// Özellikleri ham JSON değeri olarak sorar (track-list gibi).
+pub fn query_values(ipc: &str, props: &[&str]) -> Option<Vec<Option<serde_json::Value>>> {
     use std::io::{BufRead, BufReader, Write};
     #[cfg(windows)]
     let stream = std::fs::OpenOptions::new().read(true).write(true).open(ipc).ok()?;
@@ -191,7 +208,7 @@ pub fn query(ipc: &str, props: &[&str]) -> Option<Vec<Option<f64>>> {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         let Some(id) = v.get("request_id").and_then(|x| x.as_u64()) else { continue };
         if id >= 1 && (id as usize) <= props.len() {
-            out[id as usize - 1] = v.get("data").and_then(|d| d.as_f64());
+            out[id as usize - 1] = v.get("data").cloned();
             got += 1;
             if got == props.len() {
                 break;
@@ -314,7 +331,6 @@ impl Remote {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         std::thread::spawn(move || {
-            use std::io::{Read, Write};
             let mut stream = None;
             for _ in 0..40 {
                 #[cfg(windows)]
@@ -327,24 +343,8 @@ impl Remote {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            let Some(mut w) = stream else { return };
-            // mpv'nin cevaplarını boşalt (yoksa boru dolabilir)
-            if let Ok(mut r) = w.try_clone() {
-                std::thread::spawn(move || {
-                    let mut buf = [0u8; 4096];
-                    while let Ok(n) = r.read(&mut buf) {
-                        if n == 0 {
-                            break;
-                        }
-                    }
-                });
-            }
-            while let Ok(line) = rx.recv() {
-                if w.write_all(line.as_bytes()).is_err() {
-                    break;
-                }
-                let _ = w.flush();
-            }
+            let Some(w) = stream else { return };
+            pump(w, rx);
         });
         #[cfg(windows)]
         if let Some(h) = wid {
@@ -374,6 +374,85 @@ impl Remote {
     }
 }
 
+/// Komutları yazar, mpv'nin cevaplarını boşaltır.
+///
+/// Windows'ta adlandırılmış boru eşzamanlı (overlapped olmayan) açıldığından
+/// aynı tutamaçta bekleyen bir okuma, yazmaları da kilitler. Bu yüzden ayrı bir
+/// okuma iş parçacığı yerine tek iş parçacığında, yalnızca veri varken okuruz.
+#[cfg(windows)]
+fn pump(mut w: std::fs::File, rx: std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::mpsc::RecvTimeoutError;
+    let drain = |f: &mut std::fs::File| -> bool {
+        let mut buf = [0u8; 8192];
+        loop {
+            let mut avail: u32 = 0;
+            let ok = unsafe {
+                windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                    f.as_raw_handle() as _,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut avail,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return false;
+            }
+            if avail == 0 {
+                return true;
+            }
+            let n = (avail as usize).min(buf.len());
+            if f.read(&mut buf[..n]).map(|r| r == 0).unwrap_or(true) {
+                return false;
+            }
+        }
+    };
+    // Olay bildirimlerini kapat: borudan yalnızca cevaplar gelsin
+    let _ = w.write_all(cmd_line(serde_json::json!(["disable_event", "all"])).as_bytes());
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(mut line) => {
+                // Biriken komutları tek seferde yaz (fare hareketleri)
+                while let Ok(more) = rx.try_recv() {
+                    line.push_str(&more);
+                }
+                if w.write_all(line.as_bytes()).is_err() {
+                    return;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if !drain(&mut w) {
+            return;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn pump(mut w: std::os::unix::net::UnixStream, rx: std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    if let Ok(mut r) = w.try_clone() {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = r.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+    }
+    while let Ok(line) = rx.recv() {
+        if w.write_all(line.as_bytes()).is_err() {
+            break;
+        }
+        let _ = w.flush();
+    }
+}
+
 fn cmd_line(cmd: serde_json::Value) -> String {
     let mut s = serde_json::json!({ "command": cmd }).to_string();
     s.push('\n');
@@ -390,7 +469,7 @@ mod win_input {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GA_ROOT};
 
     const KEYS: &[(u16, &str, bool)] = &[
         (VK_SPACE, "SPACE", false),
@@ -418,7 +497,10 @@ mod win_input {
         let send = |v: serde_json::Value| tx.send(cmd_line(v)).is_ok();
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(15));
-            let fg = unsafe { GetForegroundWindow() } == hwnd;
+            let fg = unsafe {
+                let f = GetForegroundWindow();
+                f == hwnd || (!f.is_null() && GetAncestor(f, GA_ROOT) == GetAncestor(hwnd, GA_ROOT))
+            };
             let mut pt = POINT { x: 0, y: 0 };
             let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             let inside = unsafe {
