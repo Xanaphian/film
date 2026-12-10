@@ -159,20 +159,87 @@ pub fn fetch(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHin
     };
     // Zamanlaması güvenilir referans: videoyla aynı kopyanın altyazısı (dil fark etmez)
     let referans = hizalama_referansi(&all, hint, &indir);
+    // Her dilden bir yedekle aday seç (bozuk/yarım dosya çıkarsa yerine geçer);
+    // indirme ve hizalama paralel
+    let langs: Vec<String> = langs.iter().map(|l| l.trim().to_lowercase()).collect();
+    // OpenSubtitles.com'un günlük indirme hakkı az: yalnız videoyla aynı kopyanın
+    // altyazısıysa ya da o dilde başka kaynaktan yeterli altyazı yoksa kullanılır
+    let adaylar: Vec<&Sub> = langs
+        .iter()
+        .flat_map(|l| {
+            let dil: Vec<&Sub> = all.iter().filter(|s| s.lang.to_lowercase() == *l).collect();
+            let diger = dil.iter().filter(|s| !s.url.starts_with("osc:")).count();
+            dil.into_iter()
+                .filter(move |s| !s.url.starts_with("osc:") || s.uyum(hint) >= 100 || diger < per_lang)
+                .take(per_lang + 1)
+        })
+        .collect();
+    let hazir: Vec<Option<String>> = std::thread::scope(|sc| {
+        let isler: Vec<_> = adaylar
+            .iter()
+            .map(|sub| {
+                let (indir, referans) = (&indir, &referans);
+                sc.spawn(move || {
+                    let text = temizle(&indir(sub)?);
+                    if parse_srt(&text).len() < 40 {
+                        return None; // yarım ya da bozuk dosya
+                    }
+                    match referans.as_ref().filter(|_| sub.uyum(hint) < 100) {
+                        Some(r) => Some(hizala_metin(r, &text).unwrap_or(text)),
+                        None => Some(text),
+                    }
+                })
+            })
+            .collect();
+        isler.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
     let mut out = Vec::new();
-    for lang in langs {
-        let lang = lang.trim().to_lowercase();
-        for (i, sub) in all.iter().filter(|s| s.lang.to_lowercase() == lang).take(per_lang).enumerate() {
-            let Some(mut text) = indir(sub) else { continue };
-            if let Some(r) = referans.as_ref().filter(|_| sub.uyum(hint) < 100) {
-                if let Some(h) = hizala_metin(r, &text) {
-                    text = h;
-                }
+    let mut gorulen = std::collections::HashSet::new();
+    for lang in &langs {
+        let mut i = 0;
+        for (sub, text) in adaylar.iter().zip(&hazir) {
+            let Some(text) = text else { continue };
+            if sub.lang.to_lowercase() != *lang || i >= per_lang {
+                continue;
             }
-            out.push((format!("{tag}.{lang}.{i}.srt"), text));
+            // aynı altyazı iki kaynaktan (ya da Türkçe karakterli/karaktersiz) gelmiş
+            // olabilir: zamanlamaları aynıysa aynıdır
+            let ozet: String = parse_srt(text).iter().take(60).map(|c| format!("{:.1},", c.start)).collect();
+            if !gorulen.insert(ozet) {
+                continue;
+            }
+            out.push((format!("{tag}.{lang}.{i}.srt"), text.clone()));
+            i += 1;
         }
     }
     Ok(out)
+}
+
+/// Altyazı sitelerinin başa/sona eklediği reklam satırlarını çıkarır.
+pub fn temizle(srt: &str) -> String {
+    const REKLAM: [&str; 9] =
+        ["opensubtitles", "subtitles.org", "osdb.link", "subdl", "subscene", "addic7ed", "yts.", "www.", "http"];
+    let norm = srt.replace("\r\n", "\n").replace('\r', "\n");
+    let bloklar: Vec<&str> = norm.trim_start_matches('\u{feff}').split("\n\n").filter(|b| !b.trim().is_empty()).collect();
+    let n = bloklar.len();
+    let mut out = String::new();
+    let mut no = 0;
+    for (k, b) in bloklar.iter().enumerate() {
+        let alt = b.to_lowercase();
+        // yalnızca ilk ve son birkaç satırda: filmin içinde geçen adresleri silme
+        if (k < 3 || k + 3 >= n) && REKLAM.iter().any(|r| alt.contains(r)) {
+            continue;
+        }
+        let satirlar: Vec<&str> = b.lines().collect();
+        let Some(i) = satirlar.iter().take(3).position(|l| l.contains("-->")) else { continue };
+        no += 1;
+        out.push_str(&format!("{no}\n{}\n\n", satirlar[i..].join("\n")));
+    }
+    if no == 0 {
+        srt.to_string()
+    } else {
+        out
+    }
 }
 
 /// SubDL ve OpenSubtitles.com (yalnız sunucu çekirdeğinde, anahtar varsa), paralel.
@@ -469,6 +536,15 @@ pub fn fix_encoding(bytes: &[u8], lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_ads() {
+        let srt = "1\r\n00:00:01,000 --> 00:00:03,000\r\nSubtitles.org ile bugün bağlantı kurun\r\n\r\n2\r\n00:00:05,000 --> 00:00:06,000\r\nwww.site.com adresine bak\r\n\r\n3\n00:00:10,000 --> 00:00:11,000\nMerhaba\n\n4\n00:00:12,000 --> 00:00:13,000\nNasılsın\n\n5\n00:00:14,000 --> 00:00:15,000\nİyiyim\n\n6\n00:00:16,000 --> 00:00:17,000\nGüle güle\n\n7\n00:00:18,000 --> 00:00:19,000\nopensubtitles.org\n";
+        let t = temizle(srt);
+        assert!(!t.to_lowercase().contains("subtitles.org") && !t.contains("www."), "{t}");
+        assert!(t.starts_with("1\n00:00:10,000 --> 00:00:11,000\nMerhaba"), "{t}");
+        assert_eq!(parse_srt(&t).len(), 4);
+    }
 
     #[test]
     fn parses_and_writes_srt() {

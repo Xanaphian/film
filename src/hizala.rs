@@ -126,7 +126,7 @@ pub fn hizala(referans: &str, srt: &str) -> Option<Sonuc> {
         .collect();
     let sonra = ortusme(&ref_, &yeni);
     // belirgin iyileşme yoksa (zaten oturuyorsa ya da referansla ilgisizse) dokunma
-    if sonra < 0.45 || sonra < once + 0.05 {
+    if sonra < 0.7 || sonra < once + 0.05 {
         return None;
     }
     for (x, sp) in s.iter_mut().zip(&yeni) {

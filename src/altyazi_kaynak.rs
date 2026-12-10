@@ -220,6 +220,14 @@ fn osc_indir(id: i64) -> Option<Vec<u8>> {
         return Some(b);
     }
     let key = anahtar("OPENSUBTITLES_API_KEY")?;
+    // API saniyede bir indirme isteği kabul ediyor: istekleri sıraya koy
+    static SIRA: Lazy<Mutex<Option<Instant>>> = Lazy::new(|| Mutex::new(None));
+    let mut son = SIRA.lock().ok()?;
+    if let Some(t) = *son {
+        let bekle = Duration::from_millis(1100).saturating_sub(t.elapsed());
+        std::thread::sleep(bekle);
+    }
+    *son = Some(Instant::now());
     let (jeton, taban) = osc_jeton(&key).map(|(j, b)| (Some(j), b)).unwrap_or((None, OSC.into()));
     let mut req = CLIENT
         .post(format!("{taban}/download"))
