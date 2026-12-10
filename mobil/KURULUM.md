@@ -3,32 +3,31 @@
 Uygulama bilgisayarında derlenmez, GitHub Actions'ta derlenir. Telefon ve
 tablet için aynı APK kullanılır.
 
-## 1. APK'yı indir
+## 1. APK'yı indir (telefondan)
 
-1. Tarayıcıda şu sayfayı aç (GitHub'a giriş yapmış olman gerekir):
-   https://github.com/Xanaphian/film/actions/workflows/mobil.yml
-2. Listede en üstteki **yeşil tikli** çalıştırmaya tıkla.
-3. Sayfanın en altındaki **Artifacts** bölümünde **WatchNaphian-android**'e
-   tıkla. Bir `.zip` dosyası iner.
-4. Zip'i aç. İçinde üç APK var:
-   - `WatchNaphian-arm64-v8a.apk`: **bunu kullan.** 2017 sonrası neredeyse
-     bütün telefon ve tabletler için.
-   - `WatchNaphian-armeabi-v7a.apk`: yalnızca çok eski 32 bit cihazlar için.
-   - `WatchNaphian-x86_64.apk`: Android emülatörü ya da Chromebook için.
+Telefonun tarayıcısında şu bağlantıya dokun:
 
-## 2. Telefona aktar
+**https://film.xanaphian.com/indir/WatchNaphian.apk**
 
-Şu yollardan biri:
+Dosya doğrudan iner (yaklaşık 31 MB). Bütün güncel telefon ve tabletler
+için budur. Çok eski 32 bit bir cihazda kurulmazsa şunu dene:
+https://film.xanaphian.com/indir/WatchNaphian-armeabi-v7a.apk
 
-- Telefonu USB kabloyla bilgisayara bağla, telefonda "Dosya aktarımı"nı seç,
-  APK'yı telefonun **İndirilenler (Download)** klasörüne kopyala.
-- Ya da APK'yı kendine e-postayla, Telegram'la veya Google Drive'la gönder ve
-  telefonda indir.
+Bağlantıyı telefona kendine mesajla da gönderebilirsin.
+
+<details><summary>Bilgisayardan indirmek istersen (GitHub)</summary>
+
+https://github.com/Xanaphian/film/actions/workflows/mobil.yml sayfasında en
+üstteki yeşil tikli çalıştırmayı aç, en alttaki **WatchNaphian-android**
+zip'ini indir (GitHub'a giriş gerekir). İçindeki
+`WatchNaphian-arm64-v8a.apk`'yı USB kabloyla telefonun **İndirilenler**
+klasörüne kopyala.
+</details>
 
 ## 3. Kur
 
 1. Telefonda **Dosyalar** uygulamasını aç, **İndirilenler**'e gir.
-2. `WatchNaphian-arm64-v8a.apk`'ya dokun.
+2. `WatchNaphian.apk`'ya dokun.
 3. "Bu kaynaktan uygulama yüklenmesine izin verilmiyor" uyarısı çıkarsa:
    **Ayarlar**'a dokun, **Bu kaynağa izin ver**'i aç, geri dön.
 4. **Yükle**'ye dokun.
@@ -48,7 +47,7 @@ telefonda "Kaldığın yerden devam et" satırında çıkar.
 
 ## Güncelleme
 
-Yeni APK'yı aynı şekilde indirip kur. Uygulama silinmeden üstüne kurulur.
+Yeni APK'yı aynı bağlantıdan indirip kur. Uygulama silinmeden üstüne kurulur.
 
 Bir kez "Uygulama yüklenmedi" hatası alırsan eski sürümü sil, yenisini kur.
 Bu yalnızca imza anahtarı değiştiğinde olur (ör. aşağıdaki imza anahtarı
