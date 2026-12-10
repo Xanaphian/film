@@ -3,11 +3,13 @@
 //! oynatıcı, videonun bölüm (chapter) adlarından bulur.
 
 use crate::http::get_json;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
-    pub kind: &'static str,
+    #[serde(deserialize_with = "crate::http::sabit::tek")]
+    pub kind: crate::http::Sabit,
     pub start: f64,
     pub end: f64,
 }
@@ -44,6 +46,9 @@ pub fn parse_aniskip(v: &Value) -> Vec<Segment> {
 }
 
 pub fn anime(kitsu: &str, episode: u32) -> Vec<Segment> {
+    if crate::uzak::etkin() {
+        return crate::uzak::cagir("atla/anime", json!({ "kitsu": kitsu, "episode": episode })).unwrap_or_default();
+    }
     let Some(mal) = mal_id(kitsu) else { return vec![] };
     let url = format!(
         "https://api.aniskip.com/v2/skip-times/{mal}/{episode}?types[]=op&types[]=ed&types[]=recap&types[]=mixed-op&types[]=mixed-ed&episodeLength=0"

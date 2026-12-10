@@ -380,7 +380,7 @@ impl App {
         crate::backend::set_base(&cfg);
         let (tx, rx) = channel();
         let img_tx = spawn_image_pool(tx.clone());
-        let page = if cfg.effective_key().is_empty() { Page::Settings } else { Page::Home };
+        let page = Page::Home;
         tmdb::set_key(&cfg.tmdb_key);
         Self {
             key_input: cfg.api_key.clone(),
@@ -911,7 +911,9 @@ impl App {
                                 }
                             }
                             Event::Fullscreen(on) => {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+                                // oynatıcının tam ekranından çıkınca uygulamanın kendi
+                                // pencere moduna dön (pencereli tam ekransa öyle kalır)
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on || window_full()));
                             }
                         }
                     }
@@ -1113,13 +1115,13 @@ impl App {
     fn nav(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
         // Üst çubuğun boş yerleri pencereyi taşır (çift tık: büyüt/küçült)
         let ctx = ui.ctx().clone();
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let maximized = window_full();
         let top = ui.max_rect().min;
         let drag_rect = egui::Rect::from_min_size(top, Vec2::new(ui.max_rect().width(), 62.0));
         let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
         if drag.double_clicked() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-        } else if drag.drag_started() {
+            toggle_window_full(&ctx);
+        } else if drag.drag_started() && !maximized {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         ui.add_space(14.0);
@@ -1450,11 +1452,7 @@ impl App {
                 );
                 ui.add_space(12.0);
                 ui.label(RichText::new("TMDB API anahtarı").font(t::fm(14.0)));
-                let hint = if tmdb::EMBEDDED_KEY.is_some_and(|k| !k.trim().is_empty()) {
-                    "Oyuncular, yorumlar ve orijinal isimler için. Boş bırakırsan uygulamanınki kullanılır."
-                } else {
-                    "Oyuncular, yorumlar ve orijinal isimler için: themoviedb.org → Ayarlar → API"
-                };
+                let hint = "Oyuncular, yorumlar ve orijinal isimler için. Boş bırakırsan Watch Naphian sunucusu kullanılır.";
                 ui.label(RichText::new(hint).font(t::f(12.0)).color(t::TEXT_FAINT));
                 ui.add_space(6.0);
                 ui.add(egui::TextEdit::singleline(tmdb_input).password(true).margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
@@ -1620,6 +1618,21 @@ impl App {
     }
 }
 
+/// Uygulamanın pencere modu: true = pencereli tam ekran (kenarlıksız, görev
+/// çubuğunun da üstünde), false = normal pencere. Açılışta tam ekran.
+static WINDOW_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn window_full() -> bool {
+    WINDOW_FULL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Büyüt düğmesi / üst çubuğa çift tık: pencereli tam ekran ↔ normal pencere
+fn toggle_window_full(ctx: &egui::Context) {
+    let on = !window_full();
+    WINDOW_FULL.store(on, std::sync::atomic::Ordering::Relaxed);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+}
+
 /// Küçült / büyüt / kapat (sağdan sola eklenir)
 fn window_buttons(ui: &mut Ui, ctx: &egui::Context, maximized: bool) {
     #[derive(Clone, Copy)]
@@ -1665,7 +1678,7 @@ fn window_buttons(ui: &mut Ui, ctx: &egui::Context, maximized: bool) {
         if r.clicked() {
             match b {
                 B::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                B::Max => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                B::Max => toggle_window_full(ctx),
                 B::Min => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             }
         }
@@ -1834,13 +1847,6 @@ impl eframe::App for App {
                 let under = self.detail.is_some() || matches!(self.page, Page::Home | Page::Person(_));
                 if !under {
                     ui.add_space(self.nav_h);
-                }
-                if self.cfg.effective_key().is_empty() && self.page != Page::Settings {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(PAD);
-                        ui.label(RichText::new("TorBox API anahtarı ayarlanmamış. Ayarlar'dan ekleyin.").color(t::READY_FG));
-                    });
                 }
                 if self.detail.is_some() {
                     self.detail_view(ui, &mut acts);

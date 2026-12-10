@@ -2,14 +2,15 @@
 //! (ikisi de Stremio'nun herkese açık, anahtarsız meta servisleri).
 
 use crate::http::{get_json, Result};
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 /// Geliştirme/test için adresler ortam değişkeniyle değiştirilebilir.
 fn env_or(key: &str, default: &'static str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Kind {
     Movie,
     Series,
@@ -42,7 +43,7 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preview {
     pub id: String,
     pub kind: Kind,
@@ -57,7 +58,7 @@ pub struct Preview {
     pub genres: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Episode {
     pub season: u32,
     pub episode: u32,
@@ -68,7 +69,7 @@ pub struct Episode {
     pub target: Target,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meta {
     pub preview: Preview,
     pub logo: Option<String>,
@@ -87,7 +88,7 @@ pub struct Meta {
 }
 
 /// "Neyi izliyoruz?" Kaynak ve altyazı aramasında kullanılır.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Target {
     pub title: String,
     pub imdb: Option<String>,
@@ -156,7 +157,7 @@ fn parse_previews(v: &Value, kind: Kind) -> Vec<Preview> {
 }
 
 /// Bir satırın içerik kaynağı.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Src {
     /// En çok izlenenler / popüler
     Top,
@@ -189,6 +190,9 @@ fn extra(parts: &[String]) -> String {
 /// Sayfalı katalog: `skip` o ana kadar yüklenmiş öğe sayısı.
 /// Boş liste dönerse listenin sonuna gelinmiştir.
 pub fn feed(kind: Kind, src: &Src, skip: usize) -> Result<Vec<Preview>> {
+    if crate::uzak::etkin() {
+        return crate::uzak::cagir("katalog/feed", json!({ "kind": kind, "src": src, "skip": skip }));
+    }
     let (host, t) = base(kind);
     let url = match (kind, src) {
         (_, Src::Search(q)) => {
@@ -223,6 +227,9 @@ pub fn feed(kind: Kind, src: &Src, skip: usize) -> Result<Vec<Preview>> {
 
 /// Popüler liste ya da arama sonucu.
 pub fn catalog(kind: Kind, query: &str) -> Result<Vec<Preview>> {
+    if crate::uzak::etkin() {
+        return crate::uzak::cagir("katalog/catalog", json!({ "kind": kind, "query": query }));
+    }
     let (host, t) = base(kind);
     let q = query.trim();
     let url = match (kind, q.is_empty()) {
@@ -248,6 +255,9 @@ fn resolve_tmdb(p: &Preview) -> Result<Preview> {
 }
 
 pub fn meta(p: &Preview) -> Result<Meta> {
+    if crate::uzak::etkin() {
+        return crate::uzak::cagir("katalog/meta", json!({ "preview": p }));
+    }
     if p.id.starts_with("tmdb:") {
         let resolved = resolve_tmdb(p)?;
         let mut m = meta(&resolved)?;

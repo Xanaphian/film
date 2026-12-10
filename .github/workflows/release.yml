@@ -61,11 +61,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      # Ortak TorBox / TMDB anahtarları artık exe'ye gömülmez: yalnızca
+      # sunucudaki /etc/naphian.env içinde durur (server/deploy.sh).
       - run: cargo build --release --target ${{ matrix.target }}
-        env:
-          # Varsayılan TorBox anahtarı repoda değil, Actions gizli değişkeninde
-          TORBANK_DEFAULT_KEY: ${{ secrets.TORBANK_DEFAULT_KEY }}
-          TORBANK_TMDB_KEY: ${{ secrets.TORBANK_TMDB_KEY }}
       - name: Dosyayı adlandır
         shell: bash
         run: cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${{ matrix.asset }}"

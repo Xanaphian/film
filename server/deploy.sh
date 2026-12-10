@@ -4,6 +4,11 @@
 #   ANTHROPIC_API_KEY=... ACCESS_PASSWORD=... bash deploy.sh          # ilk kurulum
 #   bash deploy.sh                                                     # güncelleme
 # İsteğe bağlı: BRANCH=main DOMAIN=ornek.com
+#
+# Sunucu çekirdeği (naphian-cekirdek, Rust) burada derlenir ve ayrı servis olarak
+# 127.0.0.1:8081'de çalışır. Ortak anahtarlar /etc/naphian.env içinde:
+#   TORBOX_API_KEY=...   TMDB_API_KEY=...
+# (repoda ve uygulama exe'sinde bulunmaz).
 set -euo pipefail
 BRANCH="${BRANCH:-main}"
 REPO="https://github.com/xanaphian/film.git"
@@ -20,6 +25,8 @@ if [ "$PROXY" = nginx ]; then
 else
   apt-get install -y -q python3-venv python3-pip git curl caddy
 fi
+# çekirdeği derlemek için (yt-dlp imza çözümü için de node)
+apt-get install -y -q build-essential pkg-config libssl-dev nodejs
 id naphian >/dev/null 2>&1 || useradd --system --home /opt/naphian --shell /usr/sbin/nologin naphian
 mkdir -p /opt/naphian /var/lib/naphian
 if [ -d /opt/naphian/src/.git ]; then
@@ -31,6 +38,8 @@ fi
 [ -d /opt/naphian/venv ] || python3 -m venv /opt/naphian/venv
 /opt/naphian/venv/bin/pip install -q --upgrade pip
 /opt/naphian/venv/bin/pip install -q -r /opt/naphian/src/server/requirements.txt
+# YouTube sık değişir: yt-dlp her güncellemede en son sürüme çekilir
+/opt/naphian/venv/bin/pip install -q --upgrade "yt-dlp[default]"
 
 if [ ! -f "$ENV_FILE" ]; then
   : "${ANTHROPIC_API_KEY:?ilk kurulumda ANTHROPIC_API_KEY gerekli}"
@@ -91,6 +100,28 @@ NGINX
     certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
     nginx -t && systemctl reload nginx
   fi
+  # YouTube akışı (/api/youtube/akis/): nginx ara belleğe almadan, uzun süre açık aktarsın
+  if ! grep -q "api/youtube/akis" "$SITE"; then
+    cp "$SITE" "$SITE.yedek"
+    python3 - "$SITE" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+blok = """    location /api/youtube/akis/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header Range $http_range;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+"""
+s = s.replace("    location / {", blok + "    location / {")
+open(p, "w").write(s)
+PY
+    if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
+  fi
 else
   cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {
@@ -109,9 +140,41 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp
 fi
 
+# ---- sunucu çekirdeği: derle, kur, servis
+if [ ! -x /root/.cargo/bin/cargo ]; then
+  curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+fi
+/root/.cargo/bin/rustup update -q stable >/dev/null 2>&1 || true
+mkdir -p /opt/naphian/bin
+CARGO_TARGET_DIR=/opt/naphian/target /root/.cargo/bin/cargo build -q --release \
+  --manifest-path /opt/naphian/src/Cargo.toml --bin naphian-cekirdek --no-default-features --features sunucu
+install -m 755 /opt/naphian/target/release/naphian-cekirdek /opt/naphian/bin/naphian-cekirdek
+
+cat > /etc/systemd/system/naphian-cekirdek.service <<UNIT
+[Unit]
+Description=Watch Naphian sunucu çekirdeği
+After=network.target
+
+[Service]
+User=naphian
+EnvironmentFile=$ENV_FILE
+ExecStart=/opt/naphian/bin/naphian-cekirdek
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
 systemctl daemon-reload
+systemctl enable -q --now naphian-cekirdek
+systemctl restart naphian-cekirdek
 systemctl enable -q --now naphian
 systemctl restart naphian
 sleep 4
 curl -s "http://127.0.0.1:8080/api/health" && echo
+curl -s "http://127.0.0.1:8081/saglik" && echo
 echo "Hazır: https://$DOMAIN"

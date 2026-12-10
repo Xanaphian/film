@@ -46,18 +46,20 @@ cargo run --release
 
 Linux'ta derleme için: `libssl-dev libxkbcommon-dev libgl1-mesa-dev` paketleri gerekir.
 
-## TorBox API anahtarı (gizli!)
+## Sunucu ve anahtarlar
 
-Anahtar **asla koda veya repoya yazılmaz**. Resmi sürümler derlenirken GitHub Actions gizli değişkeni `TORBANK_DEFAULT_KEY` içindeki anahtar programa gömülür (kullanıcı kendi anahtarını girmezse bu kullanılır). Kendi anahtarınızı üç yoldan biriyle verebilirsiniz:
+Uygulama (ve ileride telefon, tablet, TV uygulamaları) yalnızca Watch Naphian sunucusuyla konuşur. TorBox, TMDB, kaynak bulma ve kalite sıralaması, altyazı (kodlama düzeltmesiyle), intro geçme, spor, katalog ve YouTube işleri sunucuda yapılır:
 
-- **Uygulama içinden**: *Ayarlar* sekmesi → anahtarı yapıştırın → *Kaydet*. Anahtar işletim sisteminizin kullanıcı ayar klasörüne kaydedilir (repo dışında):
+- `server/app.py` (FastAPI): hesap, profil, sosyal, yapay zekâ ve oturum kontrolü; `/api/cekirdek/*` isteklerini çekirdeğe aktarır.
+- `src/cekirdek.rs` (`naphian-cekirdek`, Rust): uygulamayla **aynı modülleri** (catalog, tmdb, torbox, sources, subs, skip, spor) anahtarlarla çalıştırır. Derleme: `cargo build --release --bin naphian-cekirdek --no-default-features --features sunucu`.
+- `server/youtube.py`: YouTube araması ve akışı (yt-dlp sunucuda; görüntü sunucudan akar).
+
+Ortak anahtarlar **asla koda, repoya ya da exe'ye yazılmaz**; yalnızca sunucudaki `/etc/naphian.env` dosyasındadır (`TORBOX_API_KEY`, `TMDB_API_KEY`). Kurulum ve güncelleme: `server/deploy.sh`.
+
+Kullanıcı *Ayarlar*'dan kendi TorBox ya da TMDB anahtarını girerse o işler doğrudan kendi hesabıyla yapılır. Anahtar işletim sisteminin kullanıcı ayar klasörüne kaydedilir (repo dışında):
   - Windows: `%APPDATA%\torbank\torbank\config\config.toml`
   - macOS: `~/Library/Application Support/app.torbank.torbank/config.toml`
   - Linux: `~/.config/torbank/config.toml`
-- **Ortam değişkeni**: `TORBOX_API_KEY=... cargo run --release`
-- **.env dosyası**: `.env.example` dosyasını `.env` olarak kopyalayıp anahtarı yazın. `.env` ve `config.toml` `.gitignore`'dadır.
-
-Anahtarınız bir yerde paylaşıldıysa TorBox panelinden (Settings → API) yenilemeniz önerilir.
 
 ## Notlar
 

@@ -1,31 +1,38 @@
 //! TMDB (themoviedb.org): oyuncular, oyuncu sayfaları, yorumlar, fragman,
-//! orijinal isimler ve Türk yapımları. Anahtar derlemede GitHub gizli
-//! değişkeninden (TORBANK_TMDB_KEY) gömülür ya da Ayarlar'dan girilir.
-//! Anahtar yoksa bu özellikler sessizce kapanır, uygulamanın geri kalanı çalışır.
+//! orijinal isimler ve Türk yapımları. Ortak anahtar yalnızca sunucuda durur
+//! (TMDB_API_KEY); uygulama bu işleri sunucu çekirdeğine sorar. Kullanıcı
+//! Ayarlar'dan kendi anahtarını girerse doğrudan TMDB'ye gidilir.
 
 use crate::catalog::{Kind, Preview};
 use crate::http::{Result, CLIENT};
 use once_cell::sync::Lazy;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::sync::RwLock;
 
 const API: &str = "https://api.themoviedb.org/3";
 pub const IMG: &str = "https://image.tmdb.org/t/p";
 
-pub const EMBEDDED_KEY: Option<&str> = option_env!("TORBANK_TMDB_KEY");
+static KEY: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(String::new()));
 
-static KEY: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(EMBEDDED_KEY.unwrap_or("").trim().to_string()));
-
-/// Kullanıcının girdiği anahtar (boşsa gömülü olan kullanılır).
-pub fn set_key(user: &str) {
-    let k = if user.trim().is_empty() { EMBEDDED_KEY.unwrap_or("").trim() } else { user.trim() };
+/// Kullanıcının girdiği anahtar (uygulamada) ya da sunucunun anahtarı (çekirdekte).
+pub fn set_key(key: &str) {
     if let Ok(mut w) = KEY.write() {
-        *w = k.to_string();
+        *w = key.trim().to_string();
     }
 }
 
-pub fn enabled() -> bool {
+fn own_key() -> bool {
     KEY.read().map(|k| !k.is_empty()).unwrap_or(false)
+}
+
+/// Uygulamada anahtar yoksa TMDB işleri sunucuda yapılır.
+fn uzak() -> bool {
+    crate::uzak::etkin() && !own_key()
+}
+
+pub fn enabled() -> bool {
+    crate::uzak::etkin() || own_key()
 }
 
 fn get(path: &str, query: &[(&str, String)]) -> Result<Value> {
@@ -68,7 +75,7 @@ pub fn prefer_original(lang: &str) -> bool {
     )
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CastMember {
     pub tmdb_id: Option<u64>,
     pub name: String,
@@ -76,17 +83,18 @@ pub struct CastMember {
     pub photo: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Review {
     pub author: String,
     pub rating: Option<f32>,
     pub content: String,
     pub url: Option<String>,
     pub date: String,
-    pub source: &'static str,
+    #[serde(deserialize_with = "crate::http::sabit::tek")]
+    pub source: crate::http::Sabit,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Extras {
     pub original_title: Option<String>,
     pub original_language: String,
@@ -106,6 +114,9 @@ impl Extras {
 
 /// IMDb kimliğinden TMDB kimliği.
 pub fn find_imdb(imdb: &str, tv: bool) -> Result<Option<u64>> {
+    if uzak() {
+        return crate::uzak::cagir("tmdb/find_imdb", json!({ "imdb": imdb, "tv": tv }));
+    }
     let v = get(&format!("/find/{imdb}"), &[("external_source", "imdb_id".into())])?;
     let key = if tv { "tv_results" } else { "movie_results" };
     let other = if tv { "movie_results" } else { "tv_results" };
@@ -115,6 +126,9 @@ pub fn find_imdb(imdb: &str, tv: bool) -> Result<Option<u64>> {
 
 /// IMDb kimliği (kaynak/altyazı aramaları IMDb kimliğiyle çalışır).
 pub fn imdb_of(tmdb_id: u64, tv: bool) -> Result<Option<String>> {
+    if uzak() {
+        return crate::uzak::cagir("tmdb/imdb_of", json!({ "id": tmdb_id, "tv": tv }));
+    }
     let t = if tv { "tv" } else { "movie" };
     let v = get(&format!("/{t}/{tmdb_id}/external_ids"), &[])?;
     Ok(s(&v, "imdb_id"))
@@ -141,6 +155,9 @@ fn pick_trailer(videos: &Value) -> Option<String> {
 
 /// Detay sayfası ekleri: oyuncular, fragman, yorumlar, orijinal isim.
 pub fn extras(tmdb_id: u64, tv: bool) -> Result<Extras> {
+    if uzak() {
+        return crate::uzak::cagir("tmdb/extras", json!({ "id": tmdb_id, "tv": tv }));
+    }
     let t = if tv { "tv" } else { "movie" };
     let v = get(
         &format!("/{t}/{tmdb_id}"),
@@ -201,7 +218,7 @@ fn parse_reviews(v: &Value) -> Vec<Review> {
         .unwrap_or_default()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Person {
     pub id: u64,
     pub name: String,
@@ -210,6 +227,9 @@ pub struct Person {
 }
 
 pub fn search_person(q: &str) -> Result<Vec<Person>> {
+    if uzak() {
+        return crate::uzak::cagir("tmdb/search_person", json!({ "q": q }));
+    }
     let v = get("/search/person", &[("query", q.to_string()), ("language", "tr-TR".into())])?;
     Ok(v.get("results")
         .and_then(Value::as_array)
@@ -235,7 +255,7 @@ pub fn search_person(q: &str) -> Result<Vec<Person>> {
         .unwrap_or_default())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersonPage {
     pub name: String,
     pub photo: Option<String>,
@@ -270,6 +290,9 @@ pub fn preview_of(x: &Value, media: &str) -> Option<Preview> {
 }
 
 pub fn person(id: u64) -> Result<PersonPage> {
+    if uzak() {
+        return crate::uzak::cagir("tmdb/person", json!({ "id": id }));
+    }
     let v = get(&format!("/person/{id}"), &[("language", "tr-TR".into()), ("append_to_response", "combined_credits".into())])?;
     let mut bio = s(&v, "biography").unwrap_or_default();
     if bio.is_empty() {
@@ -310,6 +333,9 @@ pub fn person(id: u64) -> Result<PersonPage> {
 
 /// Belirli dildeki popüler yapımlar (ör. Türk dizileri). `page` 1'den başlar.
 pub fn discover(tv: bool, lang: &str, page: usize) -> Result<Vec<Preview>> {
+    if uzak() {
+        return crate::uzak::cagir("tmdb/discover", json!({ "tv": tv, "lang": lang, "page": page }));
+    }
     let t = if tv { "tv" } else { "movie" };
     let mut q = vec![
         ("with_original_language", lang.to_string()),

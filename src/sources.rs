@@ -7,14 +7,15 @@ use crate::http::{get_json, Result};
 use crate::torbox::TorBox;
 use once_cell::sync::Lazy;
 use regex::Regex;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 fn torrentio_base() -> String {
     std::env::var("TORBANK_TORRENTIO").unwrap_or_else(|_| "https://torrentio.strem.fun".to_string())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
     pub hash: String,
     pub title: String,
@@ -25,6 +26,7 @@ pub struct Source {
     /// Torrentio'nun önerdiği dosya adı (bölüm eşleştirmede yardımcı)
     pub filename: Option<String>,
     pub score: i64,
+    #[serde(deserialize_with = "crate::http::sabit::liste")]
     pub tags: Vec<&'static str>,
     /// Ses dili ipucu: Some(true) Türkçe, Some(false) yalnızca başka dil (dublaj), None bilinmiyor
     pub audio_tr: Option<bool>,
@@ -248,6 +250,13 @@ fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
 
 /// Tüm kaynakları bul, birleştir, sırala. Hatalar uyarı olarak döner.
 pub fn find(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
+    // Ortak hesapla aranıyorsa (kullanıcı anahtarı yok) bütün iş sunucu çekirdeğinde
+    if crate::uzak::etkin() && tb.shared() {
+        return match crate::uzak::cagir::<(Vec<Source>, Vec<String>)>("kaynak/bul", json!({ "target": target })) {
+            Ok(x) => x,
+            Err(e) => (vec![], vec![format!("Kaynak arama: {e}")]),
+        };
+    }
     let mut warnings = Vec::new();
     let (a, b) = std::thread::scope(|sc| {
         let h1 = sc.spawn(|| torbox_search(tb, target));

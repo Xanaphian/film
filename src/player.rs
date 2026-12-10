@@ -517,6 +517,11 @@ mod win_input {
                 if !send(serde_json::json!(["mouse", pt.x, pt.y])) {
                     return;
                 }
+            } else if !(fg && inside) && last_pos != (i32::MIN, i32::MIN) {
+                // imleç oynatıcıdan çıktı (görev çubuğu, başka pencere): arayüz son
+                // konumu "hâlâ kontrollerin üstünde" sanıp açık kalmasın
+                last_pos = (i32::MIN, i32::MIN);
+                send(serde_json::json!(["script-message", "tb-mouse-leave"]));
             }
             let now_l = down(VK_LBUTTON);
             if now_l != lbtn {

@@ -238,15 +238,34 @@ local function visible()
     return mouse.y > H - 150 * S or mouse.y < 90 * S
 end
 
+-- Koyu kenardan açılan degrade. Yan yana bantlar yerine koyu kenardan başlayan,
+-- giderek kısalan katmanlar üst üste çizilir ve kenarlar tam piksele oturur:
+-- iki bandın ortak kenarındaki yarı saydam piksel açık renkli ince çizgi
+-- bırakıyordu (videoda yatay çizgiler).
 local function gradient(y, h, top_dark)
-    local steps = 14
-    for i = 0, steps - 1 do
-        local f = (i + 0.5) / steps
-        local dark = top_dark and (1 - f) or f
-        local a = math.floor(255 - (dark ^ 1.4) * 225)
-        shape(string.format("m 0 %s l %s %s l %s %s l 0 %s",
-            n(y + h * i / steps), n(W), n(y + h * i / steps), n(W), n(y + h * (i + 1) / steps), n(y + h * (i + 1) / steps)),
-            "000000", a)
+    local steps = math.max(16, math.min(48, math.floor(h / 5)))
+    local function target(j)   -- j. bandın (1 = koyu kenar) hedef örtücülüğü
+        if j > steps then return 0 end
+        local dark = 1 - (j - 0.5) / steps
+        return (dark ^ 1.4) * 225 / 255
+    end
+    local x2 = math.ceil(W)
+    for j = steps, 1, -1 do
+        -- katman j, koyu kenardan j. bandın sonuna kadar uzanır; bant j'deki
+        -- pikselleri j..steps katmanları örter: (1-a_j) = (1-T_j) / (1-T_{j+1})
+        local a = 1 - (1 - target(j)) / (1 - target(j + 1))
+        local len = math.floor(h * j / steps + 0.5)
+        local y0, y1
+        if top_dark then
+            y0, y1 = math.floor(y + 0.5), math.floor(y + 0.5) + len
+        else
+            y1 = math.floor(y + h + 0.5)
+            y0 = y1 - len
+        end
+        local alpha = math.max(0, math.min(255, math.floor(255 - a * 255 + 0.5)))
+        if alpha < 255 then
+            shape(string.format("m 0 %d l %d %d l %d %d l 0 %d", y0, x2, y0, x2, y1, y1), "000000", alpha)
+        end
     end
 end
 
@@ -677,6 +696,12 @@ mp.observe_property("mouse-pos", "native", function(_, p)
             vol_to_x(mouse.x, geo.vol.x, geo.vol.w)
         end
     end
+end)
+
+-- uygulama: imleç oynatıcı alanından çıktı
+mp.register_script_message("tb-mouse-leave", function()
+    mouse.inside = false
+    last_move = 0
 end)
 
 mp.observe_property("fullscreen", "bool", function(_, v)

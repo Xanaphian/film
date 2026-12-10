@@ -20,6 +20,8 @@ mod theme;
 mod tmdb;
 mod downloads;
 mod local;
+mod spor;
+mod uzak;
 
 fn app_icon() -> egui::IconData {
     let img = image::load_from_memory(include_bytes!("../assets/logo.png"))
@@ -37,6 +39,9 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([800.0, 500.0])
             // Windows başlık çubuğu yok: pencere düğmeleri uygulamanın üst çubuğunda
             .with_decorations(false)
+            // pencereli tam ekran: kenarlıksız, görev çubuğu dahil bütün ekran
+            // (üst çubuktaki büyüt düğmesi normal pencereye geçirir)
+            .with_fullscreen(true)
             .with_resizable(true),
         ..Default::default()
     };

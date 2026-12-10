@@ -1,7 +1,8 @@
 //! TorBox API istemcisi (https://api.torbox.app ve https://search-api.torbox.app).
 
 use crate::http::{Result, CLIENT};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use serde_json::Value;
 
 const API: &str = "https://api.torbox.app/v1/api";
@@ -56,7 +57,7 @@ mod lenient {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TbFile {
     #[serde(deserialize_with = "lenient::i64")]
@@ -70,7 +71,7 @@ pub struct TbFile {
     pub mimetype: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TbTorrent {
     #[serde(deserialize_with = "lenient::i64")]
@@ -146,12 +147,26 @@ impl TorBox {
         Self { key: key.into() }
     }
 
+    /// Ortak (sunucudaki) hesap mı kullanılıyor?
+    pub fn shared(&self) -> bool {
+        self.key.trim().is_empty()
+    }
+
+    /// Anahtar boşsa (kullanıcı kendi anahtarını girmediyse) TorBox işleri
+    /// sunucudaki ortak hesapla yapılır; anahtar uygulamada bulunmaz.
+    fn uzak(&self) -> bool {
+        crate::uzak::etkin() && self.key.trim().is_empty()
+    }
+
     fn auth(&self) -> String {
         format!("Bearer {}", self.key.trim())
     }
 
     /// Hesap bilgisi (anahtar testi için).
     pub fn me(&self) -> Result<Value> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/me", json!({}));
+        }
         read(CLIENT.get(format!("{API}/user/me")).header("Authorization", self.auth()).send())
     }
 
@@ -162,6 +177,9 @@ impl TorBox {
         season: Option<u32>,
         episode: Option<u32>,
     ) -> Result<Vec<SearchTorrent>> {
+        if self.uzak() {
+            return Err("TorBox araması sunucuda yapılır".into());
+        }
         let mut q: Vec<(&str, String)> = vec![
             ("check_cache", "true".into()),
             ("metadata", "false".into()),
@@ -185,6 +203,9 @@ impl TorBox {
 
     /// Verilen hash'lerden hangileri TorBox önbelleğinde (anında izlenebilir)?
     pub fn check_cached(&self, hashes: &[String]) -> Result<Vec<String>> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/check_cached", json!({ "hashes": hashes }));
+        }
         let mut cached = Vec::new();
         for chunk in hashes.chunks(50) {
             let data = read(
@@ -217,6 +238,9 @@ impl TorBox {
     /// Magnet'i hesaba ekler, torrent kimliğini döndürür.
     /// Torrent zaten ekliyse listeden bulunur.
     pub fn add_magnet(&self, magnet: &str, hash: &str) -> Result<i64> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/add_magnet", json!({ "magnet": magnet, "hash": hash }));
+        }
         let form = reqwest::blocking::multipart::Form::new()
             .text("magnet", magnet.to_string())
             .text("seed", "3")
@@ -245,11 +269,17 @@ impl TorBox {
     }
 
     pub fn find_by_hash(&self, hash: &str) -> Result<Option<TbTorrent>> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/find_by_hash", json!({ "hash": hash }));
+        }
         let h = hash.to_lowercase();
         Ok(self.my_list()?.into_iter().find(|t| t.hash.to_lowercase() == h))
     }
 
     pub fn my_list(&self) -> Result<Vec<TbTorrent>> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/my_list", json!({}));
+        }
         let data = read(
             CLIENT
                 .get(format!("{API}/torrents/mylist"))
@@ -269,6 +299,9 @@ impl TorBox {
     }
 
     pub fn torrent(&self, id: i64) -> Result<TbTorrent> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/torrent", json!({ "id": id }));
+        }
         let data = read(
             CLIENT
                 .get(format!("{API}/torrents/mylist"))
@@ -285,6 +318,9 @@ impl TorBox {
 
     /// Dosya için doğrudan akış/indirme linki.
     pub fn stream_link(&self, torrent_id: i64, file_id: i64) -> Result<String> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/stream_link", json!({ "torrent_id": torrent_id, "file_id": file_id }));
+        }
         let data = read(
             CLIENT
                 .get(format!("{API}/torrents/requestdl"))

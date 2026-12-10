@@ -3,14 +3,15 @@
 
 use crate::catalog::Target;
 use crate::http::{get_json, Result, CLIENT};
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 
 fn opensubs_base() -> String {
     std::env::var("TORBANK_OPENSUBS").unwrap_or_else(|_| "https://opensubtitles-v3.strem.io".to_string())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sub {
     pub lang: String,
     pub url: String,
@@ -18,7 +19,7 @@ pub struct Sub {
 
 /// Videoya özgü ipuçları: OpenSubtitles bunlarla aynı sürüme (aynı kesime,
 /// aynı kare hızına) ait altyazıları öne alır; kaymayı büyük ölçüde önler.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VideoHint {
     pub hash: Option<String>,
     pub size: Option<u64>,
@@ -100,15 +101,23 @@ pub fn list(target: &Target, hint: &VideoHint) -> Result<Vec<Sub>> {
         .collect())
 }
 
-/// Tercih edilen dillerden her biri için en fazla `per_lang` altyazı indirir.
-pub fn download(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHint) -> Result<Vec<PathBuf>> {
+/// Tercih edilen dillerden her biri için en fazla `per_lang` altyazı: (dosya adı,
+/// düzeltilmiş UTF-8 metin). Uygulamada bu iş sunucu çekirdeğinde yapılır.
+pub fn fetch(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHint) -> Result<Vec<(String, String)>> {
+    if crate::uzak::etkin() {
+        return crate::uzak::cagir(
+            "altyazi/indir",
+            json!({ "target": target, "langs": langs, "per_lang": per_lang, "hint": hint }),
+        );
+    }
     // İpuçlu istek başarısız olursa düz listeye dön
     let all = match list(target, hint) {
         Ok(v) if !v.is_empty() => v,
         _ => list(target, &VideoHint::default())?,
     };
-    let dir = std::env::temp_dir().join("torbank-subs");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let tag = target.imdb.clone().unwrap_or_default()
+        + &target.season.map(|s| format!("-s{s}")).unwrap_or_default()
+        + &target.episode.map(|e| format!("e{e}")).unwrap_or_default();
     let mut out = Vec::new();
     for lang in langs {
         let lang = lang.trim().to_lowercase();
@@ -118,17 +127,24 @@ pub fn download(target: &Target, langs: &[String], per_lang: usize, hint: &Video
             if bytes.is_empty() {
                 continue;
             }
-            let tag = target
-                .imdb
-                .clone()
-                .unwrap_or_default()
-                + &target.season.map(|s| format!("-s{s}")).unwrap_or_default()
-                + &target.episode.map(|e| format!("e{e}")).unwrap_or_default();
-            let path = dir.join(format!("{tag}.{lang}.{i}.srt"));
-            let text = fix_encoding(&bytes, &lang);
-            if std::fs::write(&path, text.as_bytes()).is_ok() {
-                out.push(path);
-            }
+            out.push((format!("{tag}.{lang}.{i}.srt"), fix_encoding(&bytes, &lang)));
+        }
+    }
+    Ok(out)
+}
+
+/// Altyazıları geçici klasöre yazar, dosya yollarını döndürür.
+pub fn download(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHint) -> Result<Vec<PathBuf>> {
+    let files = fetch(target, langs, per_lang, hint)?;
+    let dir = std::env::temp_dir().join("torbank-subs");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (name, text) in files {
+        // sunucudan gelen ad yalnız dosya adı olsun
+        let name: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')).collect();
+        let path = dir.join(name);
+        if std::fs::write(&path, text.as_bytes()).is_ok() {
+            out.push(path);
         }
     }
     Ok(out)
@@ -142,7 +158,7 @@ pub fn translate_srt(backend: &str, srt: &str, title: &str) -> Result<String> {
         .post(&url)
         .timeout(std::time::Duration::from_secs(180))
         .json(&serde_json::json!({ "srt": srt, "target": "tr", "title": title }));
-    let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::backend::token());
+    let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::uzak::jeton());
     if !tok.is_empty() {
         req = req.bearer_auth(tok);
     }
@@ -203,7 +219,7 @@ fn translate_lines(backend: &str, lines: &[String], title: &str) -> Result<Vec<S
         .post(format!("{backend}/api/ai/translate"))
         .timeout(std::time::Duration::from_secs(120))
         .json(&serde_json::json!({ "lines": lines, "title": title }));
-    let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::backend::token());
+    let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::uzak::jeton());
     if !tok.is_empty() {
         req = req.bearer_auth(tok);
     }

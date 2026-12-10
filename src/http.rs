@@ -21,3 +21,37 @@ pub fn get_json(url: &str) -> Result<serde_json::Value> {
     }
     serde_json::from_str(&text).map_err(|e| format!("{url}: JSON hatası: {e}"))
 }
+
+/// `&'static str` tutan alanları (kalite etiketi, yorum kaynağı, atlama türü)
+/// JSON'dan okumak için: sunucu çekirdeğinden gelen yanıtlar bunlarla çözülür.
+/// Aynı metin bir kez kalıcı belleğe alınır; değer kümesi küçük ve sabittir.
+/// `&'static str` için takma ad: serde `&str` alanlarını kendiliğinden ödünç
+/// almaya çalışır; takma ad bunu önler (okuma `sabit::tek` ile yapılır).
+pub type Sabit = &'static str;
+
+pub mod sabit {
+    use once_cell::sync::Lazy;
+    use serde::{Deserialize, Deserializer};
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    static HAVUZ: Lazy<Mutex<HashSet<&'static str>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+    pub fn intern(s: &str) -> &'static str {
+        let mut h = HAVUZ.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(x) = h.get(s) {
+            return x;
+        }
+        let x: &'static str = Box::leak(s.to_string().into_boxed_str());
+        h.insert(x);
+        x
+    }
+
+    pub fn tek<'de, D: Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+        Ok(intern(&String::deserialize(d)?))
+    }
+
+    pub fn liste<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<&'static str>, D::Error> {
+        Ok(Vec::<String>::deserialize(d)?.iter().map(|s| intern(s)).collect())
+    }
+}

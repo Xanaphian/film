@@ -1073,6 +1073,60 @@ def translate_srt(body: SrtIn, acc: int = Depends(current_account)):
 from fastapi.responses import JSONResponse  # noqa: E402
 from fastapi.exceptions import RequestValidationError  # noqa: E402
 
+# YouTube araması ve oynatması (yt-dlp sunucuda; uygulama yt-dlp çalıştırmaz)
+from youtube import make_router as youtube_router  # noqa: E402
+
+app.include_router(youtube_router(current_account))
+
+
+# ------------------------------------------------------------- sunucu çekirdeği
+# TorBox, TMDB, kaynak bulma, altyazı, intro geçme, spor ve katalog işleri
+# naphian-cekirdek (Rust, 127.0.0.1:8081) içinde; anahtarlar yalnız orada.
+# Burası yalnızca oturumu doğrular ve isteği aktarır.
+import httpx  # noqa: E402
+from fastapi import Request  # noqa: E402
+
+CEKIRDEK = os.environ.get("CEKIRDEK_URL", "http://127.0.0.1:8081")
+CEKIRDEK_GUNLUK = 20000
+_cekirdek_http = httpx.Client(timeout=httpx.Timeout(150.0, connect=5.0), trust_env=False)
+_cekirdek_sayac: dict[tuple[int, str], int] = {}
+_cekirdek_kilit = threading.Lock()
+CEKIRDEK_YOL = re.compile(r"^[a-z_]+/[a-z_]+$")
+
+
+@app.post("/api/cekirdek/{yol:path}")
+async def cekirdek(yol: str, request: Request, acc: int = Depends(current_account)):
+    if not CEKIRDEK_YOL.match(yol):
+        raise HTTPException(404, "Bilinmeyen uç")
+    with _cekirdek_kilit:
+        k = (acc, today())
+        n = _cekirdek_sayac.get(k, 0)
+        if n >= CEKIRDEK_GUNLUK:
+            raise HTTPException(429, "Bugünlük istek sınırına ulaştın")
+        _cekirdek_sayac[k] = n + 1
+        if len(_cekirdek_sayac) > 50000:
+            _cekirdek_sayac.clear()
+    govde = await request.body()
+    if len(govde) > 1_000_000:
+        raise HTTPException(413, "İstek çok büyük")
+    from starlette.concurrency import run_in_threadpool
+
+    try:
+        r = await run_in_threadpool(
+            _cekirdek_http.post, f"{CEKIRDEK}/cekirdek/{yol}", content=govde,
+            headers={"content-type": "application/json"},
+        )
+    except httpx.HTTPError as e:
+        log.warning("çekirdek %s: %s", yol, e)
+        raise HTTPException(503, "Sunucu çekirdeğine ulaşılamadı")
+    try:
+        veri = r.json()
+    except ValueError:
+        raise HTTPException(502, "Sunucu çekirdeği bozuk yanıt verdi")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code if r.status_code in (400, 404, 502) else 502, veri.get("error") or "Hata")
+    return veri
+
 
 @app.exception_handler(HTTPException)
 async def http_error(_req, exc: HTTPException):

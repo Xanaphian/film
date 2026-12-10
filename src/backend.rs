@@ -392,6 +392,33 @@ pub fn send_chat(profile: i64, text: &str) -> Result<()> {
 
 // ------------------------------------------------------------ Yapay zekâ
 
+/// Sunucu çekirdeğine çağrı (bkz. uzak.rs). Yanıt: {"sonuc": ...} ya da {"error": "..."}
+pub fn cekirdek(yol: &str, girdi: Value) -> Result<Value> {
+    let v = send(CLIENT.post(url(&format!("/api/cekirdek/{yol}"))).timeout(Duration::from_secs(120)).json(&girdi))?;
+    Ok(v.get("sonuc").cloned().unwrap_or(Value::Null))
+}
+
+/// YouTube araması (sunucuda yt-dlp). Yanıt: {"entries":[{id,title,channel,duration,view_count}]}
+pub fn youtube_search(query: &str, n: u32) -> Result<Value> {
+    send(
+        CLIENT
+            .get(url(&format!("/api/youtube/ara?q={}&n={n}", urlencoding::encode(query))))
+            .timeout(Duration::from_secs(60)),
+    )
+}
+
+/// YouTube videosunu oynatmaya hazırlar: sunucudan akan görüntü ve (varsa) ayrı ses adresi.
+pub fn youtube_prepare(id: &str) -> Result<(String, Option<String>)> {
+    let v = send(
+        CLIENT
+            .get(url(&format!("/api/youtube/hazirla/{}", urlencoding::encode(id))))
+            .timeout(Duration::from_secs(90)),
+    )?;
+    let video = v.get("video").and_then(Value::as_str).ok_or("Sunucu akış adresi vermedi")?;
+    let audio = v.get("audio").and_then(Value::as_str).map(abs_url);
+    Ok((abs_url(video), audio))
+}
+
 pub fn describe(text: &str) -> Result<Vec<AiTitle>> {
     let v = send(
         CLIENT

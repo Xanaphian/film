@@ -377,9 +377,13 @@ pub fn play_youtube(
     emit: impl Fn(Event),
 ) -> Result<Outcome, String> {
     emit(Event::Status("YouTube hazırlanıyor…".into()));
-    let mut extra = crate::youtube::mpv_args();
-    extra.push("--alang=tr,tur".into());
-    run_player(cfg, &video.url(), title, &[], opts, cancel, &emit, "YouTube".into(), None, extra, false)
+    // yt-dlp sunucuda çalışır; görüntü ve ses sunucudan akar
+    let (url, audio) = crate::backend::youtube_prepare(&video.id)?;
+    let mut extra = vec!["--ytdl=no".to_string(), "--alang=tr,tur".to_string()];
+    if let Some(a) = audio {
+        extra.push(format!("--audio-files-append={a}"));
+    }
+    run_player(cfg, &url, title, &[], opts, cancel, &emit, "YouTube".into(), None, extra, false)
 }
 
 /// Kütüphaneden doğrudan bir dosyayı oynat.

@@ -1,12 +1,10 @@
 //! YouTube'daki resmi yayınlar (özellikle Türk dizileri ve filmleri) için arama.
 //!
-//! Arama ve oynatma yt-dlp ile yapılır: yoksa ilk kullanımda uygulamanın
-//! ayar klasörüne indirilir. mpv, YouTube linkini yt-dlp ile açar.
+//! Arama ve oynatma Watch Naphian sunucusunda yt-dlp ile yapılır; görüntü ve ses
+//! sunucudan akar (YouTube adresleri isteyen IP'ye bağlı olduğu için).
 
 use crate::catalog::Target;
 use serde_json::Value;
-use std::path::PathBuf;
-use std::process::Command;
 
 #[derive(Debug, Clone)]
 pub struct Video {
@@ -18,9 +16,6 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn url(&self) -> String {
-        format!("https://www.youtube.com/watch?v={}", self.id)
-    }
     pub fn duration_label(&self) -> String {
         let (h, m) = (self.duration / 3600, self.duration % 3600 / 60);
         if h > 0 {
@@ -31,91 +26,10 @@ impl Video {
     }
 }
 
-fn exe_name() -> &'static str {
-    if cfg!(windows) {
-        "yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    }
-}
-
-fn local_path() -> Option<PathBuf> {
-    crate::config::Config::path().and_then(|p| p.parent().map(|d| d.join(exe_name())))
-}
-
-/// Kullanılabilir yt-dlp: önce ayar klasöründeki, yoksa PATH'teki; hiçbiri yoksa indirir.
-pub fn ytdlp() -> Result<PathBuf, String> {
-    if let Some(p) = local_path() {
-        let fresh = std::fs::metadata(&p)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.elapsed().ok())
-            .map(|e| e.as_secs() < 14 * 86400);
-        match fresh {
-            Some(true) => return Ok(p),
-            // Eskidiyse yenisini indirmeyi dene, olmazsa eskisiyle devam
-            Some(false) => return Ok(download(&p).unwrap_or(p)),
-            None => {}
-        }
-    }
-    if Command::new(exe_name()).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
-        return Ok(PathBuf::from(exe_name()));
-    }
-    let p = local_path().ok_or("Ayar klasörü bulunamadı")?;
-    download(&p)
-}
-
-fn download(dest: &PathBuf) -> Result<PathBuf, String> {
-    let url = if cfg!(windows) {
-        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
-    } else {
-        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
-    };
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let bytes = client
-        .get(url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .and_then(|r| r.bytes())
-        .map_err(|e| format!("yt-dlp indirilemedi: {e}"))?;
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = dest.with_extension("part");
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
-    }
-    std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
-    Ok(dest.clone())
-}
-
-fn hide(c: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-    }
-    #[cfg(not(windows))]
-    let _ = c;
-}
-
+/// YouTube araması Watch Naphian sunucusunda yapılır (yt-dlp sunucuda çalışır,
+/// bilgisayarda/telefonda konsol penceresi açılmaz).
 fn run_search(query: &str, n: u32) -> Result<Vec<Video>, String> {
-    let bin = ytdlp()?;
-    let mut c = Command::new(bin);
-    c.arg(format!("ytsearch{n}:{query}"))
-        .args(["--flat-playlist", "-J", "--no-warnings", "--ignore-config"]);
-    hide(&mut c);
-    let out = c.output().map_err(|e| format!("yt-dlp çalışmadı: {e}"))?;
-    if !out.status.success() {
-        return Err("YouTube araması başarısız".into());
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let v = crate::backend::youtube_search(query, n)?;
     Ok(parse_entries(&v))
 }
 
@@ -211,15 +125,6 @@ pub fn find(target: &Target, abs_episode: Option<u32>, year: Option<&str>) -> Re
     // Resmi kanal genelde en çok izlenen
     out.sort_by_key(|v| std::cmp::Reverse(v.views));
     Ok(out)
-}
-
-/// mpv'nin YouTube linkini açabilmesi için seçenekler.
-pub fn mpv_args() -> Vec<String> {
-    let mut v = vec!["--ytdl=yes".to_string(), "--ytdl-format=bestvideo[height<=?1080]+bestaudio/best".to_string()];
-    if let Ok(p) = ytdlp() {
-        v.push(format!("--script-opts-append=ytdl_hook-ytdl_path={}", p.display()));
-    }
-    v
 }
 
 #[cfg(test)]

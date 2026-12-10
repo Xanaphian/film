@@ -69,18 +69,11 @@ impl Default for Config {
     }
 }
 
-/// Derleme sırasında GitHub gizli değişkeninden gömülen varsayılan anahtar
-/// (repoda yer almaz). Kullanıcı kendi anahtarını girerse o kullanılır.
-pub const DEFAULT_KEY: Option<&str> = option_env!("TORBANK_DEFAULT_KEY");
-
 impl Config {
-    /// Kullanılacak anahtar: kullanıcınınki, yoksa gömülü varsayılan.
+    /// Kullanılacak TorBox anahtarı: kullanıcınınki. Boşsa TorBox işleri
+    /// Watch Naphian sunucusundaki ortak hesapla yapılır (anahtar uygulamada yok).
     pub fn effective_key(&self) -> String {
-        if !self.api_key.trim().is_empty() {
-            self.api_key.trim().to_string()
-        } else {
-            DEFAULT_KEY.unwrap_or("").trim().to_string()
-        }
+        self.api_key.trim().to_string()
     }
 
     /// Kullanıcının görünüm tercihlerinden mpv seçenekleri
@@ -144,8 +137,9 @@ impl Config {
         }
     }
 
+    /// Ortak TorBox hesabı her zaman var (sunucuda).
     pub fn has_default_key() -> bool {
-        DEFAULT_KEY.map(|k| !k.trim().is_empty()).unwrap_or(false)
+        true
     }
 
     pub fn path() -> Option<PathBuf> {
