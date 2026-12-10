@@ -24,7 +24,7 @@ zip'ini indir (GitHub'a giriş gerekir). İçindeki
 klasörüne kopyala.
 </details>
 
-## 3. Kur
+## 2. Kur
 
 1. Telefonda **Dosyalar** uygulamasını aç, **İndirilenler**'e gir.
 2. `WatchNaphian.apk`'ya dokun.
@@ -35,7 +35,7 @@ klasörüne kopyala.
    Uygulama Play Store'da olmadığı için bu uyarı normaldir.
 6. **Aç**'a dokun.
 
-## 4. İlk açılış
+## 3. İlk açılış
 
 1. **Giriş şifresi**'ni yaz (masaüstündekiyle aynı).
 2. **Giriş yap**: masaüstündeki kullanıcı adın ve şifren. Hesabın yoksa
