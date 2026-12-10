@@ -5,15 +5,9 @@ tablet için aynı APK kullanılır.
 
 ## 1. APK'yı indir (telefondan)
 
-Telefonun tarayıcısında şu bağlantıya dokun:
-
-**https://film.xanaphian.com/indir/WatchNaphian.apk**
-
-Dosya doğrudan iner (yaklaşık 31 MB). Bütün güncel telefon ve tabletler
-için budur. Çok eski 32 bit bir cihazda kurulmazsa şunu dene:
-https://film.xanaphian.com/indir/WatchNaphian-armeabi-v7a.apk
-
-Bağlantıyı telefona kendine mesajla da gönderebilirsin.
+1. Telefonun tarayıcısında **https://xanaphian.com/uygulamalar/watch-naphian**
+   sayfasını aç.
+2. **Android için indir** düğmesine dokun. APK doğrudan iner (yaklaşık 31 MB).
 
 <details><summary>Bilgisayardan indirmek istersen (GitHub)</summary>
 
@@ -27,7 +21,7 @@ klasörüne kopyala.
 ## 2. Kur
 
 1. Telefonda **Dosyalar** uygulamasını aç, **İndirilenler**'e gir.
-2. `WatchNaphian.apk`'ya dokun.
+2. İnen `WatchNaphian-....apk` dosyasına dokun.
 3. "Bu kaynaktan uygulama yüklenmesine izin verilmiyor" uyarısı çıkarsa:
    **Ayarlar**'a dokun, **Bu kaynağa izin ver**'i aç, geri dön.
 4. **Yükle**'ye dokun.
@@ -47,7 +41,7 @@ telefonda "Kaldığın yerden devam et" satırında çıkar.
 
 ## Güncelleme
 
-Yeni APK'yı aynı bağlantıdan indirip kur. Uygulama silinmeden üstüne kurulur.
+Yeni sürüm çıkınca aynı sayfadan yeni APK'yı indirip kur. Uygulama silinmeden üstüne kurulur.
 
 Bir kez "Uygulama yüklenmedi" hatası alırsan eski sürümü sil, yenisini kur.
 Bu yalnızca imza anahtarı değiştiğinde olur (ör. aşağıdaki imza anahtarı
