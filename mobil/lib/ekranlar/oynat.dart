@@ -238,6 +238,7 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
           turkce: widget.hedef!.turkce,
           kayit: widget.kayit,
           bas: widget.bas,
+          videoAnahtari: hz.videoAnahtari,
         );
       }
       if (!mounted || _iptal.iptal) return;
@@ -293,6 +294,7 @@ class OynaticiSayfasi extends StatefulWidget {
   final bool turkce;
   final GecmisKaydi? kayit;
   final double? bas;
+  final String videoAnahtari;
 
   const OynaticiSayfasi({
     super.key,
@@ -304,6 +306,7 @@ class OynaticiSayfasi extends StatefulWidget {
     this.turkce = false,
     this.kayit,
     this.bas,
+    this.videoAnahtari = '',
   });
 
   @override
@@ -318,7 +321,65 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   bool _basaGidildi = false;
   bool _altyaziKarari = false;
   String? _seciliHarici; // seçili harici altyazının adı
+
+  /// Elle ayarlanan altyazı gecikmesi (sn, + ise altyazı geç gelir); harici
+  /// altyazılarda dosya adıyla, videonun içindekilerde '' anahtarıyla tutulur.
+  final Map<String, double> _kaymalar = {};
+  double get _gecikme => _kaymalar[_seciliHarici ?? ''] ?? 0;
+
+  void _gecikmeAyarla(double sn) {
+    final k = _seciliHarici ?? '';
+    _kaymalar[k] = double.parse(sn.clamp(-600.0, 600.0).toStringAsFixed(1));
+    _ozellik('sub-delay', _kaymalar[k]!.toString());
+  }
   Segment? _atlanacak;
+
+  /// İki parmakla dışa açınca ekranı doldur (kırparak), içe kapatınca sığdır.
+  /// Seçim uygulama açık kaldıkça sonraki videolarda da geçerli.
+  static BoxFit _secilenSigdirma = BoxFit.contain;
+  final Map<int, Offset> _parmaklar = {};
+  double? _ilkAralik;
+  double _oran = 1;
+  String? _sigdirmaYazisi;
+  Timer? _yaziZamani;
+
+  double _aralik() {
+    final p = _parmaklar.values.toList();
+    return (p[0] - p[1]).distance;
+  }
+
+  void _parmakIndi(PointerDownEvent e) {
+    _parmaklar[e.pointer] = e.position;
+    if (_parmaklar.length == 2) {
+      _ilkAralik = _aralik();
+      _oran = 1;
+    }
+  }
+
+  void _parmakOynadi(PointerMoveEvent e) {
+    if (!_parmaklar.containsKey(e.pointer)) return;
+    _parmaklar[e.pointer] = e.position;
+    if (_parmaklar.length == 2 && _ilkAralik != null && _ilkAralik! > 0) _oran = _aralik() / _ilkAralik!;
+  }
+
+  void _parmakKalkti(PointerEvent e) {
+    final ikiParmakti = _parmaklar.length == 2 && _ilkAralik != null;
+    _parmaklar.remove(e.pointer);
+    if (!ikiParmakti) return;
+    _ilkAralik = null;
+    BoxFit? yeni;
+    if (_oran > 1.12) yeni = BoxFit.cover;
+    if (_oran < 0.9) yeni = BoxFit.contain;
+    if (yeni == null || yeni == _secilenSigdirma) return;
+    _yaziZamani?.cancel();
+    setState(() {
+      _secilenSigdirma = yeni!;
+      _sigdirmaYazisi = yeni == BoxFit.cover ? 'Ekranı doldur' : 'Sığdır';
+    });
+    _yaziZamani = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _sigdirmaYazisi = null);
+    });
+  }
 
   @override
   void initState() {
@@ -375,14 +436,24 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     }
   }
 
-  /// Altyazı: Türk yapımında kapalı; değilse önce harici Türkçe, yoksa gömülü
-  /// Türkçe (mpv slang ile), o da yoksa harici İngilizce.
+  /// Altyazı: Türk yapımında kapalı. Değilse önce videonun içindeki Türkçe
+  /// (zamanlaması kesin doğru), sonra indirilen Türkçe, o da yoksa İngilizce.
   void _altyaziSec(Tracks t) {
     if (_altyaziKarari || widget.altyazilar.isEmpty) return;
     if (t.video.length <= 2 && t.audio.length <= 2) return; // izler henüz gelmedi ("auto"/"no")
     _altyaziKarari = true;
     if (widget.turkce) return;
-    final gomuluTr = t.subtitle.any((s) => ['tr', 'tur', 'tr-tr'].contains((s.language ?? '').toLowerCase()));
+    SubtitleTrack? gomuluTr;
+    for (final s in t.subtitle) {
+      if (['tr', 'tur', 'tr-tr'].contains((s.language ?? '').toLowerCase())) {
+        gomuluTr = s;
+        break;
+      }
+    }
+    if (gomuluTr != null) {
+      _p.setSubtitleTrack(gomuluTr);
+      return;
+    }
     (String, String)? sec;
     for (final a in widget.altyazilar) {
       if (altyaziDili(a.$1) == 'tur') {
@@ -390,7 +461,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
         break;
       }
     }
-    if (sec == null && !gomuluTr) {
+    if (sec == null) {
       for (final a in widget.altyazilar) {
         if (altyaziDili(a.$1) == 'eng') {
           sec = a;
@@ -404,6 +475,13 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   void _hariciAltyazi((String, String) a) {
     _p.setSubtitleTrack(SubtitleTrack.data(a.$2, title: altyaziAdi(a.$1), language: altyaziDili(a.$1)));
     setState(() => _seciliHarici = a.$1);
+    _gecikmeAyarla(_gecikme);
+  }
+
+  void _gomuluSec(SubtitleTrack s) {
+    _p.setSubtitleTrack(s);
+    setState(() => _seciliHarici = null);
+    _gecikmeAyarla(_gecikme);
   }
 
   Future<void> _kaydet() async {
@@ -420,7 +498,12 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   @override
   void dispose() {
     _kayitZamani?.cancel();
+    _yaziZamani?.cancel();
     _kaydet();
+    // Elle kaydırılan indirilmiş altyazılar ortak hafızaya bildirilir
+    for (final e in _kaymalar.entries) {
+      if (e.key.isNotEmpty) altyaziKaymasiBildir(widget.videoAnahtari, e.key, e.value);
+    }
     for (final a in _abonelikler) {
       a.cancel();
     }
@@ -451,11 +534,11 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
               leading: Icon(secili.id == 'no' ? Icons.check : null),
               title: const Text('Kapalı'),
               onTap: () {
-                _p.setSubtitleTrack(SubtitleTrack.no());
-                setState(() => _seciliHarici = null);
+                _gomuluSec(SubtitleTrack.no());
                 Navigator.pop(c);
               },
             ),
+            if (secili.id != 'no' || _seciliHarici != null) _zamanlama(),
             if (widget.altyazilar.isNotEmpty) const _AltBaslik('İndirilen altyazılar'),
             for (final a in widget.altyazilar)
               ListTile(
@@ -472,8 +555,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
                 leading: Icon(_seciliHarici == null && secili.id == s.id ? Icons.check : null),
                 title: Text(_izAdi(s.title, s.language, s.id)),
                 onTap: () {
-                  _p.setSubtitleTrack(s);
-                  setState(() => _seciliHarici = null);
+                  _gomuluSec(s);
                   Navigator.pop(c);
                 },
               ),
@@ -482,6 +564,48 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       ),
     );
   }
+
+  /// Altyazı erken/geç geliyorsa elle kaydırma.
+  Widget _zamanlama() => StatefulBuilder(builder: (c, yenile) {
+        Widget d(String yazi, double fark) => Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
+                onPressed: () {
+                  _gecikmeAyarla(_gecikme + fark);
+                  yenile(() {});
+                },
+                child: Text(yazi),
+              ),
+            );
+        final g = _gecikme;
+        final metin = g.abs() < 0.05 ? 'Zamanlama: tam' : 'Zamanlama: ${g > 0 ? '+' : ''}${g.toStringAsFixed(1)} sn';
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(metin, style: const TextStyle(fontWeight: FontWeight.w600)),
+            const Text('Altyazı erken geliyorsa +, geç geliyorsa − ile kaydır.',
+                style: TextStyle(color: R.silik, fontSize: 12)),
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: [
+                d('−0,5', -0.5),
+                d('−0,1', -0.1),
+                d('+0,1', 0.1),
+                d('+0,5', 0.5),
+                TextButton(
+                  onPressed: () {
+                    _gecikmeAyarla(0);
+                    yenile(() {});
+                  },
+                  child: const Text('Sıfırla'),
+                ),
+              ]),
+            ),
+          ]),
+        );
+      });
 
   void _sesMenusu() {
     final izler = _p.state.tracks.audio.where((s) => s.id != 'auto' && s.id != 'no').toList();
@@ -538,12 +662,29 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     );
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(children: [
+      // Listener jest yarışına girmez: oynatıcı denetimlerinin dokunma,
+      // çift dokunma ve kaydırma hareketleri olduğu gibi çalışır.
+      body: Listener(
+        onPointerDown: _parmakIndi,
+        onPointerMove: _parmakOynadi,
+        onPointerUp: _parmakKalkti,
+        onPointerCancel: _parmakKalkti,
+        child: Stack(children: [
         MaterialVideoControlsTheme(
           normal: tema,
           fullscreen: tema,
-          child: Video(controller: _vc, controls: MaterialVideoControls),
+          child: Video(controller: _vc, fit: _secilenSigdirma, controls: MaterialVideoControls),
         ),
+        if (_sigdirmaYazisi != null)
+          IgnorePointer(
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(20)),
+                child: Text(_sigdirmaYazisi!, style: const TextStyle(color: Colors.white, fontSize: 15)),
+              ),
+            ),
+          ),
         if (_atlanacak != null)
           Positioned(
             right: 24,
@@ -558,6 +699,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
             ),
           ),
       ]),
+      ),
     );
   }
 

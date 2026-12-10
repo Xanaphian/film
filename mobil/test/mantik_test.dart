@@ -53,4 +53,13 @@ void main() {
     expect(altyaziAdi('tt1-s1e2.tur.0.srt'), 'Türkçe 1');
     expect(altyaziDili('tt1.eng.1.srt'), 'eng');
   });
+
+  test('kimlikli altyazı adı (kayma hafızası)', () {
+    final a = altyaziParcalari('tt1-s1e2.tur.1.0123456789abcdef.srt');
+    expect(a.dil, 'tur');
+    expect(a.sira, 1);
+    expect(a.kimlik, '0123456789abcdef');
+    expect(altyaziAdi('tt1-s1e2.tur.1.0123456789abcdef.srt'), 'Türkçe 2');
+    expect(altyaziParcalari('tt1.eng.0.srt').kimlik, isNull);
+  });
 }
