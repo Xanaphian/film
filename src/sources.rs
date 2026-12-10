@@ -26,6 +26,8 @@ pub struct Source {
     pub filename: Option<String>,
     pub score: i64,
     pub tags: Vec<&'static str>,
+    /// Ses dili ipucu: Some(true) Türkçe, Some(false) yalnızca başka dil (dublaj), None bilinmiyor
+    pub audio_tr: Option<bool>,
 }
 
 impl Source {
@@ -114,6 +116,52 @@ pub fn score_title(title: &str) -> (i64, Vec<&'static str>) {
     (score, tags)
 }
 
+/// Torrentio açıklamasındaki bayrak emojilerinden ülke kodları ("TR", "RU"...).
+pub fn flags(desc: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut prev: Option<char> = None;
+    for c in desc.chars() {
+        let u = c as u32;
+        if (0x1F1E6..=0x1F1FF).contains(&u) {
+            let l = char::from_u32(u - 0x1F1E6 + 'A' as u32).unwrap_or('?');
+            match prev.take() {
+                Some(p) => out.push(format!("{p}{l}")),
+                None => prev = Some(l),
+            }
+        } else {
+            prev = None;
+        }
+    }
+    out
+}
+
+/// Başlık + açıklamadan Türkçe ses olup olmadığını tahmin eder.
+pub fn audio_turkish(title: &str, desc: &str) -> Option<bool> {
+    let f = flags(desc);
+    let t = format!(" {} ", format!("{title} {desc}").to_uppercase().replace(['.', '_', '[', ']', '(', ')', '-', '/', ','], " "));
+    let has = |pats: &[&str]| pats.iter().any(|p| t.contains(p));
+    if f.iter().any(|x| x == "TR") || has(&[" TR ", " TUR ", " TURKISH ", " TÜRKÇE ", " TURKCE ", " DUAL TR ", " TRDUB ", " TR DUBLAJ "]) {
+        return Some(true);
+    }
+    let foreign_flag = f.iter().any(|x| x != "GB" && x != "US");
+    let dub = has(&[
+        " RUS ", " RU ", " MVO ", " DVO ", " AVO ", " LOSTFILM ", " RUTRACKER ", " NNMCLUB ", " KINOZAL ", " RUTOR ",
+        " UKR ", " UA ", " DUBLADO ", " LATINO ", " CASTELLANO ", " ITA ", " FRENCH ", " VFF ", " GERMAN ", " ARABIC ",
+        " PERSIAN ", " HINDI ",
+    ]);
+    if foreign_flag || dub {
+        return Some(false);
+    }
+    None
+}
+
+/// Türk yapımı için: Türkçe sesli olanlar önce, başka dile dublajlılar hiç.
+pub fn turkish_only(list: &[Source]) -> Vec<Source> {
+    let mut v: Vec<Source> = list.iter().filter(|s| s.audio_tr != Some(false)).cloned().collect();
+    v.sort_by_key(|s| (std::cmp::Reverse(s.audio_tr == Some(true)), std::cmp::Reverse(rank(s))));
+    v
+}
+
 static SEEDERS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"👤\s*(\d+)").unwrap());
 static SIZE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"💾\s*([\d.]+)\s*(GB|MB|TB)").unwrap());
 
@@ -155,6 +203,7 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
         // Torrentio isim satırında çözünürlüğü verir ("Torrentio\n4k") — puana katılsın
         let full = format!("{title} {}", name.replace('\n', " "));
         let (score, tags) = score_title(&full);
+        let audio_tr = audio_turkish(&title, &format!("{desc} {name}"));
         out.push(Source {
             hash: hash.to_lowercase(),
             title,
@@ -165,6 +214,7 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
             filename,
             score,
             tags,
+            audio_tr,
         });
     }
     Ok(out)
@@ -179,6 +229,7 @@ fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
         .map(|t| {
             let title = if t.raw_title.is_empty() { t.title.clone() } else { t.raw_title.clone() };
             let (score, tags) = score_title(&title);
+            let audio_tr = audio_turkish(&title, "");
             Source {
                 hash: t.hash.to_lowercase(),
                 title,
@@ -189,6 +240,7 @@ fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
                 filename: None,
                 score,
                 tags,
+                audio_tr,
             }
         })
         .collect())
@@ -216,6 +268,9 @@ pub fn find(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
                             e.size = e.size.or(s.size);
                             if e.filename.is_none() {
                                 e.filename = s.filename.clone();
+                            }
+                            if e.audio_tr.is_none() {
+                                e.audio_tr = s.audio_tr;
                             }
                             if s.score > e.score {
                                 e.score = s.score;
@@ -323,7 +378,7 @@ mod tests {
 
     fn src(hash: &str, title: &str, cached: bool, gb: u64) -> Source {
         let (score, tags) = score_title(title);
-        Source { hash: hash.into(), title: title.into(), size: Some(gb * 1_000_000_000), seeders: Some(10), cached, origin: String::new(), filename: None, score, tags }
+        Source { hash: hash.into(), title: title.into(), size: Some(gb * 1_000_000_000), seeders: Some(10), cached, origin: String::new(), filename: None, score, tags, audio_tr: None }
     }
 
     #[test]
@@ -338,6 +393,15 @@ mod tests {
         let alts = alternatives(&list, best(&list, |_| true, false), false, 3);
         assert!(alts.iter().any(|s| s.hash == "d"));
         assert!(alts.iter().all(|s| s.hash != "b"));
+    }
+
+    #[test]
+    fn detects_turkish_and_dubbed() {
+        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.1080p.WEB-DL", "👤 5 💾 2 GB ⚙️ RuTracker\n🇷🇺"), Some(false));
+        assert_eq!(audio_turkish("Poyraz Karayel S01E01 720p TR", ""), Some(true));
+        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.720p", "🇹🇷"), Some(true));
+        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.720p", "👤 3"), None);
+        assert_eq!(flags("🇬🇧 / 🇷🇺"), vec!["GB", "RU"]);
     }
 
     #[test]

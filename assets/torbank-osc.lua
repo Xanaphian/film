@@ -250,8 +250,6 @@ local function gradient(y, h, top_dark)
     end
 end
 
-local SPEEDS = { 1.0, 25 / 23.976, 23.976 / 25 }
-local SPEED_LABELS = { "Normal", "23.976 → 25", "25 → 23.976" }
 
 local function ai_state()
     return mp.get_property("user-data/torbank/ai_state", "") or ""
@@ -357,17 +355,27 @@ local function draw_menu(kind, anchor_x, bottom_y)
         sbtn(vx + 70 * S + 6 * S + bw + 6 * S, "+5", 5)
 
         y = y + 46 * S
-        local sp = mp.get_property_number("sub-speed", 1) or 1
-        local idx = 1
-        for i, v in ipairs(SPEEDS) do if math.abs(v - sp) < 0.001 then idx = i end end
-        text(px + 20 * S, y + 23 * S, "Kayma giderek artıyorsa", 16 * S, DIM, 0, 4, true)
-        local lw = 120 * S
+        -- Otomatik eşitleme (torbank-sync.lua sesi dinleyip ayarlar)
+        local as = mp.get_property_native("user-data/torbank/autosync") or ""
+        local label, btn = "Otomatik eşitleme", "Yeniden dene"
+        if as == "listening" then
+            label = "Otomatik · sesi dinliyor…"
+        elseif as:sub(1, 3) == "ok:" then
+            label = "Otomatik · sese göre ayarlandı"
+        elseif as == "manual" then
+            label = "Otomatik · elle ayarladın"
+            btn = "Otomatiğe dön"
+        elseif as == "nosub" then
+            label = "Otomatik · bu altyazıda yok"
+        end
+        text(px + 20 * S, y + 23 * S, label, 16 * S, DIM, 0, 4, true)
+        local lw = 132 * S
         local lx = px + pw - 16 * S - lw
         local over = button(lx, y + 8 * S, lw, bh, function()
-            mp.set_property_number("sub-speed", SPEEDS[idx % #SPEEDS + 1])
+            mp.commandv("script-message", "torbank-autosync", "on")
         end)
         rrect(lx, y + 8 * S, lw, bh, bh / 2, WHITE, over and 200 or 228)
-        text(lx + lw / 2, y + 8 * S + bh / 2, SPEED_LABELS[idx], 14 * S, WHITE, 0, 5, false)
+        text(lx + lw / 2, y + 8 * S + bh / 2, btn, 14 * S, WHITE, 0, 5, false)
     end
 end
 

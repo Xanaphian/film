@@ -1,6 +1,6 @@
 [package]
 name = "torbank"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "TorBox ile film, dizi ve anime arayıp en yüksek kalitede izleme uygulaması"
 license = "MIT"
@@ -29,7 +29,7 @@ lto = "thin"
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.18"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Pipes"] }
 
 [build-dependencies]
 winresource = "0.1"

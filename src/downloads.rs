@@ -70,6 +70,7 @@ impl Item {
             season: self.season,
             episode: self.episode,
             kitsu: self.kitsu.clone(),
+            turkish: false,
         }
     }
 
@@ -258,6 +259,7 @@ impl Downloads {
                 filename: None,
                 score: 0,
                 tags: vec![],
+                audio_tr: None,
             },
             None => {
                 status("En iyi sürüm aranıyor…".into());

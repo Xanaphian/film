@@ -60,6 +60,7 @@ PRICES = {
 LIMITS = {
     "describe": 60,  # İsimsiz Anlatım isteği
     "recs": 6,  # öneri yenileme
+    "suggest": 40,  # "Öneri yap" isteği
     "translate": 4000,  # altyazı çevirisi parçası (her biri ~40 satır)
 }
 
@@ -910,6 +911,45 @@ def describe(body: DescribeIn, acc: int = Depends(current_account)):
         body.kind or "", ""
     )
     return ask_json(MODEL_SMART, DESCRIBE_SYSTEM, body.text.strip() + hint, DESCRIBE_SCHEMA, max_tokens=3000)
+
+
+# ------------------------------------------------------------- AI: Öneri yap
+
+SUGGEST_SYSTEM = (
+    "Sen Türk izleyiciler için çalışan bir film, dizi ve anime öneri uzmanısın. Kullanıcı ne izlemek "
+    "istediğini serbestçe anlatıyor (ruh hali, tür, benzer bir yapım, kiminle izleyeceği, süre). Buna en "
+    "iyi uyan 10-12 yapımı en iyisinden başlayarak öner. İstek Türk yapımı istiyorsa ya da Türk yapımları "
+    "iyi bir seçenekse onları da kat. Kullanıcının zaten izlediği yapımları önerme. Her yapımın orijinal "
+    "adını (Türk yapımında Türkçe ad, animede yaygın romanize ad), yılını, türünü (movie/series/anime) ve "
+    "biliyorsan IMDb kimliğini yaz. Gerekçe tek kısa, samimi Türkçe cümle olsun ve isteğe neden uyduğunu "
+    "söylesin. Yalnızca gerçekten var olan, yaygın bilinen yapımlar seç."
+)
+
+
+class SuggestIn(BaseModel):
+    text: str = Field(min_length=3, max_length=2000)
+    profile_id: int = 0
+
+
+@app.post("/api/ai/suggest")
+def suggest(body: SuggestIn, acc: int = Depends(current_account)):
+    take_quota(acc, "suggest")
+    watched: list[str] = []
+    kid = False
+    if body.profile_id:
+        p = own_profile(acc, body.profile_id)
+        kid = bool(p["is_kid"])
+        with db() as c:
+            hist = c.execute(
+                "SELECT data FROM history WHERE profile_id=? ORDER BY updated DESC LIMIT 40", (body.profile_id,)
+            ).fetchall()
+        watched = sorted({json.loads(h["data"]).get("title", "") for h in hist} - {""})
+    prompt = (
+        f"İstek: {body.text.strip()}\n"
+        f"Daha önce izledikleri: {', '.join(watched) or '-'}\n"
+        f"Çocuk profili: {'evet' if kid else 'hayır'}"
+    )
+    return ask_json(MODEL_SMART, SUGGEST_SYSTEM, prompt, DESCRIBE_SCHEMA, max_tokens=3500)
 
 
 # ---------------------------------------------------- AI: altyazı çevirisi

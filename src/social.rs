@@ -57,6 +57,7 @@ enum Msg {
     Chat(Result<Vec<ChatMsg>, String>),
     ChatSent(Result<(), String>),
     Describe(u64, Result<Vec<AiTitle>, String>),
+    DescribeItem(u64, usize, Option<Preview>),
     Resolved(Option<Preview>, String),
     Recs(i64, Result<Vec<RecRow>, String>),
     RecItem(usize, usize, Option<Preview>),
@@ -204,6 +205,11 @@ pub struct SocialUi {
     describe_busy: bool,
     describe_results: Vec<AiTitle>,
     describe_error: Option<String>,
+    /// 0: İsimsiz Anlatım (adı bulma), 1: Öneri yap
+    describe_mode: usize,
+    /// Sonuçların katalog karşılıkları (afiş için): None = aranıyor
+    describe_found: Vec<Option<Option<Preview>>>,
+    suggest_text: String,
     resolving: Option<String>,
     // detay sayfası
     social_id: String,
@@ -258,6 +264,9 @@ impl Default for SocialUi {
             describe_busy: false,
             describe_results: vec![],
             describe_error: None,
+            describe_mode: 0,
+            describe_found: vec![],
+            suggest_text: String::new(),
             resolving: None,
             social_id: String::new(),
             social: None,
@@ -468,10 +477,32 @@ impl SocialUi {
                         self.describe_busy = false;
                         match r {
                             Ok(list) => {
+                                self.describe_found = vec![None; list.len()];
+                                // Afişler için her sonucu katalogda eşle
+                                let jobs: Vec<(usize, AiTitle)> = list.iter().cloned().enumerate().collect();
+                                let jobs = std::sync::Arc::new(std::sync::Mutex::new(jobs));
+                                for _ in 0..4 {
+                                    let jobs = jobs.clone();
+                                    let tx = self.tx.clone();
+                                    let ctx = ctx.clone();
+                                    std::thread::spawn(move || loop {
+                                        let job = jobs.lock().ok().and_then(|mut j| j.pop());
+                                        let Some((i, t)) = job else { break };
+                                        let _ = tx.send(Msg::DescribeItem(req, i, resolve(&t)));
+                                        ctx.request_repaint();
+                                    });
+                                }
                                 self.describe_results = list;
                                 self.describe_error = None;
                             }
                             Err(e) => self.describe_error = Some(e),
+                        }
+                    }
+                }
+                Msg::DescribeItem(req, i, p) => {
+                    if req == self.describe_req {
+                        if let Some(slot) = self.describe_found.get_mut(i) {
+                            *slot = Some(p);
                         }
                     }
                 }
@@ -548,7 +579,7 @@ impl SocialUi {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
         }
         // İsimsiz Anlatım: yazmayı bırakınca 1.2 sn sonra sor
-        if self.describe_open {
+        if self.describe_open && self.describe_mode == 0 {
             let now = ctx.input(|i| i.time);
             let text = self.describe_text.trim().to_string();
             if text.chars().count() >= 12 && text != self.describe_sent {
@@ -1165,7 +1196,7 @@ impl SocialUi {
 
     /// Üst çubuğun sağına (sağdan sola düzende) avatar, sohbet ve
     /// İsimsiz Anlatım düğmelerini ekler.
-    pub fn nav_buttons(&mut self, ui: &mut Ui, tx: &mut dyn Textures) {
+    pub fn nav_buttons(&mut self, ui: &mut Ui, tx: &mut dyn Textures, compact: bool) {
         let Some(p) = self.profile.clone() else { return };
         let r = Self::avatar(ui, &p.name, p.avatar.as_deref(), p.color, 32.0, Sense::click(), tx).on_hover_text(&p.name);
         if r.clicked() {
@@ -1181,8 +1212,18 @@ impl SocialUi {
                 self.chat_polled = -100.0;
             }
         }
-        if t::pill_small(ui, "İsimsiz Anlatım", self.describe_open).clicked() {
-            self.describe_open = !self.describe_open;
+        let (sug, desc) = if compact { ("Öneri", "Anlatım") } else { ("Öneri yap", "İsimsiz Anlatım") };
+        if t::pill_small(ui, sug, self.describe_open && self.describe_mode == 1)
+            .on_hover_text("Ne izlemek istediğini yaz, sana uygun yapımları önersin")
+            .clicked()
+        {
+            self.open_ai(1);
+        }
+        if t::pill_small(ui, desc, self.describe_open && self.describe_mode == 0)
+            .on_hover_text("Adını hatırlamadığın yapımı anlat, bulsun")
+            .clicked()
+        {
+            self.open_ai(0);
         }
     }
 
@@ -1260,7 +1301,7 @@ impl SocialUi {
         }
         self.menu(ctx, tx);
         self.profile_page_modal(ctx, tx);
-        self.describe_modal(ctx);
+        self.describe_modal(ctx, tx);
         self.password_modal(ctx);
         self.editor_modal(ctx, tx);
     }
@@ -1549,48 +1590,137 @@ impl SocialUi {
         ctx.data_mut(|d| d.remove_temp::<Option<Preview>>(egui::Id::unique("social-open"))).flatten()
     }
 
-    fn describe_modal(&mut self, ctx: &egui::Context) {
+    fn open_ai(&mut self, mode: usize) {
+        if self.describe_open && self.describe_mode == mode {
+            self.describe_open = false;
+            return;
+        }
+        if self.describe_mode != mode {
+            self.describe_results.clear();
+            self.describe_found.clear();
+            self.describe_error = None;
+            self.describe_sent.clear();
+            self.describe_req += 1;
+            self.describe_busy = false;
+        }
+        self.describe_mode = mode;
+        self.describe_open = true;
+    }
+
+    fn send_suggest(&mut self, ctx: &egui::Context) {
+        let text = self.suggest_text.trim().to_string();
+        if text.chars().count() < 3 || self.describe_busy {
+            return;
+        }
+        self.describe_sent = text.clone();
+        self.describe_req += 1;
+        self.describe_busy = true;
+        self.describe_error = None;
+        let req = self.describe_req;
+        let pid = self.profile_id();
+        spawn(&self.tx, ctx, move || Msg::Describe(req, backend::suggest(&text, pid)));
+    }
+
+    /// İsimsiz Anlatım ve Öneri yap: geniş pencere, afişli sonuçlar.
+    fn describe_modal(&mut self, ctx: &egui::Context, tx: &mut dyn Textures) {
         if !self.describe_open {
             return;
         }
         let mut close = false;
-        let mut pick: Option<AiTitle> = None;
+        let mut pick: Option<usize> = None;
+        let mut switch: Option<usize> = None;
+        let mut send = false;
+        let screen = ctx.content_rect();
+        let w = (screen.width() - 140.0).clamp(560.0, 1240.0);
+        let h = (screen.height() - 120.0).max(420.0);
+        let mode = self.describe_mode;
         let resp = egui::Modal::new(egui::Id::unique("describe"))
-            .backdrop_color(Color32::from_rgba_unmultiplied(0, 0, 0, 190))
-            .frame(egui::Frame::new().fill(t::SURFACE).stroke(Stroke::new(1.0, t::BORDER)).corner_radius(18.0).inner_margin(egui::Margin::same(26)))
+            .backdrop_color(Color32::from_rgba_unmultiplied(0, 0, 0, 200))
+            .frame(egui::Frame::new().fill(t::SURFACE).stroke(Stroke::new(1.0, t::BORDER)).corner_radius(22.0).inner_margin(egui::Margin::same(34)))
             .show(ctx, |ui| {
-                ui.set_width(640.0);
+                ui.set_width(w);
+                ui.set_height(h);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("İsimsiz Anlatım").font(t::fd(26.0)));
+                    let title = if mode == 0 { "İsimsiz Anlatım" } else { "Öneri yap" };
+                    ui.label(RichText::new(title).font(t::fd(34.0)));
+                    ui.add_space(18.0);
+                    let mut m = mode;
+                    if t::segmented(ui, &mut m, &["Adını bul", "Bana öner"]) {
+                        switch = Some(m);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if t::pill_small(ui, "Kapat", false).clicked() {
                             close = true;
                         }
                     });
                 });
-                ui.label(RichText::new("Adını hatırlamadığın filmi, diziyi ya da animeyi anlat. Yazdıkça olası yapımlar aşağıda çıkar.").color(t::TEXT_DIM));
-                ui.add_space(10.0);
+                ui.add_space(4.0);
+                let sub = if mode == 0 {
+                    "Adını hatırlamadığın filmi, diziyi ya da animeyi anlat. Yazdıkça olası yapımlar aşağıda çıkar."
+                } else {
+                    "Canın ne izlemek istiyor? Ruh halini, türü, sevdiğin bir yapımı ya da kiminle izleyeceğini yaz."
+                };
+                ui.label(RichText::new(sub).font(t::f(15.0)).color(t::TEXT_DIM));
+                ui.add_space(16.0);
+
+                let hint = if mode == 0 {
+                    "Örn: Adam uzaya gidiyor, kara deliğe giriyor, kızına kitaplığın arkasından mesaj gönderiyor…"
+                } else {
+                    "Örn: Bu akşam sevgilimle izleyeceğimiz, çok ağır olmayan, sonu güzel biten bir film…"
+                };
+                let buf = if mode == 0 { &mut self.describe_text } else { &mut self.suggest_text };
                 let r = ui.add(
-                    egui::TextEdit::multiline(&mut self.describe_text)
-                        .hint_text(RichText::new("Örn: Adam uzaya gidiyor, kara deliğe giriyor, kızına kitaplığın arkasından mesaj gönderiyor…").color(t::TEXT_FAINT))
-                        .font(t::f(15.0))
-                        .desired_rows(4)
-                        .margin(Vec2::new(14.0, 10.0))
+                    egui::TextEdit::multiline(buf)
+                        .hint_text(RichText::new(hint).color(t::TEXT_FAINT))
+                        .font(t::f(18.0))
+                        .desired_rows(3)
+                        .margin(Vec2::new(18.0, 14.0))
                         .desired_width(f32::INFINITY),
                 );
-                if r.changed() {
+                if r.changed() && mode == 0 {
                     self.describe_changed = ui.input(|i| i.time);
                 }
-                if !r.has_focus() && self.describe_text.is_empty() {
+                if mode == 1 && r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
+                    // Enter gönderir (Shift+Enter yeni satır)
+                    let trimmed = self.suggest_text.trim_end_matches('\n').to_string();
+                    self.suggest_text = trimmed;
+                    send = true;
+                }
+                let empty = if mode == 0 { self.describe_text.is_empty() } else { self.suggest_text.is_empty() };
+                if !r.has_focus() && empty {
                     r.request_focus();
                 }
-                ui.add_space(8.0);
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    if mode == 1 {
+                        if t::pill(ui, "Öner", true).clicked() {
+                            send = true;
+                        }
+                        ui.add_space(6.0);
+                        for q in [
+                            "Bu akşam için sürükleyici bir gerilim",
+                            "Ailece izlenecek komedi",
+                            "Interstellar gibi bilim kurgu",
+                            "Kısa ve bitmiş bir Türk dizisi",
+                            "Hafta sonu bitecek bir anime",
+                            "Gerçek hikâyeden uyarlama",
+                        ] {
+                            if t::chip(ui, q, None, false).clicked() {
+                                self.suggest_text = q.to_string();
+                                send = true;
+                            }
+                        }
+                    } else if !self.describe_busy && self.describe_text.trim().chars().count() < 12 {
+                        ui.label(RichText::new("Biraz daha anlat…").font(t::f(13.0)).color(t::TEXT_FAINT));
+                    }
+                });
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if self.describe_busy {
                         ui.spinner();
-                        ui.label(RichText::new("Düşünüyor…").color(t::TEXT_DIM));
-                    } else if self.describe_text.trim().chars().count() < 12 {
-                        ui.label(RichText::new("Biraz daha anlat…").font(t::f(12.5)).color(t::TEXT_FAINT));
+                        let msg = if mode == 0 { "Düşünüyor…" } else { "Senin için seçiyor…" };
+                        ui.label(RichText::new(msg).font(t::f(14.0)).color(t::TEXT_DIM));
                     }
                     if let Some(n) = &self.resolving {
                         ui.spinner();
@@ -1600,48 +1730,90 @@ impl SocialUi {
                 if let Some(e) = &self.describe_error {
                     ui.label(RichText::new(e).color(t::DANGER));
                 }
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for (i, r) in self.describe_results.iter().enumerate() {
-                        let kind = match r.kind.as_str() {
-                            "series" => "Dizi",
-                            "anime" => "Anime",
-                            _ => "Film",
-                        };
-                        let resp = egui::Frame::new()
-                            .fill(if i == 0 { t::SURFACE_3 } else { t::SURFACE_2 })
-                            .corner_radius(12.0)
-                            .inner_margin(egui::Margin::symmetric(16, 12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&r.name).font(t::fs(16.0)));
-                                    ui.label(RichText::new(format!("{} · {kind}", r.year)).color(t::TEXT_FAINT));
-                                    if i == 0 {
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(RichText::new("En olası").font(t::fm(11.5)).color(t::READY_FG));
-                                        });
+                ui.add_space(10.0);
+
+                // Afişli sonuç ızgarası
+                let avail = ui.available_width();
+                let card_w = 196.0;
+                let gap = 18.0;
+                let cols = ((avail + gap) / (card_w + gap)).floor().max(1.0) as usize;
+                let cw = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+                let ph = cw * 1.5;
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let n = self.describe_results.len();
+                    for start in (0..n).step_by(cols) {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for i in start..(start + cols).min(n) {
+                                let r = self.describe_results[i].clone();
+                                let found = self.describe_found.get(i).cloned().flatten();
+                                let poster = found.as_ref().and_then(|p| p.as_ref()).and_then(|p| p.poster.clone());
+                                ui.allocate_ui_with_layout(Vec2::new(cw, ph + 120.0), Layout::top_down(Align::Min), |ui| {
+                                    ui.set_width(cw);
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(cw, ph), Sense::click());
+                                    if ui.is_rect_visible(rect) {
+                                        ui.painter().rect_filled(rect, CornerRadius::same(14), t::SURFACE_2);
+                                        match poster.as_deref().and_then(|u| tx.tex(u, ui.ctx())) {
+                                            Some(tex) => t::paint_cover(ui, rect, tex.id(), tex.resolution_vec2(), 14, Color32::WHITE),
+                                            None => {
+                                                let g = ui.painter().layout(
+                                                    r.name.clone(),
+                                                    t::fs(17.0),
+                                                    t::TEXT_DIM,
+                                                    cw - 24.0,
+                                                );
+                                                ui.painter().galley(rect.center() - g.size() / 2.0, g, t::TEXT_DIM);
+                                            }
+                                        }
+                                        if i == 0 && mode == 0 {
+                                            let b = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(78.0, 24.0));
+                                            ui.painter().rect_filled(b, CornerRadius::same(12), Color32::from_rgba_unmultiplied(0, 0, 0, 190));
+                                            ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, "En olası", t::fm(12.0), t::READY_FG);
+                                        }
+                                        if resp.hovered() {
+                                            ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
+                                        }
                                     }
+                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        pick = Some(i);
+                                    }
+                                    ui.add_space(8.0);
+                                    let kind = match r.kind.as_str() {
+                                        "series" => "Dizi",
+                                        "anime" => "Anime",
+                                        _ => "Film",
+                                    };
+                                    ui.add(egui::Label::new(RichText::new(&r.name).font(t::fs(16.0))).truncate());
+                                    ui.label(RichText::new(format!("{} · {kind}", r.year)).font(t::f(13.0)).color(t::TEXT_FAINT));
+                                    ui.add(egui::Label::new(RichText::new(&r.reason).font(t::f(13.0)).color(t::TEXT_DIM)).wrap());
                                 });
-                                ui.add(egui::Label::new(RichText::new(&r.reason).color(t::TEXT_DIM).font(t::f(13.0))).wrap());
-                            })
-                            .response
-                            .interact(Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_stroke(resp.rect, CornerRadius::same(12), Stroke::new(1.0, t::TEXT_DIM), egui::StrokeKind::Inside);
-                        }
-                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            pick = Some(r.clone());
-                        }
-                        ui.add_space(6.0);
+                            }
+                        });
+                        ui.add_space(22.0);
                     }
                 });
             });
         if resp.should_close() || close {
             self.describe_open = false;
         }
-        if let Some(p) = pick {
-            self.resolve_and_open(p, ctx);
+        if let Some(m) = switch {
+            self.open_ai(m);
+        }
+        if send {
+            self.send_suggest(ctx);
+        }
+        if let Some(i) = pick {
+            match self.describe_found.get(i).cloned().flatten().flatten() {
+                Some(p) => {
+                    self.describe_open = false;
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("social-open"), Some(p)));
+                }
+                None => {
+                    if let Some(r) = self.describe_results.get(i).cloned() {
+                        self.resolve_and_open(r, ctx);
+                    }
+                }
+            }
         }
     }
 

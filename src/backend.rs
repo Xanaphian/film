@@ -402,6 +402,24 @@ pub fn describe(text: &str) -> Result<Vec<AiTitle>> {
     parse(v.get("results").cloned().unwrap_or(Value::Array(vec![])))
 }
 
+/// "Öneri yap": serbest metne göre öneriler. Sunucu bu ucu henüz bilmiyorsa
+/// İsimsiz Anlatım ucuna öneri isteği olarak sorulur.
+pub fn suggest(text: &str, profile: i64) -> Result<Vec<AiTitle>> {
+    let r = send(
+        CLIENT
+            .post(url("/api/ai/suggest"))
+            .timeout(Duration::from_secs(120))
+            .json(&json!({ "text": text, "profile_id": profile })),
+    );
+    match r {
+        Ok(v) => parse(v.get("results").cloned().unwrap_or(Value::Array(vec![]))),
+        Err(e) if e.contains("404") || e.contains("405") || e == "Not Found" || e.contains("Method Not Allowed") => {
+            describe(&format!("Bunu anlatmıyorum, öneri istiyorum. Bana şuna uygun, gerçekten var olan 10 yapım öner: {text}"))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub fn recommendations(profile: i64, refresh: bool) -> Result<Vec<RecRow>> {
     let v = send(
         CLIENT
