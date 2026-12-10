@@ -142,6 +142,14 @@ CREATE TABLE IF NOT EXISTS spend (
   month TEXT PRIMARY KEY,
   usd REAL NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS altyazi_kayma (
+  video TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  account INTEGER NOT NULL,
+  delay REAL NOT NULL,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (video, sub, account)
+);
 CREATE TABLE IF NOT EXISTS translations (
   hash TEXT PRIMARY KEY,
   data TEXT NOT NULL,
@@ -1109,6 +1117,7 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
     govde = await request.body()
     if len(govde) > 1_000_000:
         raise HTTPException(413, "İstek çok büyük")
+    altyazi = yol == "altyazi/indir"
     from starlette.concurrency import run_in_threadpool
 
     try:
@@ -1125,7 +1134,85 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
         raise HTTPException(502, "Sunucu çekirdeği bozuk yanıt verdi")
     if r.status_code != 200:
         raise HTTPException(r.status_code if r.status_code in (400, 404, 502) else 502, veri.get("error") or "Hata")
+    if altyazi and isinstance(veri.get("sonuc"), list):
+        try:
+            video = _video_anahtari(json.loads(govde or b"{}").get("hint") or {})
+        except ValueError:
+            video = ""
+        veri["sonuc"] = [_kayma_uygula(video, ad, metin) for ad, metin in veri["sonuc"]]
     return veri
+
+
+# ------------------------------------------------- altyazı kaymaları (ortak hafıza)
+# Biri oynatıcıda altyazıyı elle kaydırırsa (video, altyazı) için kaydedilir;
+# aynı videoyu aynı altyazıyla açan sonraki herkese bu kayma uygulanmış gelir.
+# Altyazı kimliği metnin özetidir ve dosya adına eklenir (…​.<16 hane>.srt);
+# uygulama bildirirken bu kimliği kullanır.
+_SRT_ZAMAN = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
+
+
+def _video_anahtari(hint: dict) -> str:
+    h = str(hint.get("hash") or "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{16}", h):
+        return "h:" + h
+    f = str(hint.get("filename") or "").strip().lower()
+    return ("f:" + f[:200]) if f else ""
+
+
+def _kayma(video: str, sub: str) -> float:
+    """O video ve altyazı için bildirilen kaymaların ortancası (sn)."""
+    if not video:
+        return 0.0
+    with db() as c:
+        rows = [r["delay"] for r in c.execute(
+            "SELECT delay FROM altyazi_kayma WHERE video=? AND sub=? ORDER BY delay", (video, sub))]
+    if not rows:
+        return 0.0
+    n = len(rows)
+    return rows[n // 2] if n % 2 else (rows[n // 2 - 1] + rows[n // 2]) / 2
+
+
+def _kaydir(metin: str, sn: float) -> str:
+    fark = int(round(sn * 1000))
+
+    def yeni(m: re.Match) -> str:
+        t = ((int(m[1]) * 60 + int(m[2])) * 60 + int(m[3])) * 1000 + int(m[4].ljust(3, "0")[:3]) + fark
+        t = max(t, 0)
+        return f"{t // 3600000:02}:{t // 60000 % 60:02}:{t // 1000 % 60:02},{t % 1000:03}"
+
+    return "\n".join(_SRT_ZAMAN.sub(yeni, s) if "-->" in s else s for s in metin.split("\n"))
+
+
+def _kayma_uygula(video: str, ad: str, metin: str) -> list:
+    anahtar = hashlib.sha1(metin.encode("utf-8", "replace")).hexdigest()[:16]
+    gecikme = _kayma(video, anahtar)
+    if abs(gecikme) >= 0.05:
+        metin = _kaydir(metin, gecikme)
+    kok = ad[:-4] if ad.lower().endswith(".srt") else ad
+    return [f"{kok}.{anahtar}.srt", metin]
+
+
+class KaymaIn(BaseModel):
+    video: str = Field(max_length=220)
+    sub: str = Field(pattern=r"^[0-9a-f]{16}$")
+    delay: float = Field(ge=-600, le=600)
+
+
+@app.post("/api/altyazi/kayma")
+def altyazi_kayma(body: KaymaIn, acc: int = Depends(current_account)):
+    """Kullanıcının indirdiği dosyaya göre yaptığı ek kaydırma (sn); dosyaya zaten
+    uygulanmış ortak kayma üstüne eklenerek saklanır."""
+    video = body.video.strip().lower()
+    if not video.startswith(("h:", "f:")):
+        raise HTTPException(400, "Geçersiz video")
+    toplam = _kayma(video, body.sub) + body.delay
+    with db() as c:
+        c.execute(
+            "INSERT INTO altyazi_kayma (video, sub, account, delay, created) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(video, sub, account) DO UPDATE SET delay=excluded.delay, created=excluded.created",
+            (video, body.sub, acc, round(toplam, 3), int(time.time())),
+        )
+    return {"ok": True, "kayma": round(toplam, 3)}
 
 
 @app.exception_handler(HTTPException)

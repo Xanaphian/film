@@ -361,6 +361,8 @@ local function draw_menu(kind, anchor_x, bottom_y)
         local function sbtn(x, label, d)
             local over = button(x, y + 8 * S, bw, bh, function()
                 mp.set_property_number("sub-delay", (mp.get_property_number("sub-delay", 0) or 0) + d)
+                -- elle düzeltildi: uygulama bitişte sunucuya bildirir (sonraki izleyenlere)
+                mp.set_property_native("user-data/torbank/el_kayma", 1)
             end)
             rrect(x, y + 8 * S, bw, bh, bh / 2, WHITE, over and 200 or 228)
             text(x + bw / 2, y + 8 * S + bh / 2, label, 15 * S, WHITE, 0, 5, false)
@@ -368,7 +370,10 @@ local function draw_menu(kind, anchor_x, bottom_y)
         sbtn(bx, "−5", -5)
         sbtn(bx + bw + 6 * S, "−0.5", -0.5)
         local vx = bx + 2 * (bw + 6 * S)
-        local over_v = button(vx, y + 8 * S, 70 * S, bh, function() mp.set_property_number("sub-delay", 0) end)
+        local over_v = button(vx, y + 8 * S, 70 * S, bh, function()
+            mp.set_property_number("sub-delay", 0)
+            mp.set_property_native("user-data/torbank/el_kayma", 1)
+        end)
         text(vx + 35 * S, y + 8 * S + bh / 2, string.format("%+.1f sn", delay), 15 * S, over_v and "FFD49F" or WHITE, 0, 5, true)
         sbtn(vx + 70 * S + 6 * S, "+0.5", 0.5)
         sbtn(vx + 70 * S + 6 * S + bw + 6 * S, "+5", 5)
@@ -708,11 +713,30 @@ mp.observe_property("fullscreen", "bool", function(_, v)
     if not embedded and v ~= nil then fs = v end
 end)
 
+-- Dosyanın içinde Türkçe altyazı varsa onu seç: videoyla birlikte gelir,
+-- zamanlaması kesin doğrudur (dışarıdan bulunan altyazı başka kopyadan olabilir).
+local function prefer_embedded_tr()
+    local slang = (mp.get_property("options/slang") or ""):lower()
+    local first = slang:match("^%s*([^,]+)") or ""
+    if first ~= "tr" and first ~= "tur" then return end
+    local is_tr = function(l) l = (l or ""):lower() return l == "tr" or l == "tur" or l:sub(1, 3) == "tr-" end
+    local cur = mp.get_property_native("current-tracks/sub")
+    if cur and not cur.external and is_tr(cur.lang) then return end
+    for _, t in ipairs(mp.get_property_native("track-list") or {}) do
+        if t.type == "sub" and not t.external and not t.forced and is_tr(t.lang) then
+            mp.set_property_number("sid", t.id)
+            return
+        end
+    end
+end
+
 mp.register_event("file-loaded", function()
     last_move = now()
     segments = {}
     parse_skip_opt()
     chapter_segments()
+    mp.set_property_native("user-data/torbank/el_kayma", 0)
+    prefer_embedded_tr()
 end)
 
 do

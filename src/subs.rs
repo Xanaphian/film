@@ -15,6 +15,25 @@ fn opensubs_base() -> String {
 pub struct Sub {
     pub lang: String,
     pub url: String,
+    /// Altyazının hazırlandığı kopya (OpenSubtitles yayın adı), grup, kaynak, fps
+    #[serde(default)]
+    pub release: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub fps: f64,
+    /// Videonun dosya özetiyle (moviehash) eşleşti mi
+    #[serde(default)]
+    pub hash: bool,
+}
+
+impl Sub {
+    /// Bu videoyla aynı kopyadan olma ihtimali (altyazi_esle::uyum)
+    pub fn uyum(&self, hint: &VideoHint) -> i32 {
+        crate::altyazi_esle::uyum(self.hash, &self.release, &self.group, &self.format, hint.filename.as_deref())
+    }
 }
 
 /// Videoya özgü ipuçları: OpenSubtitles bunlarla aynı sürüme (aynı kesime,
@@ -93,9 +112,16 @@ pub fn list(target: &Target, hint: &VideoHint) -> Result<Vec<Sub>> {
         .into_iter()
         .flatten()
         .filter_map(|s| {
+            let txt = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let release = Some(txt("movieReleaseName")).filter(|x| !x.is_empty()).unwrap_or_else(|| txt("subtitleFileName"));
             Some(Sub {
                 lang: s.get("lang")?.as_str()?.to_string(),
                 url: s.get("url")?.as_str()?.to_string(),
+                release,
+                group: txt("releaseGroup"),
+                format: txt("releaseFormat"),
+                fps: s.get("fpsMilli").and_then(Value::as_f64).unwrap_or(0.0) / 1000.0,
+                hash: s.get("m").and_then(Value::as_str) == Some("h"),
             })
         })
         .collect())
@@ -118,19 +144,53 @@ pub fn fetch(target: &Target, langs: &[String], per_lang: usize, hint: &VideoHin
     let tag = target.imdb.clone().unwrap_or_default()
         + &target.season.map(|s| format!("-s{s}")).unwrap_or_default()
         + &target.episode.map(|e| format!("e{e}")).unwrap_or_default();
+    // Videoyla aynı kopyadan olanlar öne (aynı kopyanın altyazısı tam oturur;
+    // sinema kaydı CAM/TS altyazıları sona)
+    let mut all = all;
+    all.sort_by_key(|s| std::cmp::Reverse(s.uyum(hint)));
+    let indir = |sub: &Sub| -> Option<String> {
+        let bytes = CLIENT.get(&sub.url).send().ok()?.bytes().ok()?;
+        (!bytes.is_empty()).then(|| fix_encoding(&bytes, &sub.lang.to_lowercase()))
+    };
+    // Zamanlaması güvenilir referans: videoyla aynı kopyanın altyazısı (dil fark etmez)
+    let referans = hizalama_referansi(&all, hint, &indir);
     let mut out = Vec::new();
     for lang in langs {
         let lang = lang.trim().to_lowercase();
         for (i, sub) in all.iter().filter(|s| s.lang.to_lowercase() == lang).take(per_lang).enumerate() {
-            let Ok(resp) = CLIENT.get(&sub.url).send() else { continue };
-            let Ok(bytes) = resp.bytes() else { continue };
-            if bytes.is_empty() {
-                continue;
+            let Some(mut text) = indir(sub) else { continue };
+            if let Some(r) = referans.as_ref().filter(|_| sub.uyum(hint) < 100) {
+                if let Some(h) = hizala_metin(r, &text) {
+                    text = h;
+                }
             }
-            out.push((format!("{tag}.{lang}.{i}.srt"), fix_encoding(&bytes, &lang)));
+            out.push((format!("{tag}.{lang}.{i}.srt"), text));
         }
     }
     Ok(out)
+}
+
+/// Hizalamada kaynak olacak altyazı: dosya özeti eşleşmiş ya da yayın adı,
+/// grubu ve kaynağı videoyla aynı olan (uyum ≥ 100). Önce İngilizce.
+fn hizalama_referansi(all: &[Sub], hint: &VideoHint, indir: &dyn Fn(&Sub) -> Option<String>) -> Option<String> {
+    if !cfg!(feature = "sunucu") {
+        return None;
+    }
+    let mut aday: Vec<&Sub> = all.iter().filter(|s| s.uyum(hint) >= 100).collect();
+    aday.sort_by_key(|s| (s.lang != "eng", std::cmp::Reverse(s.uyum(hint))));
+    aday.into_iter().take(2).find_map(|s| indir(s))
+}
+
+#[cfg(feature = "sunucu")]
+fn hizala_metin(referans: &str, srt: &str) -> Option<String> {
+    let t = std::time::Instant::now();
+    let s = crate::hizala::hizala(referans, srt)?;
+    eprintln!("altyazı hizalandı: oran {:.4}, örtüşme {:.0}% → {:.0}% ({} ms)", s.oran, s.once * 100.0, s.sonra * 100.0, t.elapsed().as_millis());
+    Some(s.srt)
+}
+#[cfg(not(feature = "sunucu"))]
+fn hizala_metin(_referans: &str, _srt: &str) -> Option<String> {
+    None
 }
 
 /// Altyazıları geçici klasöre yazar, dosya yollarını döndürür.

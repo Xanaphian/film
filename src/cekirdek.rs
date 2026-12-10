@@ -11,7 +11,9 @@
 
 #![allow(dead_code)]
 
+mod altyazi_esle;
 mod catalog;
+mod hizala;
 mod http;
 mod skip;
 mod sources;

@@ -12,6 +12,7 @@ mod skip;
 mod youtube;
 mod sources;
 mod sports;
+mod altyazi_esle;
 mod subs;
 mod torbox;
 mod updater;

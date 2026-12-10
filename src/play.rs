@@ -170,7 +170,7 @@ pub fn watch(
         extra.push("--alang=tr,tur,tr-TR".into());
     }
     let auto_ai = cfg.ai_subs && !target.turkish && !crate::backend::token().is_empty();
-    run_player(cfg, &url, &title, &subs, opts, cancel, &emit, sub_note, Some(filename), extra, auto_ai)
+    run_player(cfg, &url, &title, &subs, opts, cancel, &emit, sub_note, Some(filename), extra, auto_ai, Some(&hint))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -186,6 +186,7 @@ fn run_player(
     filename: Option<String>,
     extra: Vec<String>,
     auto_ai: bool,
+    hint: Option<&crate::subs::VideoHint>,
 ) -> Result<Outcome, String> {
     emit(Event::Status("Oynatıcı açılıyor…".into()));
     let req = crate::player::PlayRequest {
@@ -224,6 +225,8 @@ fn run_player(
     let (mut pos, mut dur) = (None, None);
     let mut fs = false;
     let mut tick: u32 = 0;
+    // elle altyazı kaydırması: (bayrak, sub-delay, seçili harici altyazı dosyası)
+    let mut el_kayma: Option<(f64, String)> = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = run.child.kill();
@@ -250,6 +253,18 @@ fn run_player(
                     emit(Event::Fullscreen(fs));
                 }
                 if want_pos {
+                    let k = crate::player::query_values(
+                        ipc,
+                        &["user-data/torbank/el_kayma", "sub-delay", "current-tracks/sub/external-filename"],
+                    );
+                    if let Some(k) = k {
+                        let el = k[0].as_ref().and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.5;
+                        let d = k[1].as_ref().and_then(|x| x.as_f64());
+                        let f = k[2].as_ref().and_then(|x| x.as_str()).map(String::from);
+                        if let (true, Some(d), Some(f)) = (el, d, f) {
+                            el_kayma = Some((d, f));
+                        }
+                    }
                     if let Some(p) = v[2] {
                         pos = Some(p);
                     }
@@ -268,6 +283,9 @@ fn run_player(
     if fs {
         emit(Event::Fullscreen(false));
     }
+    if let (Some((delay, file)), Some(hint)) = (el_kayma, hint) {
+        report_sub_delay(hint, &file, delay);
+    }
     Ok(Outcome {
         url: url.to_string(),
         player: Some(run.player),
@@ -276,6 +294,26 @@ fn run_player(
         duration: dur,
         filename,
     })
+}
+
+/// Elle yapılan altyazı kaydırmasını sunucuya bildirir (arka planda). Altyazı
+/// kimliği sunucunun dosya adına eklediği 16 hanelik özettir.
+fn report_sub_delay(hint: &crate::subs::VideoHint, file: &str, delay: f64) {
+    let ad = std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some(sub) = ad.strip_suffix(".srt").and_then(|k| k.rsplit('.').next()).filter(|k| k.len() == 16 && k.chars().all(|c| c.is_ascii_hexdigit())).map(String::from) else {
+        return;
+    };
+    let video = match (&hint.hash, &hint.filename) {
+        (Some(h), _) => format!("h:{}", h.to_lowercase()),
+        (None, Some(f)) => format!("f:{}", f.to_lowercase().chars().take(200).collect::<String>()),
+        _ => return,
+    };
+    if delay.abs() < 0.1 || delay.abs() > 600.0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = crate::backend::altyazi_kayma(&video, &sub, delay);
+    });
 }
 
 /// "Türkçe (AI)": indirilen İngilizce altyazıyı sunucuda parça parça çevirip
@@ -383,7 +421,7 @@ pub fn play_youtube(
     if let Some(a) = audio {
         extra.push(format!("--audio-files-append={a}"));
     }
-    run_player(cfg, &url, title, &[], opts, cancel, &emit, "YouTube".into(), None, extra, false)
+    run_player(cfg, &url, title, &[], opts, cancel, &emit, "YouTube".into(), None, extra, false, None)
 }
 
 /// Kütüphaneden doğrudan bir dosyayı oynat.
@@ -399,7 +437,7 @@ pub fn play_file(
     emit(Event::Status("Akış linki alınıyor…".into()));
     let url = tb.stream_link(torrent_id, file.id)?;
     let name = base_name(file);
-    run_player(cfg, &url, &name, &[], opts, cancel, &emit, String::new(), Some(name.clone()), vec![], false)
+    run_player(cfg, &url, &name, &[], opts, cancel, &emit, String::new(), Some(name.clone()), vec![], false, None)
 }
 
 /// İndirme için: kaynağı TorBox'a ekler, hazır olmasını bekler ve dosyanın
@@ -446,7 +484,7 @@ pub fn play_local(
 ) -> Result<Outcome, String> {
     let url = path.to_string_lossy().to_string();
     let name = path.file_name().map(|n| n.to_string_lossy().to_string());
-    run_player(cfg, &url, title, subs, opts, cancel, &emit, String::new(), name, vec![], false)
+    run_player(cfg, &url, title, subs, opts, cancel, &emit, String::new(), name, vec![], false, None)
 }
 
 #[cfg(test)]

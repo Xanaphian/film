@@ -23,13 +23,15 @@ self-replace = { version = "1", optional = true }
 encoding_rs = "0.8"
 raw-window-handle = { version = "0.6", optional = true }
 tiny_http = { version = "0.12", optional = true }
+# altyazı hizalama, yalnız sunucu çekirdeğinde (GPL-3.0; dağıtılan uygulamaya girmez)
+alass-core = { version = "2.0", optional = true }
 
 [features]
 default = ["gui"]
 # masaüstü uygulaması (egui arayüzü, mpv oynatıcı)
 gui = ["dep:eframe", "dep:egui", "dep:image", "dep:self-replace", "dep:raw-window-handle", "dep:rfd"]
 # sunucu çekirdeği: TorBox, TMDB, kaynak, altyazı, spor ve katalog işleri VDS'te
-sunucu = ["dep:tiny_http"]
+sunucu = ["dep:tiny_http", "dep:alass-core"]
 
 [[bin]]
 name = "torbank"

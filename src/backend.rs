@@ -398,6 +398,18 @@ pub fn cekirdek(yol: &str, girdi: Value) -> Result<Value> {
     Ok(v.get("sonuc").cloned().unwrap_or(Value::Null))
 }
 
+/// Kullanıcının oynatıcıda altyazıya elle verdiği ek kaydırmayı bildirir; aynı
+/// video ve altyazıyı açan sonraki herkese bu kayma uygulanmış gelir.
+pub fn altyazi_kayma(video: &str, sub: &str, delay: f64) -> Result<()> {
+    send(
+        CLIENT
+            .post(url("/api/altyazi/kayma"))
+            .timeout(Duration::from_secs(15))
+            .json(&json!({ "video": video, "sub": sub, "delay": delay })),
+    )
+    .map(|_| ())
+}
+
 /// YouTube araması (sunucuda yt-dlp). Yanıt: {"entries":[{id,title,channel,duration,view_count}]}
 pub fn youtube_search(query: &str, n: u32) -> Result<Value> {
     send(
