@@ -1626,6 +1626,54 @@ fn window_full() -> bool {
     WINDOW_FULL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Pencereli tam ekran istenmişse pencereyi tam ekranda tutar: açılışta ilk
+/// karede geçer; pencere "büyütülmüş" kalmış ya da çizim alanı ekrandan kısa
+/// kalmışsa (altta görev çubuğu boyu şerit) tam ekrana yeniden geçirir.
+fn keep_window_full(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static BEKLE: AtomicU32 = AtomicU32::new(0);
+    static DENEME: AtomicU32 = AtomicU32::new(0);
+    if !window_full() {
+        DENEME.store(0, Relaxed);
+        return;
+    }
+    let (full, maxed, mini, inner, monitor) = ctx.input(|i| {
+        let v = i.viewport();
+        (v.fullscreen.unwrap_or(false), v.maximized.unwrap_or(false), v.minimized.unwrap_or(false), v.inner_rect, v.monitor_size)
+    });
+    // simge durumundaysa dokunma (yoksa pencere kendiliğinden geri açılır)
+    if mini {
+        return;
+    }
+    let short = match (inner, monitor) {
+        (Some(r), Some(m)) => r.height() + 2.0 < m.y || r.width() + 2.0 < m.x,
+        _ => false,
+    };
+    if full && !maxed && !short {
+        DENEME.store(0, Relaxed);
+        return;
+    }
+    // komutlar işlenene kadar birkaç kare bekle; sonsuz döngüye girme
+    if BEKLE.load(Relaxed) > 0 {
+        BEKLE.fetch_sub(1, Relaxed);
+        ctx.request_repaint();
+        return;
+    }
+    if DENEME.fetch_add(1, Relaxed) >= 4 {
+        return;
+    }
+    BEKLE.store(10, Relaxed);
+    if maxed {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+    }
+    if full {
+        // tam ekranda ama çizim alanı kısa: çıkıp yeniden gir
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+    ctx.request_repaint();
+}
+
 /// Büyüt düğmesi / üst çubuğa çift tık: pencereli tam ekran ↔ normal pencere
 fn toggle_window_full(ctx: &egui::Context) {
     let on = !window_full();
@@ -1783,6 +1831,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        keep_window_full(ctx);
         if !self.started {
             self.started = true;
             self.check_update(ctx, false);

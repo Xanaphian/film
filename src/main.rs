@@ -39,10 +39,13 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([800.0, 500.0])
             // Windows başlık çubuğu yok: pencere düğmeleri uygulamanın üst çubuğunda
             .with_decorations(false)
-            // pencereli tam ekran: kenarlıksız, görev çubuğu dahil bütün ekran
-            // (üst çubuktaki büyüt düğmesi normal pencereye geçirir)
-            .with_fullscreen(true)
+            // Pencereli tam ekran (kenarlıksız, görev çubuğu dahil bütün ekran) ilk
+            // karede açılır: app.rs `keep_window_full`. Burada açılınca kayıtlı
+            // "büyütülmüş" pencereyle çakışıp altta görev çubuğu boyu boşluk kalıyordu.
+            .with_maximized(false)
             .with_resizable(true),
+        // Pencere boyutu/konumu kaydedilmez (tam ekranla çakışmasın)
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native("torbank", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
