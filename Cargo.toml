@@ -47,7 +47,7 @@ lto = "thin"
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", optional = true }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Pipes"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Pipes"] }
 
 [build-dependencies]
 winresource = "0.1"

@@ -241,12 +241,34 @@ fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, (u32, u32), egui::Contex
     itx
 }
 
+/// Windows 11, kenarlıksız pencerenin çevresine 1 piksellik renkli çerçeve
+/// çizer (tam ekranda ekranın en üstünde/altında ince çizgi olarak görünür).
+/// Çerçeve rengi "yok" yapılır; Windows 10'da bu ayar yoktur, sessizce geçer.
+#[cfg(windows)]
+fn hide_window_border(hwnd: i64) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE};
+    let none: u32 = DWMWA_COLOR_NONE;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+            DWMWA_BORDER_COLOR as _,
+            &none as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+#[cfg(not(windows))]
+fn hide_window_border(_hwnd: i64) {}
+
 /// Pencere kimliği (mpv'yi uygulamanın içine gömmek için).
 fn window_id(cc: &eframe::CreationContext<'_>) -> Option<i64> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let h = cc.window_handle().ok()?;
     match h.as_raw() {
-        RawWindowHandle::Win32(w) => Some(w.hwnd.get() as i64),
+        RawWindowHandle::Win32(w) => {
+            hide_window_border(w.hwnd.get() as i64);
+            Some(w.hwnd.get() as i64)
+        }
         RawWindowHandle::Xlib(x) => Some(x.window as i64),
         RawWindowHandle::Xcb(x) => Some(x.window.get() as i64),
         _ => None,
