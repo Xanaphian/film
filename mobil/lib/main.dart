@@ -1,0 +1,70 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+
+import 'api.dart';
+import 'ekranlar/giris.dart';
+import 'ekranlar/kabuk.dart';
+import 'tema.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.light,
+    systemNavigationBarColor: R.yuzey,
+  ));
+  Api.i.oturum = await Oturum.yukle();
+  runApp(const Uygulama());
+}
+
+class Uygulama extends StatefulWidget {
+  const Uygulama({super.key});
+  @override
+  State<Uygulama> createState() => _UygulamaState();
+}
+
+class _UygulamaState extends State<Uygulama> {
+  final _gezgin = GlobalKey<NavigatorState>();
+  StreamSubscription<void>? _dinle;
+
+  @override
+  void initState() {
+    super.initState();
+    // Oturum düşerse (401) giriş ekranına dön
+    _dinle = Api.i.oturumDustu.stream.listen((_) {
+      setState(() {});
+      _gezgin.currentState?.popUntil((r) => r.isFirst);
+    });
+  }
+
+  @override
+  void dispose() {
+    _dinle?.cancel();
+    super.dispose();
+  }
+
+  bool get _hazir => Api.i.oturum.erisimTamam && Api.i.oturum.jeton.isNotEmpty && Api.i.oturum.profil != 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Watch Naphian',
+      debugShowCheckedModeBanner: false,
+      theme: tema(),
+      navigatorKey: _gezgin,
+      home: _hazir
+          ? Kabuk(key: ValueKey(Api.i.oturum.profil), profilDegistir: _profilDegistir)
+          : Giris(tamam: () => setState(() {})),
+    );
+  }
+
+  Future<void> _profilDegistir() async {
+    Api.i.oturum.profil = 0;
+    await Api.i.oturum.kaydet();
+    setState(() {});
+  }
+}

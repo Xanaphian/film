@@ -1,0 +1,580 @@
+// Kaynak listesi, izlemeye hazırlık (TorBox) ve media_kit (libmpv) oynatıcı.
+// MKV, HEVC, DTS, AC3 oynatılır; harici altyazı ve ayrı ses izi eklenir.
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import '../modeller.dart';
+import '../ortak.dart';
+import '../servis.dart';
+import '../tema.dart';
+
+// ------------------------------------------------------------ kaynak seçimi
+
+/// Kaynak listesini açar; seçilen kaynakla izlemeyi başlatır.
+Future<void> kaynakSec(BuildContext context, Hedef h, Onizleme p) async {
+  final secilen = await showModalBottomSheet<Kaynakli>(
+    context: context,
+    useRootNavigator: true,
+    isScrollControlled: true,
+    constraints: const BoxConstraints(maxWidth: 760),
+    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+    builder: (_) => _KaynakListesi(h),
+  );
+  if (secilen == null || !context.mounted) return;
+  await izle(context, h, secilen, p);
+}
+
+class _KaynakListesi extends StatefulWidget {
+  final Hedef h;
+  const _KaynakListesi(this.h);
+  @override
+  State<_KaynakListesi> createState() => _KaynakListesiState();
+}
+
+class _KaynakListesiState extends State<_KaynakListesi> {
+  List<Kaynakli>? _liste;
+  List<String> _uyarilar = [];
+  String? _hata;
+
+  @override
+  void initState() {
+    super.initState();
+    _yukle();
+  }
+
+  Future<void> _yukle() async {
+    setState(() {
+      _hata = null;
+      _liste = null;
+    });
+    try {
+      final (l, u) = await kaynaklar(widget.h);
+      if (mounted) {
+        setState(() {
+          _liste = l;
+          _uyarilar = u;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _hata = e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.75,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      builder: (_, kaydir) {
+        final l = _liste;
+        return Column(children: [
+          const SizedBox(height: 10),
+          Container(width: 40, height: 4, decoration: BoxDecoration(color: R.silik, borderRadius: BorderRadius.circular(2))),
+          ListTile(
+            title: Text(widget.h.etiket, style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text(l == null ? 'Kaynaklar aranıyor…' : '${l.length} kaynak'),
+            trailing: l != null && l.isNotEmpty
+                ? FilledButton(onPressed: () => Navigator.pop(context, l.first), child: const Text('En iyisini oynat'))
+                : null,
+          ),
+          for (final u in _uyarilar)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+              child: Text(u, style: const TextStyle(color: R.silik, fontSize: 12)),
+            ),
+          const Divider(height: 16),
+          Expanded(
+            child: _hata != null
+                ? HataGorunumu(_hata!, tekrar: _yukle)
+                : l == null
+                    ? const Yukleniyor(metin: 'TorBox ve Torrentio taranıyor…')
+                    : l.isEmpty
+                        ? const HataGorunumu('Bu içerik için kaynak bulunamadı')
+                        : ListView.builder(
+                            controller: kaydir,
+                            itemCount: l.length,
+                            itemBuilder: (_, i) => _satir(l[i]),
+                          ),
+          ),
+        ]);
+      },
+    );
+  }
+
+  Widget _rozet(String yazi, {Color bg = R.yuzey3, Color fg = R.metin}) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+        child: Text(yazi, style: TextStyle(fontSize: 11.5, color: fg, fontWeight: FontWeight.w600)),
+      );
+
+  Widget _satir(Kaynakli k) {
+    return InkWell(
+      onTap: () => Navigator.pop(context, k),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(k.baslik, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 4, children: [
+            if (k.onbellekte) _rozet('Anında açılır', bg: R.hazirBg, fg: R.hazirFg),
+            if (k.sesTr == true) _rozet('Türkçe ses', bg: const Color(0xFF1E3A2A), fg: const Color(0xFFA8E6BE)),
+            for (final t in k.etiketler) _rozet(t),
+            if (k.boyut != null) _rozet(insanBoyut(k.boyut), bg: R.yuzey2, fg: R.soluk),
+            if (k.seed != null) _rozet('👤 ${k.seed}', bg: R.yuzey2, fg: R.soluk),
+            if (k.koken.isNotEmpty) _rozet(k.koken, bg: R.yuzey2, fg: R.silik),
+          ]),
+        ]),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------ izle
+
+/// Kaynağı hazırlar ve oynatıcıyı açar. Geçmiş kaydı kaldığı yeri tutar.
+Future<void> izle(BuildContext context, Hedef h, Kaynakli k, Onizleme? p, {GecmisKaydi? onceki}) async {
+  final kayit = GecmisKaydi(
+    anahtar: h.anahtar,
+    metaId: p?.id ?? onceki?.metaId ?? '',
+    tur: p?.tur.anahtar ?? onceki?.tur ?? 'movie',
+    stype: p?.stype ?? onceki?.stype ?? 'movie',
+    baslik: h.baslik,
+    poster: p?.poster ?? onceki?.poster,
+    arkaplan: p?.arkaplan ?? onceki?.arkaplan,
+    imdb: h.imdb,
+    sezon: h.sezon,
+    bolum: h.bolum,
+    kitsu: h.kitsu,
+    kitsuBolum: h.kitsuBolum,
+    hash: k.hash,
+    kaynakBaslik: k.baslik,
+    dosyaAdi: k.dosyaAdi,
+    konum: onceki?.konum ?? 0,
+    sure: onceki?.sure ?? 0,
+  );
+  final bas = (onceki != null && !onceki.bitti && onceki.konum > 5) ? onceki.konum : null;
+  await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+    builder: (_) => _HazirlaSayfasi(hedef: h, kaynak: k, kayit: kayit, bas: bas),
+  ));
+}
+
+Future<void> kaldigiYerdenIzle(BuildContext context, GecmisKaydi e) async {
+  await izle(context, e.hedef, e.kaynak, null, onceki: e);
+}
+
+Future<void> youtubeOynat(BuildContext context, String id, String baslik) async {
+  await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+    builder: (_) => _HazirlaSayfasi.youtube(youtubeId: id, baslik: baslik),
+  ));
+}
+
+class _HazirlaSayfasi extends StatefulWidget {
+  final Hedef? hedef;
+  final Kaynakli? kaynak;
+  final GecmisKaydi? kayit;
+  final double? bas;
+  final String? youtubeId;
+  final String baslik;
+
+  _HazirlaSayfasi({required Hedef this.hedef, required Kaynakli this.kaynak, required this.kayit, this.bas})
+      : youtubeId = null,
+        baslik = hedef.etiket;
+
+  const _HazirlaSayfasi.youtube({required String this.youtubeId, required this.baslik})
+      : hedef = null,
+        kaynak = null,
+        kayit = null,
+        bas = null;
+
+  @override
+  State<_HazirlaSayfasi> createState() => _HazirlaSayfasiState();
+}
+
+class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
+  String _durum = 'Hazırlanıyor…';
+  String? _hata;
+  final _iptal = Iptal();
+
+  @override
+  void initState() {
+    super.initState();
+    _basla();
+  }
+
+  @override
+  void dispose() {
+    _iptal.iptal = true;
+    super.dispose();
+  }
+
+  Future<void> _basla() async {
+    setState(() {
+      _hata = null;
+      _durum = 'Hazırlanıyor…';
+    });
+    try {
+      final Widget oynatici;
+      if (widget.youtubeId != null) {
+        setState(() => _durum = 'YouTube hazırlanıyor…');
+        final (video, ses) = await youtubeHazirla(widget.youtubeId!);
+        oynatici = OynaticiSayfasi(url: video, sesUrl: ses, baslik: widget.baslik);
+      } else {
+        final hz = await izlemeyeHazirla(widget.hedef!, widget.kaynak!, (d) {
+          if (mounted) setState(() => _durum = d);
+        }, _iptal);
+        widget.kayit!.dosyaAdi = hz.dosyaAdi;
+        oynatici = OynaticiSayfasi(
+          url: hz.url,
+          baslik: widget.baslik,
+          altyazilar: hz.altyazilar,
+          atlamalar: hz.atlamalar,
+          turkce: widget.hedef!.turkce,
+          kayit: widget.kayit,
+          bas: widget.bas,
+        );
+      }
+      if (!mounted || _iptal.iptal) return;
+      Navigator.of(context).pushReplacement(PageRouteBuilder(
+        pageBuilder: (_, __, ___) => oynatici,
+        transitionDuration: Duration.zero,
+      ));
+    } catch (e) {
+      if (mounted && !_iptal.iptal) setState(() => _hata = e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(backgroundColor: Colors.black, title: Text(widget.baslik, style: const TextStyle(fontSize: 16))),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: _hata != null
+              ? Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.error_outline, color: R.tehlike, size: 40),
+                  const SizedBox(height: 12),
+                  Text(_hata!, textAlign: TextAlign.center, style: const TextStyle(color: R.soluk)),
+                  const SizedBox(height: 18),
+                  Wrap(spacing: 10, children: [
+                    OutlinedButton(onPressed: _basla, child: const Text('Tekrar dene')),
+                    FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Geri dön')),
+                  ]),
+                ])
+              : Column(mainAxisSize: MainAxisSize.min, children: [
+                  const SizedBox(width: 34, height: 34, child: CircularProgressIndicator(strokeWidth: 3)),
+                  const SizedBox(height: 20),
+                  Text(_durum, textAlign: TextAlign.center, style: const TextStyle(color: R.soluk, height: 1.4)),
+                  const SizedBox(height: 22),
+                  TextButton(onPressed: () => Navigator.pop(context), child: const Text('Vazgeç')),
+                ]),
+        ),
+      ),
+    );
+  }
+}
+
+// --------------------------------------------------------------- oynatıcı
+
+class OynaticiSayfasi extends StatefulWidget {
+  final String url;
+  final String? sesUrl;
+  final String baslik;
+  final List<(String, String)> altyazilar;
+  final List<Segment> atlamalar;
+  final bool turkce;
+  final GecmisKaydi? kayit;
+  final double? bas;
+
+  const OynaticiSayfasi({
+    super.key,
+    required this.url,
+    required this.baslik,
+    this.sesUrl,
+    this.altyazilar = const [],
+    this.atlamalar = const [],
+    this.turkce = false,
+    this.kayit,
+    this.bas,
+  });
+
+  @override
+  State<OynaticiSayfasi> createState() => _OynaticiSayfasiState();
+}
+
+class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
+  late final Player _p = Player(configuration: PlayerConfiguration(title: widget.baslik, bufferSize: 64 * 1024 * 1024));
+  late final VideoController _vc = VideoController(_p);
+  final List<StreamSubscription> _abonelikler = [];
+  Timer? _kayitZamani;
+  bool _basaGidildi = false;
+  bool _altyaziKarari = false;
+  String? _seciliHarici; // seçili harici altyazının adı
+  Segment? _atlanacak;
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+    _ac();
+  }
+
+  Future<void> _ozellik(String ad, String deger) async {
+    try {
+      await (_p.platform as dynamic).setProperty(ad, deger);
+    } catch (_) {}
+  }
+
+  Future<void> _ac() async {
+    await _ozellik('slang', 'tr,tur,tr-TR,en,eng');
+    await _ozellik('alang', widget.turkce || widget.sesUrl != null ? 'tr,tur,tr-TR' : 'tr,tur,en,eng');
+    await _ozellik('demuxer-max-bytes', '${96 * 1024 * 1024}');
+    await _ozellik('demuxer-readahead-secs', '30');
+    await _ozellik('network-timeout', '60');
+
+    _abonelikler.add(_p.stream.duration.listen((d) {
+      if (!_basaGidildi && d > Duration.zero) {
+        _basaGidildi = true;
+        final b = widget.bas;
+        if (b != null && b > 0 && b < d.inSeconds - 30) _p.seek(Duration(milliseconds: (b * 1000).round()));
+      }
+    }));
+    _abonelikler.add(_p.stream.tracks.listen((t) => _altyaziSec(t)));
+    _abonelikler.add(_p.stream.error.listen((e) {
+      if (mounted && e.isNotEmpty) bildir(context, 'Oynatma hatası: $e', hata: true);
+    }));
+    _abonelikler.add(_p.stream.completed.listen((bitti) {
+      if (bitti) _kaydet();
+    }));
+    if (widget.atlamalar.isNotEmpty) {
+      _abonelikler.add(_p.stream.position.listen((pos) {
+        final s = pos.inMilliseconds / 1000;
+        Segment? bul;
+        for (final g in widget.atlamalar) {
+          if (s >= g.bas && s < g.son - 1) bul = g;
+        }
+        if (bul != _atlanacak && mounted) setState(() => _atlanacak = bul);
+      }));
+    }
+
+    await _p.open(Media(widget.url));
+    if (widget.sesUrl != null) {
+      await _p.setAudioTrack(AudioTrack.uri(widget.sesUrl!, title: 'Ses', language: 'tr'));
+    }
+    if (widget.kayit != null) {
+      _kayitZamani = Timer.periodic(const Duration(seconds: 15), (_) => _kaydet());
+    }
+  }
+
+  /// Altyazı: Türk yapımında kapalı; değilse önce harici Türkçe, yoksa gömülü
+  /// Türkçe (mpv slang ile), o da yoksa harici İngilizce.
+  void _altyaziSec(Tracks t) {
+    if (_altyaziKarari || widget.altyazilar.isEmpty) return;
+    if (t.video.length <= 2 && t.audio.length <= 2) return; // izler henüz gelmedi ("auto"/"no")
+    _altyaziKarari = true;
+    if (widget.turkce) return;
+    final gomuluTr = t.subtitle.any((s) => ['tr', 'tur', 'tr-tr'].contains((s.language ?? '').toLowerCase()));
+    (String, String)? sec;
+    for (final a in widget.altyazilar) {
+      if (altyaziDili(a.$1) == 'tur') {
+        sec = a;
+        break;
+      }
+    }
+    if (sec == null && !gomuluTr) {
+      for (final a in widget.altyazilar) {
+        if (altyaziDili(a.$1) == 'eng') {
+          sec = a;
+          break;
+        }
+      }
+    }
+    if (sec != null) _hariciAltyazi(sec);
+  }
+
+  void _hariciAltyazi((String, String) a) {
+    _p.setSubtitleTrack(SubtitleTrack.data(a.$2, title: altyaziAdi(a.$1), language: altyaziDili(a.$1)));
+    setState(() => _seciliHarici = a.$1);
+  }
+
+  Future<void> _kaydet() async {
+    final k = widget.kayit;
+    if (k == null) return;
+    final pos = _p.state.position.inMilliseconds / 1000;
+    final dur = _p.state.duration.inMilliseconds / 1000;
+    if (dur <= 0 || pos <= 0) return;
+    k.konum = pos;
+    k.sure = dur;
+    await gecmiseYaz(k);
+  }
+
+  @override
+  void dispose() {
+    _kayitZamani?.cancel();
+    _kaydet();
+    for (final a in _abonelikler) {
+      a.cancel();
+    }
+    _p.dispose();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations([]);
+    super.dispose();
+  }
+
+  String _izAdi(String? baslik, String? dil, String id) {
+    final parca = [if (baslik != null && baslik.isNotEmpty) baslik, if (dil != null && dil.isNotEmpty) dil.toUpperCase()];
+    return parca.isEmpty ? 'İz $id' : parca.join(' · ');
+  }
+
+  void _altyaziMenusu() {
+    final gomulu = _p.state.tracks.subtitle.where((s) => s.id != 'auto' && s.id != 'no').toList();
+    final secili = _p.state.track.subtitle;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 560),
+      builder: (c) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.85),
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(title: Text('Altyazı', style: TextStyle(fontWeight: FontWeight.w700))),
+            ListTile(
+              leading: Icon(secili.id == 'no' ? Icons.check : null),
+              title: const Text('Kapalı'),
+              onTap: () {
+                _p.setSubtitleTrack(SubtitleTrack.no());
+                setState(() => _seciliHarici = null);
+                Navigator.pop(c);
+              },
+            ),
+            if (widget.altyazilar.isNotEmpty) const _AltBaslik('İndirilen altyazılar'),
+            for (final a in widget.altyazilar)
+              ListTile(
+                leading: Icon(_seciliHarici == a.$1 ? Icons.check : null),
+                title: Text(altyaziAdi(a.$1)),
+                onTap: () {
+                  _hariciAltyazi(a);
+                  Navigator.pop(c);
+                },
+              ),
+            if (gomulu.isNotEmpty) const _AltBaslik('Videonun içindekiler'),
+            for (final s in gomulu)
+              ListTile(
+                leading: Icon(_seciliHarici == null && secili.id == s.id ? Icons.check : null),
+                title: Text(_izAdi(s.title, s.language, s.id)),
+                onTap: () {
+                  _p.setSubtitleTrack(s);
+                  setState(() => _seciliHarici = null);
+                  Navigator.pop(c);
+                },
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  void _sesMenusu() {
+    final izler = _p.state.tracks.audio.where((s) => s.id != 'auto' && s.id != 'no').toList();
+    final secili = _p.state.track.audio;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 560),
+      builder: (c) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.85),
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(title: Text('Ses', style: TextStyle(fontWeight: FontWeight.w700))),
+            if (izler.isEmpty) const ListTile(title: Text('Tek ses izi var')),
+            for (final s in izler)
+              ListTile(
+                leading: Icon(secili.id == s.id ? Icons.check : null),
+                title: Text(_izAdi(s.title, s.language, s.id)),
+                onTap: () {
+                  _p.setAudioTrack(s);
+                  Navigator.pop(c);
+                },
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ust = [
+      MaterialCustomButton(icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.pop(context)),
+      const SizedBox(width: 6),
+      Expanded(
+        child: Text(widget.baslik,
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 15)),
+      ),
+      if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.audiotrack), onPressed: _sesMenusu),
+      if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.subtitles), onPressed: _altyaziMenusu),
+    ];
+    const alt = [
+      MaterialPlayOrPauseButton(),
+      MaterialPositionIndicator(),
+      Spacer(),
+    ];
+    final tema = MaterialVideoControlsThemeData(
+      topButtonBar: ust,
+      bottomButtonBar: alt,
+      seekOnDoubleTap: true,
+      seekBarPositionColor: R.metin,
+      seekBarThumbColor: R.metin,
+      buttonBarButtonColor: Colors.white,
+    );
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(children: [
+        MaterialVideoControlsTheme(
+          normal: tema,
+          fullscreen: tema,
+          child: Video(controller: _vc, controls: MaterialVideoControls),
+        ),
+        if (_atlanacak != null)
+          Positioned(
+            right: 24,
+            bottom: 90,
+            child: FilledButton(
+              onPressed: () {
+                final g = _atlanacak!;
+                _p.seek(Duration(milliseconds: (g.son * 1000).round()));
+                setState(() => _atlanacak = null);
+              },
+              child: Text(_atlaYazisi(_atlanacak!.tur)),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  String _atlaYazisi(String tur) => switch (tur) {
+        'op' => 'İntroyu geç',
+        'ed' => 'Jeneriği geç',
+        'recap' => 'Özeti geç',
+        _ => 'Geç',
+      };
+}
+
+class _AltBaslik extends StatelessWidget {
+  final String yazi;
+  const _AltBaslik(this.yazi);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        child: Text(yazi, style: const TextStyle(color: R.silik, fontSize: 12.5)),
+      );
+}
