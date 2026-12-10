@@ -35,6 +35,27 @@ fn parse_ver(s: &str) -> Option<semver::Version> {
     semver::Version::parse(s.trim().trim_start_matches('v')).ok()
 }
 
+/// API kullanmadan: github.com/<repo>/releases/latest son sürümün etiket
+/// sayfasına yönlendirir; dosya da sabit "latest/download" adresinden iner.
+fn check_by_redirect() -> Result<Option<Release>> {
+    let resp = CLIENT
+        .get(format!("https://github.com/{REPO}/releases/latest"))
+        .timeout(Duration::from_secs(15))
+        .send()
+        .map_err(|e| format!("Güncelleme kontrolü başarısız: {e}"))?;
+    let tag = resp.url().path().rsplit('/').next().unwrap_or_default().to_string();
+    let (Some(latest), Some(current)) = (parse_ver(&tag), parse_ver(CURRENT)) else {
+        return Err(format!("Güncelleme kontrolü: HTTP {}", resp.status()));
+    };
+    if latest <= current {
+        return Ok(None);
+    }
+    let want = asset_name();
+    let asset_url = (want != "unsupported").then(|| format!("https://github.com/{REPO}/releases/download/{tag}/{want}"));
+    let page = format!("https://github.com/{REPO}/releases/tag/{tag}");
+    Ok(Some(Release { version: latest.to_string(), notes: String::new(), asset_url, page }))
+}
+
 /// Daha yeni bir sürüm varsa döndürür.
 pub fn check() -> Result<Option<Release>> {
     let resp = CLIENT
@@ -45,6 +66,11 @@ pub fn check() -> Result<Option<Release>> {
         .map_err(|e| format!("Güncelleme kontrolü başarısız: {e}"))?;
     if resp.status().as_u16() == 404 {
         return Ok(None); // henüz release yok
+    }
+    if matches!(resp.status().as_u16(), 403 | 429) {
+        // GitHub API'nin saatlik sınırı doldu (aynı internet adresini paylaşan
+        // kullanıcılarda olur): sınırsız sayfa yönlendirmesine bak
+        return check_by_redirect();
     }
     if !resp.status().is_success() {
         return Err(format!("Güncelleme kontrolü: HTTP {}", resp.status()));
