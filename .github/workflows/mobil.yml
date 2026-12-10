@@ -1,6 +1,8 @@
 # Android telefon ve tablet uygulaması (mobil/, Flutter + media_kit).
-# Release APK'ları derlenip artifact olarak yüklenir. Masaüstü iş akışlarından
-# (build.yml, release.yml) bağımsızdır; yalnız mobil/ değişince çalışır.
+# Release APK'ları derlenip artifact olarak yüklenir; yalnız mobil/ değişince
+# çalışır. Ayrıca release.yml yeni sürümde bunu çağırır (`surum` girdisiyle):
+# o zaman APK aynı vX.Y.Z release'ine WatchNaphian-X.Y.Z.apk adıyla eklenir
+# (xanaphian.com'daki "Android için indir" düğmesi bu dosyayı kullanır).
 #
 # İmza: depo ayarlarında şu secret'lar varsa APK onunla imzalanır
 #   ANDROID_KEYSTORE_BASE64  (keystore dosyasının base64 hâli)
@@ -15,6 +17,12 @@ on:
   pull_request:
     paths: ["mobil/**", ".github/workflows/mobil.yml"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      surum:
+        description: "Masaüstüyle ortak sürüm (ör. 0.6.0); verilirse APK v<surum> release'ine eklenir"
+        type: string
+        required: true
 
 jobs:
   apk:
@@ -74,7 +82,13 @@ jobs:
       - name: APK derle
         run: |
           set -o pipefail
-          flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64,android-x64 2>&1 | tee derleme.txt || {
+          AD=""
+          if [ -n "${{ inputs.surum }}" ]; then
+            V="${{ inputs.surum }}"
+            IFS=. read -r A B C <<< "$V"
+            AD="--build-name=$V --build-number=$((A * 10000 + B * 100 + C))"
+          fi
+          flutter build apk --release $AD --split-per-abi --target-platform android-arm,android-arm64,android-x64 2>&1 | tee derleme.txt || {
             echo "::error title=build::$(grep -iE "error|failed|exception|what went wrong" -A3 derleme.txt | tail -80 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
             exit 1
           }
@@ -112,3 +126,13 @@ jobs:
           name: WatchNaphian-android
           path: apk/*.apk
           if-no-files-found: error
+
+      # Yeni sürümde: arm64 APK'sı masaüstü exe'siyle aynı release'e girer.
+      - name: Release'e ekle
+        if: ${{ inputs.surum != '' }}
+        working-directory: apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp WatchNaphian-arm64-v8a.apk "WatchNaphian-${{ inputs.surum }}.apk"
+          gh release upload "v${{ inputs.surum }}" "WatchNaphian-${{ inputs.surum }}.apk" --clobber --repo "${{ github.repository }}"

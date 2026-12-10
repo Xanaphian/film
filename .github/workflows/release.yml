@@ -72,3 +72,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "v${{ needs.version.outputs.version }}" "${{ matrix.asset }}" --clobber --repo "${{ github.repository }}"
+
+  # Android APK'sı (mobil/) aynı release'e WatchNaphian-<sürüm>.apk olarak girer.
+  android:
+    needs: version
+    if: needs.version.outputs.is_new == 'true'
+    uses: ./.github/workflows/mobil.yml
+    with:
+      surum: ${{ needs.version.outputs.version }}
+    secrets: inherit
