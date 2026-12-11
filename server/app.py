@@ -1262,3 +1262,40 @@ async def http_error(_req, exc: HTTPException):
 @app.exception_handler(RequestValidationError)
 async def validation_error(_req, exc: RequestValidationError):
     return JSONResponse({"error": "Geçersiz istek", "detail": "Geçersiz istek"}, status_code=422)
+
+
+# ------------------------------------------------------------- televizyon sayfası
+# film.xanaphian.com/tv: akıllı TV tarayıcıları için (tv.html). Eski TV'ler yeni
+# sertifikaları (Let's Encrypt) tanımadığından sayfa düz http ile de açılır
+# (nginx'te /tv, /api, /v1 için yönlendirme yok); afişler de buradan aktarılır.
+from fastapi.responses import HTMLResponse  # noqa: E402
+from fastapi.responses import Response  # noqa: E402
+from urllib.parse import urlparse  # noqa: E402
+
+TV_SAYFA = Path(__file__).with_name("tv.html")
+TV_RESIM_KOKLER = ("metahub.space", "tmdb.org", "thetvdb.com", "kitsu.io", "kitsu.app", "media-amazon.com",
+                   "fanart.tv", "ytimg.com", "strem.io", "imdb.com", "anilist.co", "myanimelist.net")
+_tv_http = httpx.Client(timeout=httpx.Timeout(20.0, connect=5.0), follow_redirects=True, trust_env=False,
+                        headers={"User-Agent": "Mozilla/5.0 WatchNaphian-TV"})
+
+
+@app.get("/tv", response_class=HTMLResponse)
+@app.get("/tv/", response_class=HTMLResponse)
+def tv_sayfasi():
+    return HTMLResponse(TV_SAYFA.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/tv/resim")
+def tv_resim(u: str):
+    p = urlparse(u)
+    host = (p.hostname or "").lower()
+    if p.scheme not in ("http", "https") or not any(host == k or host.endswith("." + k) for k in TV_RESIM_KOKLER):
+        raise HTTPException(404)
+    try:
+        r = _tv_http.get(u)
+    except httpx.HTTPError:
+        raise HTTPException(502)
+    tur = r.headers.get("content-type", "")
+    if r.status_code != 200 or not tur.startswith("image/") or len(r.content) > 8_000_000:
+        raise HTTPException(404)
+    return Response(r.content, media_type=tur, headers={"Cache-Control": "public, max-age=604800"})

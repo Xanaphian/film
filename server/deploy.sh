@@ -122,6 +122,34 @@ open(p, "w").write(s)
 PY
     if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
   fi
+  # Televizyon sayfası (/tv): eski akıllı TV'ler yeni sertifikaları (Let's Encrypt)
+  # tanımadığından /tv, /api ve /v1 düz http ile de açılır; gerisi https'e yönlenir.
+  if ! grep -q "location /tv" "$SITE"; then
+    cp "$SITE" "$SITE.yedek"
+    python3 - "$SITE" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+aktar = """        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+"""
+def blok(alan):
+    return ("server {\n    listen 80;\n    listen [::]:80;\n    server_name " + alan + ";\n    client_max_body_size 10m;\n"
+            + "".join("    location " + y + " {\n" + aktar + "    }\n" for y in ("= /tv", "/tv/", "/api/", "/v1/"))
+            + "    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n")
+# certbot'un yazdığı 80 numaralı port bloğu (yalnızca https'e yönlendirir)
+yeni, n = re.subn(r"server \{\s*if \(\$host = [^)]*\) \{.*?\n\}\s*$",
+                  lambda m: blok(re.search(r"server_name\s+([^;]+);", m.group(0)).group(1)), s, flags=re.S)
+if n != 1:
+    sys.exit("80 numaralı port bloğu bulunamadı")
+open(p, "w").write(yeni)
+PY
+    if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
+  fi
 else
   cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {
