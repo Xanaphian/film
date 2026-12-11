@@ -261,9 +261,15 @@ class Kaynakli {
 
   String get magnet => 'magnet:?xt=urn:btih:$hash&dn=${Uri.encodeQueryComponent(baslik)}';
 
-  /// sources::rank — (önbellekte, puan, boyut, seed)
+  static final _telefonaAgir = RegExp(r'true[ ._-]?hd|remux', caseSensitive: false);
+
+  /// Telefondaki oynatıcının çözemediği ses (Dolby TrueHD; remux'larda olur)
+  bool get telefondaSorunlu => _telefonaAgir.hasMatch('$baslik ${dosyaAdi ?? ''}');
+
+  /// sources::rank — (önbellekte, telefonda oynar, puan, boyut, seed)
   int karsilastir(Kaynakli b) {
     if (onbellekte != b.onbellekte) return onbellekte ? -1 : 1;
+    if (telefondaSorunlu != b.telefondaSorunlu) return telefondaSorunlu ? 1 : -1;
     if (puan != b.puan) return b.puan.compareTo(puan);
     if ((boyut ?? 0) != (b.boyut ?? 0)) return (b.boyut ?? 0).compareTo(boyut ?? 0);
     return (b.seed ?? 0).compareTo(seed ?? 0);

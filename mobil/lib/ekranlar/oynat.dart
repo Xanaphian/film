@@ -456,7 +456,10 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     }));
     _abonelikler.add(_p.stream.tracks.listen((t) => _altyaziSec(t)));
     _abonelikler.add(_p.stream.error.listen((e) {
-      if (mounted && e.isNotEmpty) bildir(context, 'Oynatma hatası: $e', hata: true);
+      if (!mounted || e.isEmpty) return;
+      // ses biçimi çözülemedi (ör. Dolby TrueHD): dosyadaki başka ses izine geç
+      if (e.contains('decoder') && _baskaSesIzi()) return;
+      bildir(context, 'Oynatma hatası: $e', hata: true);
     }));
     _abonelikler.add(_p.stream.completed.listen((bitti) {
       if (bitti) _kaydet();
@@ -480,6 +483,23 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (widget.kayit != null) {
       _kayitZamani = Timer.periodic(const Duration(seconds: 15), (_) => _kaydet());
     }
+  }
+
+  final Set<String> _denenenSesler = {};
+
+  /// Çözülemeyen ses izinden sonraki ilk denenmemiş ses izine geçer. Dönen: geçildi mi.
+  bool _baskaSesIzi() {
+    if (widget.sesUrl != null) return false;
+    final simdiki = _p.state.track.audio.id;
+    _denenenSesler.add(simdiki);
+    for (final s in _p.state.tracks.audio) {
+      if (s.id == 'auto' || s.id == 'no' || _denenenSesler.contains(s.id)) continue;
+      _denenenSesler.add(s.id);
+      _p.setAudioTrack(s);
+      bildir(context, 'Bu ses biçimi telefonda çalınamıyor, başka ses izine geçildi${s.language != null ? ' (${s.language})' : ''}');
+      return true;
+    }
+    return false;
   }
 
   /// Altyazı: Türk yapımında kapalı. Değilse önce videonun içindeki Türkçe
