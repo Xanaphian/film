@@ -2,10 +2,12 @@
 
 import 'package:flutter/material.dart';
 
+import '../indirmeler.dart';
 import '../modeller.dart';
 import '../ortak.dart';
 import '../servis.dart';
 import '../tema.dart';
+import 'indirilenler.dart';
 import 'oynat.dart';
 
 Future<void> detayAc(BuildContext c, Onizleme p) =>
@@ -70,6 +72,18 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
       await hizliIzle(context, h, _p);
     }
     _gecmisYukle();
+  }
+
+  /// Bir bölümün / filmin süresi (dakika): indirme boyutu tahmini için
+  int _dakika(Detay d) => sureDakika(d.sure) ?? (d.bolumler.isNotEmpty ? 45 : 110);
+
+  void _indir(List<(Hedef, String)> hedefler) {
+    final d = _d;
+    if (d == null) return;
+    for (final (h, _) in hedefler) {
+      h.turkce = h.turkce || _turkce;
+    }
+    indirmeOnayi(context, hedefler, _p, _dakika(d));
   }
 
   @override
@@ -192,6 +206,32 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             icon: const Icon(Icons.format_list_bulleted),
             label: const Text('Kaynaklar'),
           ),
+          if (!dizi)
+            ListenableBuilder(
+              listenable: Indirmeler.i,
+              builder: (c, _) {
+                final x = Indirmeler.i.bul(d.filmHedefi.anahtar);
+                if (x != null && x.bitti) {
+                  return OutlinedButton.icon(
+                    onPressed: () => indirileniOynat(context, x),
+                    icon: const Icon(Icons.download_done, color: R.hazirFg),
+                    label: const Text('İndirildi · izle'),
+                  );
+                }
+                if (x != null && x.durum != IndirmeDurumu.hata) {
+                  return OutlinedButton.icon(
+                    onPressed: null,
+                    icon: const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    label: Text(x.durum == IndirmeDurumu.iniyor ? 'İndiriliyor · %${(x.yuzde * 100).round()}' : 'İndirme sırada'),
+                  );
+                }
+                return OutlinedButton.icon(
+                  onPressed: () => _indir([(d.filmHedefi, '')]),
+                  icon: const Icon(Icons.download_outlined),
+                  label: const Text('İndir'),
+                );
+              },
+            ),
           if (fragman != null)
             OutlinedButton.icon(
               onPressed: () => youtubeOynat(context, fragman, '${p.ad} · Fragman'),
@@ -250,6 +290,15 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             const Text('Bölümler', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             const Spacer(),
             Text('${liste.length} bölüm', style: const TextStyle(color: R.soluk, fontSize: 13)),
+            if (liste.isNotEmpty)
+              TextButton.icon(
+                onPressed: () => _indir([
+                  for (final b in liste)
+                    if (Indirmeler.i.bul(b.hedef.anahtar) == null) (b.hedef, b.baslik)
+                ]),
+                icon: const Icon(Icons.download_outlined, size: 18),
+                label: const Text('Sezonu indir'),
+              ),
           ]),
         ),
       ),
@@ -322,7 +371,21 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${b.no}. ${b.baslik}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(
+                  child: Text('${b.no}. ${b.baslik}',
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                ),
+                SizedBox(
+                  width: 40,
+                  height: 28,
+                  child: OverflowBox(
+                    maxWidth: 48,
+                    maxHeight: 48,
+                    child: IndirDugmesi(hedef: b.hedef, indir: () => _indir([(b.hedef, b.baslik)])),
+                  ),
+                ),
+              ]),
               if (g != null)
                 Text(g.bitti ? 'İzlendi' : g.kalanEtiket, style: const TextStyle(color: R.hazirFg, fontSize: 12)),
               if (b.ozet != null)

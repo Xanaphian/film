@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'api.dart';
+import 'indirmeler.dart';
 import 'ekranlar/giris.dart';
 import 'ekranlar/kabuk.dart';
 import 'tema.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
       ..jeton = 'onizleme'
       ..profil = const int.fromEnvironment('PROFIL', defaultValue: 1);
   }
+  unawaited(Indirmeler.i.yukle());
   runApp(const Uygulama());
 }
 

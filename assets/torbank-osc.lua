@@ -136,6 +136,8 @@ local I = {
     fs_off = "m 7.7 3 l 10 3 l 10 10 l 3 10 l 3 7.7 l 7.7 7.7 m 14 3 l 16.3 3 l 16.3 7.7 l 21 7.7 l 21 10 l 14 10 m 14 14 l 21 14 l 21 16.3 l 16.3 16.3 l 16.3 21 l 14 21 m 3 14 l 10 14 l 10 21 l 7.7 21 l 7.7 16.3 l 3 16.3",
     arrow = "m 3.5 12 l 10.5 5 l 12.1 6.6 l 7.8 10.9 l 20.5 10.9 l 20.5 13.1 l 7.8 13.1 l 12.1 17.4 l 10.5 19",
     check = "m 4 12.5 l 5.6 10.9 l 9.5 14.8 l 18.4 5.9 l 20 7.5 l 9.5 18",
+    prev = "m 5 5 l 7.6 5 l 7.6 19 l 5 19 m 19 5 l 19 19 l 9 12",
+    next = "m 16.4 5 l 19 5 l 19 19 l 16.4 19 m 5 5 l 15 12 l 5 19",
     eps = "m 3 4.5 l 21 4.5 l 21 6.8 l 3 6.8 m 3 10.8 l 21 10.8 l 21 13.2 l 3 13.2 m 3 17.2 l 14 17.2 l 14 19.5 l 3 19.5 m 16 15.5 l 21.5 18.35 l 16 21.2",
 }
 
@@ -529,6 +531,13 @@ local function next_ep()
     end
 end
 
+local function prev_ep()
+    if not eps or type(eps.cur) ~= "table" then return nil end
+    for i, it in ipairs(eps.list) do
+        if it[1] == eps.cur[1] and it[2] == eps.cur[2] then return eps.list[i - 1] end
+    end
+end
+
 -- Seçilen bölüme geç: uygulama bu oynatıcıyı kapatıp o bölümü açar
 local function choose_ep(s, e)
     if cd.gitti then return end
@@ -852,6 +861,16 @@ local function render()
         rrect(px, cy - ph / 2, pw, ph, ph / 2, WHITE, (over or menu == "eps") and 200 or 228)
         icon(I.eps, px + 24 * S, cy, 20 * S, WHITE, 0)
         text(px + 42 * S, cy, "Bölümler", 16 * S, WHITE, 0, 4, true)
+        -- önceki / sonraki bölüm
+        local nx, pv = next_ep(), prev_ep()
+        local bx = px - 10 * S - hit_w / 2
+        if nx then
+            ctl(bx, I.next, function() choose_ep(nx[1], nx[2]) end, 22 * S)
+            bx = bx - 50 * S
+        end
+        if pv then
+            ctl(bx, I.prev, function() choose_ep(pv[1], pv[2]) end, 22 * S)
+        end
     end
 
     if menu == "eps" and eps and eps_x then

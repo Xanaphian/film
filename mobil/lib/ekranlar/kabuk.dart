@@ -9,6 +9,7 @@ import '../ortak.dart';
 import '../tema.dart';
 import 'ana_sayfa.dart';
 import 'ara.dart';
+import 'indirilenler.dart';
 import 'profil.dart';
 import 'spor.dart';
 import 'youtube.dart';
@@ -31,6 +32,7 @@ const _sekmeler = [
   _Sekme('Keşfet', Icons.search, Icons.search),
   _Sekme('YouTube', Icons.smart_display_outlined, Icons.smart_display),
   _Sekme('Spor', Icons.sports_soccer_outlined, Icons.sports_soccer),
+  _Sekme('İndirilenler', Icons.download_outlined, Icons.download),
   _Sekme('Profil', Icons.person_outline, Icons.person),
 ];
 
@@ -44,6 +46,7 @@ class _KabukState extends State<Kabuk> {
         1 => const AraSayfasi(),
         2 => const YoutubeSayfasi(),
         3 => const SporSayfasi(),
+        4 => const IndirilenlerSayfasi(),
         _ => ProfilSayfasi(profilDegistir: widget.profilDegistir),
       };
 

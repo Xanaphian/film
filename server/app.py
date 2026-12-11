@@ -1084,8 +1084,10 @@ from fastapi.exceptions import RequestValidationError  # noqa: E402
 # YouTube araması ve oynatması (yt-dlp sunucuda; uygulama yt-dlp çalıştırmaz)
 from youtube import make_router as youtube_router  # noqa: E402
 import esitle  # noqa: E402
+import indir  # noqa: E402
 
 app.include_router(youtube_router(current_account))
+app.include_router(indir.make_router(current_account))
 app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s), lambda v, s: _kayma_sil(v, s)))
 
 

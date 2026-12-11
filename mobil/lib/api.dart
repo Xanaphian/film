@@ -85,6 +85,8 @@ class Api {
 
   static String mutlak(String yol) => yol.startsWith('http') ? yol : '$sunucu$yol';
 
+  Map<String, String> get basliklar => _basliklar;
+
   Map<String, String> get _basliklar => {
         'content-type': 'application/json',
         'user-agent': 'WatchNaphian-Android/0.1',

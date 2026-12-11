@@ -8,7 +8,10 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'dart:io';
+
 import '../api.dart';
+import '../indirmeler.dart';
 import '../modeller.dart';
 import '../ortak.dart';
 import '../servis.dart';
@@ -228,6 +231,36 @@ Future<void> kaldigiYerdenIzle(BuildContext context, GecmisKaydi e) async {
   await izle(context, e.hedef, e.kaynak, null, onceki: e);
 }
 
+/// İndirilmiş filmi/bölümü internetsiz oynatır (altyazılar telefondan).
+Future<void> indirileniOynat(BuildContext context, Indirme d) async {
+  final dosya = d.dosya;
+  if (dosya == null || !File(dosya).existsSync()) {
+    bildir(context, 'Dosya bulunamadı, yeniden indir', hata: true);
+    return;
+  }
+  final alt = <(String, String)>[];
+  for (final a in d.altyazilar) {
+    try {
+      alt.add((a.ad, await File(a.yol).readAsString()));
+    } catch (_) {}
+  }
+  final k = d.kayit;
+  final bas = (!k.bitti && k.konum > 5) ? k.konum : null;
+  if (!context.mounted) return;
+  await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+    builder: (_) => OynaticiSayfasi(
+      url: dosya,
+      baslik: d.hedef.etiket,
+      altyazilar: alt,
+      atlamalar: d.atlamalar,
+      turkce: d.turkce,
+      kayit: k,
+      bas: bas,
+      indirme: d.id,
+    ),
+  ));
+}
+
 Future<void> youtubeOynat(BuildContext context, String id, String baslik) async {
   await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
     builder: (_) => _HazirlaSayfasi.youtube(youtubeId: id, baslik: baslik),
@@ -387,6 +420,8 @@ class OynaticiSayfasi extends StatefulWidget {
   final GecmisKaydi? kayit;
   final double? bas;
   final String videoAnahtari;
+  /// İndirilmiş dosya oynatılıyorsa indirmenin kimliği (internet gerekmez)
+  final String? indirme;
 
   const OynaticiSayfasi({
     super.key,
@@ -400,6 +435,7 @@ class OynaticiSayfasi extends StatefulWidget {
     this.kayit,
     this.bas,
     this.videoAnahtari = '',
+    this.indirme,
   });
 
   @override
@@ -545,7 +581,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (widget.sesUrl != null) {
       await _p.setAudioTrack(AudioTrack.uri(widget.sesUrl!, title: 'Ses', language: 'tr'));
     }
-    if (widget.sesUrl == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
+    if (widget.sesUrl == null && widget.indirme == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
     if (widget.kayit != null) {
       _kayitZamani = Timer.periodic(const Duration(seconds: 15), (_) => _kaydet());
     }
@@ -570,7 +606,19 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       final l = d.bolumler.where((b) => b.sezon > 0).toList()
         ..sort((a, b) => a.sezon != b.sezon ? a.sezon.compareTo(b.sezon) : a.no.compareTo(b.no));
       if (mounted && l.length > 1) setState(() => _bolumler = l);
-    } catch (_) {}
+    } catch (_) {
+      // internet yok: telefondaki indirilmiş bölümler arasında gezilir
+      final l = [
+        for (final x in Indirmeler.i.dizininBolumleri(k.metaId))
+          if (x.bitti) Bolum(x.kayit.sezon!, x.kayit.bolum!, x.bolumAdi, null, null, x.hedef),
+      ];
+      if (mounted && l.length > 1) setState(() => _bolumler = l);
+    }
+  }
+
+  Bolum? get _onceki {
+    final i = _bolumler.indexWhere(_buBolum);
+    return i > 0 ? _bolumler[i - 1] : null;
   }
 
   bool _buBolum(Bolum b) => b.sezon == widget.kayit?.sezon && b.no == widget.kayit?.bolum;
@@ -643,6 +691,13 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     await _p.pause();
     await _kaydet();
     if (!mounted) return;
+    final yerel = Indirmeler.i.bul(b.hedef.anahtar);
+    if (yerel != null && yerel.bitti) {
+      final nav = Navigator.of(context, rootNavigator: true);
+      nav.pop();
+      await indirileniOynat(nav.context, yerel);
+      return;
+    }
     final h = b.hedef..turkce = widget.turkce;
     final on = widget.kayit!.onizleme;
     final iptal = Iptal();
@@ -897,6 +952,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (dur <= 0 || pos <= 0) return;
     k.konum = pos;
     k.sure = dur;
+    if (widget.indirme != null) Indirmeler.i.konumKaydet(widget.indirme!, pos, dur);
     await gecmiseYaz(k);
   }
 
@@ -906,6 +962,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     _yaziZamani?.cancel();
     _sayac?.cancel();
     _kaydet();
+    // izlenip bitirilen indirme telefonda yer kaplamasın (ayar açıksa)
+    if (widget.indirme != null) Indirmeler.i.izlendiyseSil(widget.indirme!);
     // Elle kaydırılan indirilmiş altyazılar ortak hafızaya bildirilir
     for (final e in _kaymalar.entries) {
       if (e.key.isNotEmpty) altyaziKaymasiBildir(widget.videoAnahtari, e.key, e.value);
@@ -1113,7 +1171,17 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       const MaterialPlayOrPauseButton(),
       const MaterialPositionIndicator(),
       const Spacer(),
-      // dizi: bölüm seçici (sağ altta)
+      // dizi: önceki / sonraki bölüm ve bölüm seçici (sağ altta)
+      if (_onceki != null)
+        MaterialCustomButton(
+          icon: const Icon(Icons.skip_previous),
+          onPressed: () => _bolumeGec(_onceki!),
+        ),
+      if (_sonraki != null)
+        MaterialCustomButton(
+          icon: const Icon(Icons.skip_next),
+          onPressed: () => _bolumeGec(_sonraki!),
+        ),
       if (_bolumler.isNotEmpty)
         TextButton.icon(
           onPressed: _bolumMenusu,
