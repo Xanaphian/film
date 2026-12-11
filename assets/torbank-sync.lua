@@ -44,6 +44,7 @@ local st = {
     applied_delay = nil, applied_speed = nil,
     manual = false,
     enabled = true,
+    sunucu = {},        -- sunucunun sesle eşitlediği altyazı dosyaları (bunlara dokunulmaz)
 }
 
 local function set_state(s)
@@ -270,6 +271,12 @@ local function tick()
             st.applied_delay, st.applied_speed = mp.get_property_number("sub-delay") or 0, nil
         end
     end
+    if path and st.sunucu[path] then
+        -- sunucu bütün sesi dinleyip parça parça oturttu; buradaki tek kaydırmalı
+        -- yöntem ondan iyi olamaz
+        set_state("sunucu")
+        return
+    end
     if not st.cues or #st.cues < MIN_CUES then
         set_state(path and "nosub" or "")
         return
@@ -307,7 +314,19 @@ mp.observe_property("user-data/torbank/autosync_off", "native", function(_, v)
     st.enabled = not v
 end)
 
-mp.register_script_message("torbank-autosync", function(arg)
+mp.register_script_message("torbank-autosync", function(arg, path)
+    if arg == "sunucu" and path then
+        -- dosya sunucuda düzeltilip yeniden yüklendi: önceki yerel kaydırmayı geri al
+        st.sunucu[path] = true
+        if current_sub_file() == path and not st.manual then
+            mp.set_property_number("sub-speed", 1)
+            mp.set_property_number("sub-delay", 0)
+            st.applied_delay, st.applied_speed = 0, nil
+        end
+        st.cue_path = nil
+        set_state("sunucu")
+        return
+    end
     if arg == "on" then
         st.manual = false
         st.applied_delay = mp.get_property_number("sub-delay") or 0

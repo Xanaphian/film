@@ -275,6 +275,57 @@ Future<String?> altyaziEsitle(String url, String video, String dosya, String srt
   }
 }
 
+/// Sesten eşitleme sonucu (bir altyazı için).
+class EsitlemeSonucu {
+  final String ad; // altyazı dosya adı
+  final String? srt; // düzeltilmiş metin (değişiklik gerekmiyorsa null)
+  final bool uymuyor; // bu videoya ait değil (başka kesim/bölüm)
+  final double uyum;
+  EsitlemeSonucu(this.ad, this.srt, this.uymuyor, this.uyum);
+}
+
+/// Sunucu videonun sesini arka planda baştan sona dinleyip altyazıları parça
+/// parça (reklam arası/kesim farklarıyla birlikte) oturtur. Bu çağrı o ana
+/// kadarki en iyi sonucu döner; durum 'dinleniyor' ise birkaç saniye sonra
+/// yeniden sorulur. Sunucu bu ucu bilmiyorsa (eski sürüm) null döner.
+Future<(String, List<EsitlemeSonucu>)?> altyazilariEsitle(
+    String url, String video, double baslangic, List<(String, String)> altyazilar) async {
+  if (video.isEmpty) return null;
+  final adlar = <String, String>{};
+  final liste = <Map<String, String>>[];
+  for (final a in altyazilar) {
+    final k = altyaziParcalari(a.$1).kimlik;
+    if (k == null || adlar.containsKey(k)) continue;
+    adlar[k] = a.$1;
+    liste.add({'sub': k, 'srt': a.$2});
+  }
+  if (liste.isEmpty) return null;
+  try {
+    final r = await _api.post('/api/altyazi/esitle2', {
+      'url': url,
+      'video': video,
+      'baslangic': baslangic,
+      'diller': ['tur', 'eng'],
+      'altyazilar': liste.take(12).toList(),
+    }, sure: const Duration(seconds: 90));
+    if (r is! Map) return null;
+    final sonuc = <EsitlemeSonucu>[];
+    for (final x in (r['sonuclar'] as List? ?? const [])) {
+      final m = x as Map;
+      final ad = adlar[m['sub']];
+      if (ad == null) continue;
+      sonuc.add(EsitlemeSonucu(ad, m['srt'] is String ? m['srt'] as String : null, m['uymuyor'] == true,
+          (m['uyum'] as num?)?.toDouble() ?? 0));
+    }
+    return ((r['durum'] ?? 'hata') as String, sonuc);
+  } on ApiHata catch (e) {
+    if (e.kod == 404 || e.kod == 405) return ('eski', <EsitlemeSonucu>[]);
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
 // ----------------------------------------------------------- izleme geçmişi
 
 Future<List<GecmisKaydi>> gecmis() async {

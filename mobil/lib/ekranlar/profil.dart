@@ -1,4 +1,4 @@
-// Profil ve ayarlar: profil değiştir, altyazı dilleri, çıkış.
+// Profil ve ayarlar: profil değiştir, altyazı dilleri ve görünümü, çıkış.
 
 import 'package:flutter/material.dart';
 
@@ -76,6 +76,66 @@ class _ProfilSayfasiState extends State<ProfilSayfasi> {
                     },
                   ),
               ]),
+              const SizedBox(height: 24),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(4, 0, 4, 4),
+                child: Text('Altyazı görünümü', style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(4, 0, 4, 6),
+                child: Text('İzlerken altyazı menüsünden de değiştirebilirsin.',
+                    style: TextStyle(color: R.silik, fontSize: 12.5)),
+              ),
+              Row(children: [
+                const SizedBox(width: 70, child: Text('Boyut')),
+                Expanded(
+                  child: Slider(
+                    value: _o.altyaziBoyut,
+                    min: 0.5,
+                    max: 2.5,
+                    divisions: 40,
+                    onChanged: (v) => setState(() => _o.altyaziBoyut = double.parse(v.toStringAsFixed(2))),
+                    onChangeEnd: (_) => _o.kaydet(),
+                  ),
+                ),
+                SizedBox(width: 52, child: Text('%${(_o.altyaziBoyut * 100).round()}', textAlign: TextAlign.end)),
+              ]),
+              Row(children: [
+                const SizedBox(width: 70, child: Text('Konum')),
+                Expanded(
+                  child: Slider(
+                    value: _o.altyaziKonum.toDouble(),
+                    min: 0,
+                    max: 45,
+                    divisions: 45,
+                    onChanged: (v) => setState(() => _o.altyaziKonum = v.round()),
+                    onChangeEnd: (_) => _o.kaydet(),
+                  ),
+                ),
+                SizedBox(
+                    width: 52,
+                    child: Text(_o.altyaziKonum == 0 ? 'En alt' : '%${_o.altyaziKonum}', textAlign: TextAlign.end)),
+              ]),
+              // önizleme
+              Container(
+                height: 120,
+                margin: const EdgeInsets.only(top: 4),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFF465C78), Color(0xFF12141A)]),
+                ),
+                alignment: Alignment.bottomCenter,
+                padding: EdgeInsets.only(bottom: 10 + 80 * _o.altyaziKonum / 100),
+                child: Text('Yüzünü bile görmemiştin.',
+                    style: TextStyle(
+                        fontSize: 14 * _o.altyaziBoyut,
+                        color: Colors.white,
+                        backgroundColor: const Color(0xaa000000),
+                        height: 1.4)),
+              ),
               const SizedBox(height: 24),
               _kutu([
                 ListTile(
