@@ -288,7 +288,9 @@ class EsitlemeSonucu {
 /// parça (reklam arası/kesim farklarıyla birlikte) oturtur. Bu çağrı o ana
 /// kadarki en iyi sonucu döner; durum 'dinleniyor' ise birkaç saniye sonra
 /// yeniden sorulur. Sunucu bu ucu bilmiyorsa (eski sürüm) null döner.
-Future<(String, List<EsitlemeSonucu>)?> altyazilariEsitle(
+/// Dönen: (durum, sonuçlar, hazır). hazır: başlangıç yeri için düzeltme çıktı
+/// (oynatma bunu bekleyerek başlar; eski sunucu bilmez → true).
+Future<(String, List<EsitlemeSonucu>, bool)?> altyazilariEsitle(
     String url, String video, double baslangic, List<(String, String)> altyazilar) async {
   if (video.isEmpty) return null;
   final adlar = <String, String>{};
@@ -317,9 +319,9 @@ Future<(String, List<EsitlemeSonucu>)?> altyazilariEsitle(
       sonuc.add(EsitlemeSonucu(ad, m['srt'] is String ? m['srt'] as String : null, m['uymuyor'] == true,
           (m['uyum'] as num?)?.toDouble() ?? 0));
     }
-    return ((r['durum'] ?? 'hata') as String, sonuc);
+    return ((r['durum'] ?? 'hata') as String, sonuc, r['hazir'] != false);
   } on ApiHata catch (e) {
-    if (e.kod == 404 || e.kod == 405) return ('eski', <EsitlemeSonucu>[]);
+    if (e.kod == 404 || e.kod == 405) return ('eski', <EsitlemeSonucu>[], true);
     return null;
   } catch (_) {
     return null;

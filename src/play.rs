@@ -172,6 +172,14 @@ pub fn watch(
         extra.push("--alang=tr,tur,tr-TR".into());
     }
     let auto_ai = cfg.ai_subs && !target.turkish && !crate::backend::token().is_empty();
+    // altyazılar başlangıç yerinde sese oturtulmadan oynatma başlamasın (en çok ~15 sn)
+    if !subs.is_empty() && !crate::backend::token().is_empty() {
+        emit(Event::Status("Altyazı sese göre eşitleniyor…".into()));
+        on_esitle(&url, &hint, &subs, opts.start.unwrap_or(0.0), &cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err("İptal edildi".into());
+        }
+    }
     run_player(cfg, &url, &title, &subs, opts, cancel, &emit, sub_note, Some(filename), extra, auto_ai, Some(&hint))
 }
 
@@ -369,6 +377,61 @@ fn sub_lang(path: &std::path::Path) -> String {
     p.len().checked_sub(4).and_then(|i| p.get(i)).map(|s| s.to_string()).unwrap_or_default()
 }
 
+/// Sunucunun verdiği (eşitlenmemiş) altyazı metinleri: kimlikler ve kalıcı
+/// düzeltmeler bunlara göre. on_esitle dosyayı değiştirmeden önce buraya koyar.
+static ORIJINAL: std::sync::Mutex<Vec<(std::path::PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn orijinal_metin(p: &std::path::Path) -> Option<String> {
+    let o = ORIJINAL.lock().ok()?;
+    o.iter().find(|(x, _)| x == p).map(|(_, t)| t.clone())
+}
+
+/// Oynatmadan önce: sunucu başlangıç yerinin çevresini dinleyip oradaki kaymayı
+/// bulana kadar (ya da ~15 sn) bekler, düzeltilmiş metni dosyaya yazar.
+fn on_esitle(stream: &str, hint: &crate::subs::VideoHint, subs: &[std::path::PathBuf], start: f64, cancel: &AtomicBool) {
+    let Some(video) = video_key(hint) else { return };
+    let ilk: Vec<(std::path::PathBuf, String, String)> = subs
+        .iter()
+        .filter(|p| !p.to_string_lossy().contains("tr-ai"))
+        .filter_map(|p| Some((p.clone(), sub_id(p)?, std::fs::read_to_string(p).ok()?)))
+        .collect();
+    if ilk.is_empty() {
+        return;
+    }
+    if let Ok(mut o) = ORIJINAL.lock() {
+        o.retain(|(p, _)| !ilk.iter().any(|(x, _, _)| x == p));
+        o.extend(ilk.iter().map(|(p, _, t)| (p.clone(), t.clone())));
+        let fazla = o.len().saturating_sub(60);
+        o.drain(..fazla).for_each(drop);
+    }
+    let gonder: Vec<(String, String)> = ilk.iter().map(|(_, k, t)| (k.clone(), t.clone())).collect();
+    let son = Instant::now() + Duration::from_secs(15);
+    loop {
+        let Ok(v) = crate::backend::altyazi_esitle(stream, &video, start, &gonder) else { return };
+        for s in v.get("sonuclar").and_then(|x| x.as_array()).into_iter().flatten() {
+            let (Some(k), Some(yeni)) = (s.get("sub").and_then(|x| x.as_str()), s.get("srt").and_then(|x| x.as_str())) else {
+                continue;
+            };
+            if let Some((path, _, _)) = ilk.iter().find(|(_, kk, _)| kk == k) {
+                let _ = std::fs::write(path, yeni.as_bytes());
+            }
+        }
+        // eski sunucu "hazir" bilmez: beklemeden başla
+        if v.get("hazir").and_then(|x| x.as_bool()).unwrap_or(true) || Instant::now() >= son {
+            return;
+        }
+        for _ in 0..8 {
+            if cancel.load(Ordering::Relaxed) || Instant::now() >= son {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+    }
+}
+
 /// Sunucu videonun sesini arka planda baştan sona dinleyip altyazıları parça parça
 /// (reklam arası/kesim farkları dahil) oturtur. Sonuç geldikçe dosya yenilenir ve
 /// mpv'de yeniden yüklenir; seçili altyazı bu videoya ait değilse aynı dilde
@@ -382,11 +445,14 @@ fn start_sub_sync(
     stop: Arc<AtomicBool>,
 ) {
     let Some(video) = video_key(hint) else { return };
-    // sunucunun verdiği metinler (kimlik bunlara göre)
+    // sunucunun verdiği metinler (kimlik bunlara göre; on_esitle değiştirdiyse orijinali)
     let ilk: Vec<(std::path::PathBuf, String, String)> = subs
         .iter()
         .filter(|p| !p.to_string_lossy().contains("tr-ai"))
-        .filter_map(|p| Some((p.clone(), sub_id(p)?, std::fs::read_to_string(p).ok()?)))
+        .filter_map(|p| {
+            let metin = orijinal_metin(p).or_else(|| std::fs::read_to_string(p).ok())?;
+            Some((p.clone(), sub_id(p)?, metin))
+        })
         .collect();
     if ilk.is_empty() {
         return;
@@ -394,8 +460,11 @@ fn start_sub_sync(
     std::thread::spawn(move || {
         let cmd = |v: serde_json::Value| crate::player::command(&ipc, v);
         let gonder: Vec<(String, String)> = ilk.iter().map(|(_, k, t)| (k.clone(), t.clone())).collect();
-        let mut simdiki: std::collections::HashMap<String, String> =
-            ilk.iter().map(|(_, k, t)| (k.clone(), t.clone())).collect();
+        // dosyada şu an olan metin (on_esitle düzeltmiş olabilir)
+        let mut simdiki: std::collections::HashMap<String, String> = ilk
+            .iter()
+            .map(|(p, k, t)| (k.clone(), std::fs::read_to_string(p).unwrap_or_else(|_| t.clone())))
+            .collect();
         let mut uymuyor: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
         let mut hata = 0;
         let mut bekle = Duration::from_secs(3);

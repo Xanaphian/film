@@ -378,6 +378,70 @@ def hizala(srt: str, konusma: np.ndarray, bilinen: np.ndarray) -> dict:
             "degisim": round(float(degisim), 2)}
 
 
+# ------------------------------------------------------------------ erken (başlangıç yeri) hizalama
+ERKEN_ONCE = 30.0     # başlangıçtan önce dinlenen (sn)
+ERKEN_SONRA = 120.0   # başlangıçtan sonra dinlenen (sn)
+ERKEN_ARALIK = 150.0  # aranan kayma (± sn)
+ERKEN_SINIR = 400.0   # bundan az ses biliniyorsa yalnız erken hizalama kullanılır
+
+
+def _kor(m: np.ndarray, c: np.ndarray, x: int, y: int, R: int) -> np.ndarray:
+    """m (altyazı maskesi) ile c[x:y] (konuşma) korelasyonu, kayma ±R: dizin j → kayma (R-j)*K."""
+    cc = c[x:y]
+    seg = np.zeros(len(cc) + 2 * R, np.float64)
+    s0 = x - R
+    src = m[max(0, s0):y + R]
+    seg[max(0, -s0):max(0, -s0) + len(src)] = src
+    L = 1 << int(np.ceil(np.log2(len(seg) + len(cc))))
+    return np.fft.irfft(np.fft.rfft(seg, L) * np.conj(np.fft.rfft(cc, L)), L)[:2 * R + 1]
+
+
+def bolge(bas: float, n: int) -> tuple[int, int]:
+    """Başlangıç yerinin çevresi (ızgara dizinleri)."""
+    a = int(max(0.0, bas - ERKEN_ONCE) / K)
+    b = min(n, int((bas + ERKEN_SONRA) / K))
+    return a, b
+
+
+def erken_hizala(srt: str, konusma: np.ndarray, bilinen: np.ndarray, bas: float) -> dict | None:
+    """Yalnız başlangıç yerinin çevresi (~2,5 dk) dinlenmişken: oradaki kaymayı bulur.
+    Bölgenin iki yarısı aynı kaymayı vermezse (kanıt zayıf) uygulanmaz.
+    Bütün bölüm dinlendikçe hizala() bunun yerine geçer."""
+    ar = sorted(araliklar(srt))
+    a, b = bolge(bas, len(konusma))
+    if len(ar) < 10 or b - a < int(90 / K) or bilinen[a:b].mean() < 0.95:
+        return None
+    bil = np.zeros(len(bilinen), bool)
+    bil[a:b] = bilinen[a:b]
+    c = _merkezli(konusma, bil)
+    R = int(ERKEN_ARALIK / K)
+    en = None
+    for oran in ORANLAR:
+        m = _maske(ar, b + R + 10, oran, 0.0)
+        kor = _kor(m, c, a, b, R)
+        j = int(kor.argmax())
+        med = float(np.median(kor))
+        mad = float(np.median(np.abs(kor - med))) + 1e-9
+        z = (float(kor[j]) - med) / mad
+        if oran != 1.0:
+            z /= 1.15  # kare hızı farkı daha az görülür
+        if en is None or z > en[0]:
+            en = (z, oran, (R - j) * K, m, float(kor[j]), mad)
+        if oran == 1.0:
+            dokunma = float(kor[R])  # altyazı olduğu gibi kalsa
+    z, oran, kay, m, tepe, mad = en
+    h = (a + b) // 2
+    yarilar = [(R - int(_kor(m, c, x, y, R).argmax())) * K for x, y in ((a, h), (h, b))]
+    tutarli = abs(yarilar[0] - yarilar[1]) <= 1.0
+    ustunluk = (tepe - dokunma) / mad
+    degisim = abs((oran - 1.0) * bas + kay)
+    # kayıtlı bölümlerde (720 deneme): 207 düzeldi, hiçbiri bozulmadı; küçük (<1 sn)
+    # kaymalar bütün bölüm dinlenince düzelir
+    uygula = tutarli and z >= 4.5 and ustunluk >= 1.0 and degisim >= 1.0
+    return {"harita": {"oran": float(oran), "parcalar": [[0.0, round(float(kay), 3)]]}, "z": round(float(z), 1),
+            "uygula": bool(uygula), "tutarli": bool(tutarli), "degisim": round(float(degisim), 2)}
+
+
 # ------------------------------------------------------------------ ses okuma işi
 
 def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int, int]:
@@ -470,7 +534,15 @@ class Dinleme:
                         self.sure = sure
                         self.konusma = np.zeros(int(sure / K), np.float32)
                         self.bilinen = np.zeros(int(sure / K), bool)
-                b0 = max(0.0, min(baslangic - 30, sure - 120))
+                b0 = max(0.0, min(baslangic - ERKEN_ONCE, sure - 120))
+                # başlangıç yerinin çevresi önce, parça parça aynı anda: oynatma başlamadan eşitlenebilsin
+                ilk = [(t, min(t + 30.0, sure)) for t in np.arange(b0, min(sure, b0 + ERKEN_ONCE + ERKEN_SONRA), 30.0)]
+                isler = [threading.Thread(target=self._oku_sessiz, args=(url, float(x), y, iz, kanal), daemon=True)
+                         for x, y in ilk]
+                for t in isler:
+                    t.start()
+                for t in isler:
+                    t.join()
                 araliklar_ = [(b0, sure)] + ([(0.0, b0)] if b0 > 0 else [])
                 for bas, son in araliklar_:
                     self._oku(url, bas, son, iz, kanal)
@@ -486,10 +558,23 @@ class Dinleme:
             with self.kilit:
                 self.calisiyor = False
 
-    def _oku(self, url, bas, son, iz, kanal):
+    def _oku_sessiz(self, *a):
+        try:
+            self._oku(*a, atla=False)
+        except Exception:
+            pass  # sıradaki okuma bu kısmı yeniden dener
+
+    def bolge_hazir(self, bas: float) -> bool:
+        with self.kilit:
+            if not len(self.bilinen):
+                return False
+            a, b = bolge(bas, len(self.bilinen))
+            return b > a and float(self.bilinen[a:b].mean()) >= 0.95
+
+    def _oku(self, url, bas, son, iz, kanal, atla=True):
         # bu aralıkta zaten bilinen baştaki kısmı atla (önceki çalışmadan)
         i0 = int(bas / K)
-        while i0 < int(son / K) and self.bilinen[i0:i0 + int(self.BLOK / K)].all():
+        while atla and i0 < int(son / K) and self.bilinen[i0:i0 + int(self.BLOK / K)].all():
             i0 += int(self.BLOK / K)
         bas = i0 * K
         if bas >= son - 1:
@@ -722,6 +807,14 @@ def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str
                 sonuclar.append({"sub": a.sub, "srt": None, "uymuyor": kalici["uymuyor"], "uyum": 1.0,
                                  "kesin": True})
                 continue
+            konusma, bilinen, _ = d.anlik()
+            if not d.bitti and len(bilinen) and bilinen.sum() * K < ERKEN_SINIR:
+                # yalnız başlangıç yeri dinlendi: oradaki kaymayı uygula (gerisi dinlendikçe gelir)
+                e = erken_hizala(a.srt, konusma, bilinen, body.baslangic)
+                sonuclar.append({"sub": a.sub, "srt": uygula_parcali(a.srt, e["harita"]) if e and e["uygula"] else None,
+                                 "uymuyor": False, "uyum": 0.0, "kesin": False, "z": e["z"] if e else 0.0, "parca": 1,
+                                 "erken": True})
+                continue
             s = _hizala_onbellekli(d, a.sub, a.srt)
             if s is None:
                 sonuclar.append({"sub": a.sub, "srt": None, "uymuyor": False, "uyum": 0.0, "kesin": False})
@@ -732,7 +825,9 @@ def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str
                              "uymuyor": s["uymuyor"], "uyum": s["tutarlilik"] if not s["uymuyor"] else 0.0,
                              "kesin": d.bitti, "z": s["z"], "parca": len(s["harita"]["parcalar"])})
         durum = "tamam" if d.bitti else ("hata" if d.hata and not d.calisiyor else "dinleniyor")
-        return {"durum": durum, "kapsam": round(d.kapsam(), 3), "sonuclar": sonuclar}
+        # hazir: başlangıç yeri için düzeltme çıktı (uygulama oynatmayı bunu bekleyerek başlatır)
+        hazir = durum != "dinleniyor" or all(x["kesin"] for x in sonuclar) or d.bolge_hazir(body.baslangic)
+        return {"durum": durum, "kapsam": round(d.kapsam(), 3), "hazir": bool(hazir), "sonuclar": sonuclar}
 
     @r.post("/api/altyazi/esitle")
     def esitle_ucu(body: EsitleIn, acc: int = Depends(current_account)):
