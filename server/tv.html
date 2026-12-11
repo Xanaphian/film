@@ -87,11 +87,13 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 #ust2{position:absolute;right:30px;top:24px;font-size:22px;background:#000a;border-radius:10px;padding:8px 16px;display:none}
 #bildirim{position:absolute;left:50%;top:40px;transform:translateX(-50%);font-size:26px;background:#000c;border-radius:12px;padding:12px 26px;display:none;white-space:nowrap}
 #sonraki{position:absolute;right:40px;bottom:150px;display:none}
+#yardim{position:absolute;right:24px;bottom:16px;z-index:5;font-size:19px;color:#ddd;background:#000b;border-radius:10px;padding:8px 14px}
 #tuslar{position:absolute;right:40px;top:24px;font-size:17px;color:#bbb;background:#000a;border-radius:10px;padding:10px 14px;line-height:1.7;display:none}
 </style>
 </head>
 <body>
 <div id="kok">
+<div id="yardim"><span class="k">2</span><span class="k">4</span><span class="k">6</span><span class="k">8</span> gezin &nbsp; <span class="k">5</span> seç &nbsp; <span class="k">0</span> geri</div>
 
 <!-- GİRİŞ -->
 <div class="ekran" id="giris">
@@ -149,7 +151,7 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
   <video id="v" preload="auto"></video>
   <div id="alt"></div>
   <div id="bildirim"></div>
-  <div id="tuslar"><span class="k">OK</span> durdur / oynat<br><span class="k">◀</span><span class="k">▶</span> 10 sn geri / ileri<br><span class="k">▲</span> düğmeler<br><span class="k">7</span><span class="k">9</span> 1 dk geri / ileri<br><span class="k">1</span><span class="k">3</span> 5 dk geri / ileri<br><span class="k">2</span> altyazı · <span class="k">8</span> altyazı gecikmesi<br><span class="k">0</span> geri dön</div>
+  <div id="tuslar"><span class="k">5</span> durdur / oynat<br><span class="k">4</span><span class="k">6</span> 10 sn geri / ileri<br><span class="k">7</span><span class="k">9</span> 1 dk geri / ileri<br><span class="k">1</span><span class="k">3</span> 5 dk geri / ileri<br><span class="k">2</span> düğmeler (altyazı, bölüm…)<br><span class="k">8</span> altyazı gecikmesi · <span class="k">0</span> geri</div>
   <div id="oynatKap"><span class="dug ana" id="sonraki">Sonraki bölüm ▶</span>
   <div id="kontrol">
     <div id="oBaslik"></div>
@@ -230,6 +232,7 @@ function goster(ad, yiginla) {
   var e = document.querySelectorAll('.ekran');
   for (var i = 0; i < e.length; i++) e[i].className = 'ekran' + (e[i].id === ad ? ' acik' : '');
   simdiki = ad;
+  $('yardim').style.display = ad === 'oynat' ? 'none' : 'block';
 }
 function geriGit() {
   if (simdiki === 'oynat') { oynaticiKapat(); return; }
@@ -251,7 +254,8 @@ $('girBtn').onclick = function () {
     profilSec();
   }, function (e) { $('hata').textContent = e.message; });
 };
-$('kSifre').addEventListener('keydown', function (e) { if (e.keyCode === 13) $('girBtn').onclick(); });
+$('kSifre').addEventListener('keydown', function (e) { if (e.keyCode === 13) { this.blur(); $('girBtn').onclick(); } });
+$('kAdi').addEventListener('keydown', function (e) { if (e.keyCode === 13) { e.preventDefault(); odakla($('kSifre')); } });
 
 function profilSec(zorla) {
   istek('GET', '/api/me').then(function (me) {
@@ -260,7 +264,7 @@ function profilSec(zorla) {
     if (p.length === 1 && !zorla) { oturum.profil = p[0].id; oturumKaydet(); return anaGoster('ev'); }
     if (!p.length) { oturum.profil = 0; oturumKaydet(); return anaGoster('ev'); }
     var h = '';
-    p.forEach(function (x, i) { h += '<span class="dug" style="font-size:32px;padding:26px 40px" data-p="' + x.id + '"><span class="k">' + (i + 1) + '</span> ' + esc(x.name) + '</span>'; });
+    p.forEach(function (x, i) { h += '<span class="dug" style="font-size:32px;padding:26px 40px" data-p="' + x.id + '">' + esc(x.name) + '</span>'; });
     h += '<div style="margin-top:40px"><span class="dug kucuk" id="cikis">Çıkış yap</span></div>';
     $('profiller').innerHTML = h;
     var d = $('profiller').querySelectorAll('[data-p]');
@@ -279,7 +283,7 @@ var araMetni = '';
 
 function kartHtml(p, ek) {
   var img = p.poster ? '<img src="' + esc(resim(p.poster)) + '" onerror="this.outerHTML=\'<div class=bos>' + esc(p.name).replace(/'/g, '') + '</div>\'">' : '<div class="bos">' + esc(p.name) + '</div>';
-  return '<div class="kart" data-i="' + ek.i + '">' + (ek.no ? '<span class="no">' + ek.no + '</span>' : '') + img +
+  return '<div class="kart" data-i="' + ek.i + '">' + img +
     (ek.bar ? '<div class="bar" style="width:' + Math.round(ek.bar * 100) + '%"></div>' : '') +
     '<div class="ad">' + esc(ek.ad || p.name) + '</div></div>';
 }
@@ -368,8 +372,7 @@ function araGoster() {
     });
   }
   $('araBtn').onclick = ara;
-  kutu.addEventListener('keydown', function (e) { if (e.keyCode === 13) ara(); });
-  setTimeout(function () { kutu.focus(); }, 50);
+  kutu.addEventListener('keydown', function (e) { if (e.keyCode === 13) { e.preventDefault(); kutu.blur(); odakla(null); ara(); } });
 }
 
 var d = document.querySelectorAll('[data-sekme]');
@@ -487,8 +490,7 @@ function detayDugmeleri() {
       var ilerleme = g && g.duration > 0 ? Math.min(1, g.position / g.duration) : 0;
       g2 += '<div class="bolum" data-b="' + bolumler.indexOf(b) + '" style="position:relative">' +
         (b.thumbnail ? '<img src="' + esc(resim(b.thumbnail)) + '" onerror="this.style.visibility=\'hidden\'">' : '<div class="bos"></div>') +
-        '<span class="no" style="position:absolute;left:6px;top:6px;background:#000c;border-radius:6px;font-size:18px;padding:2px 9px;font-weight:bold">' + (i + 1) + '</span>' +
-        (ilerleme ? '<div style="position:absolute;left:0;top:104px;height:6px;background:#e50914;width:' + Math.round(ilerleme * 100) + '%"></div>' : '') +
+                (ilerleme ? '<div style="position:absolute;left:0;top:104px;height:6px;background:#e50914;width:' + Math.round(ilerleme * 100) + '%"></div>' : '') +
         '<div class="ad">' + b.episode + '. ' + esc(b.title || 'Bölüm') + '</div></div>';
     });
     if (bolumSayfa < sayfaSayisi - 1) g2 += '<span class="sayfala" id="bSonra" style="height:150px;line-height:150px;width:70px">›</span>';
@@ -932,7 +934,6 @@ function odakla(el) {
   odak = el;
   if (!el) return;
   el.classList.add('odak');
-  if (el.tagName === 'INPUT') el.focus();
   // satırda görünmeyen karta gelinirse kaydır
   var sira = el.parentNode;
   if (sira && sira.className === 'sira') {
@@ -989,50 +990,52 @@ document.addEventListener('mousemove', function () { document.body.classList.rem
 
 // ---------------------------------------------------------------- kumanda
 // Oklar fare okunu gezdirir, OK tıklar. Ek olarak rakam tuşları.
+// Bu TV'nin tarayıcısı okları fare oku için kullanıyor, sayfaya iletmiyor.
+// Bu yüzden gezinme rakamlarla: 2 yukarı, 8 aşağı, 4 sol, 6 sağ, 5 seç, 0 geri.
+// (Okları sayfaya ileten tarayıcılarda oklar da aynı işi yapar.)
 document.addEventListener('keydown', function (e) {
   var k = e.keyCode;
   var yaziyor = document.activeElement && document.activeElement.tagName === 'INPUT';
-  var ok = k === 37 || k === 38 || k === 39 || k === 40;
-  if (ok || k === 13) document.body.classList.add('tus');
   if (k === 461 || k === 10009 || k === 27 || (k === 8 && !yaziyor)) { e.preventDefault(); geriGit(); return; }
-  if (yaziyor) {
-    // yazarken: aşağı/yukarı ile kutudan çıkılır, Enter gönderir
-    if (k === 38 || k === 40) { e.preventDefault(); document.activeElement.blur(); yonGit(0, k === 40 ? 1 : -1); }
-    return;
-  }
+  if (yaziyor) return;
+  var yon = { 38: [0, -1], 40: [0, 1], 37: [-1, 0], 39: [1, 0] }[k];
   if (simdiki === 'oynat') {
     var kontrolAcik = $('kontrol').className === 'acik';
-    if (kontrolAcik && odakHala() && (ok || k === 13)) {
-      // düğmeler seçiliyken: oklar düğmeler arasında gezer, OK basar
-      if (k === 13) odakTikla();
-      else if (k === 37 || k === 39) yonGit(k === 39 ? 1 : -1, 0);
-      else if (!yonGit(0, k === 40 ? 1 : -1)) odakla(null);
-      kontrolGoster(v.paused);
+    var cubukta = kontrolAcik && odakHala();
+    if (cubukta) {
+      // düğmeler seçili: 4/6 (◀▶) gezer, 5/OK basar, 2/8 (▲▼) kapatır
+      var y2 = yon || { 52: [-1, 0], 54: [1, 0], 50: [0, -1], 56: [0, 1] }[k];
+      if (k === 13 || k === 53) odakTikla();
+      else if (k === 48) { odakla(null); kontrolZamani = Date.now() - 10000; }
+      else if (y2 && y2[0]) yonGit(y2[0], 0);
+      else if (y2) { if (!yonGit(0, y2[1])) { odakla(null); kontrolZamani = Date.now() - 10000; } }
+      else return;
       e.preventDefault();
+      if (odak) kontrolGoster(v.paused);
       return;
     }
     var bitti = true;
-    if (k === 13 && $('sonraki').style.display === 'inline-block') sonrakiBolumAc();
+    if ((k === 13 || k === 53) && $('sonraki').style.display === 'inline-block') sonrakiBolumAc();
     else if (k === 13 || k === 53 || k === 19 || k === 415 || k === 10252 || k === 463 || k === 179) durOynat();
     else if (k === 37 || k === 52 || k === 412 || k === 227) sar(-10);
     else if (k === 39 || k === 54 || k === 417 || k === 228) sar(10);
-    else if (k === 38 || k === 40) { kontrolGoster(true); odakla($('durBtn')); }
+    else if (k === 38 || k === 40 || k === 50) { kontrolGoster(true); odakla($('durBtn')); }
     else if (k === 55) sar(-60);
     else if (k === 57) sar(60);
     else if (k === 49) sar(-300);
     else if (k === 51) sar(300);
-    else if (k === 50 || k === 460) altyaziDegis();
+    else if (k === 460) altyaziDegis();
     else if (k === 56) gecikmeDegis();
     else if (k === 48 || k === 413) oynaticiKapat();
     else if (k === 425 && iz && iz.sonrakiBolum) sonrakiBolumAc();
     else bitti = false;
-    if (bitti) { e.preventDefault(); if (k !== 38 && k !== 40) kontrolGoster(v.paused); }
+    if (bitti) { e.preventDefault(); if (k !== 38 && k !== 40 && k !== 50) kontrolGoster(v.paused); }
     return;
   }
-  if (ok) { e.preventDefault(); yonGit(k === 37 ? -1 : k === 39 ? 1 : 0, k === 38 ? -1 : k === 40 ? 1 : 0); return; }
-  if (k === 13) { e.preventDefault(); odakTikla(); return; }
+  var y = yon || { 50: [0, -1], 56: [0, 1], 52: [-1, 0], 54: [1, 0] }[k];
+  if (y) { e.preventDefault(); yonGit(y[0], y[1]); return; }
+  if (k === 13 || k === 53) { e.preventDefault(); odakTikla(); return; }
   if (k === 48) { e.preventDefault(); geriGit(); return; }
-  if (k >= 49 && k <= 57 && tusHaritasi[k - 49]) { e.preventDefault(); tusHaritasi[k - 49](); }
 }, true);
 
 // ---------------------------------------------------------------- başlangıç
