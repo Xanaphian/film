@@ -221,6 +221,8 @@ pub struct SocialUi {
     recs_error: Option<String>,
     pub recs: Vec<(String, Vec<Option<Preview>>)>,
     started: bool,
+    /// Hesap/profil değişti: ekrandaki eski geçmiş silinsin (başka hesabınki görünmesin)
+    clear_history: bool,
 }
 
 impl Default for SocialUi {
@@ -276,6 +278,7 @@ impl Default for SocialUi {
             recs_error: None,
             recs: vec![],
             started: false,
+            clear_history: false,
         }
     }
 }
@@ -288,6 +291,10 @@ impl SocialUi {
     /// Arka plan cevaplarını işler. Her karede çağrılır.
     pub fn poll(&mut self, ctx: &egui::Context) -> Vec<Event> {
         let mut ev = vec![];
+        if self.clear_history {
+            self.clear_history = false;
+            ev.push(Event::History(vec![]));
+        }
         if !self.started {
             self.started = true;
             let s = backend::session();
@@ -605,28 +612,16 @@ impl SocialUi {
     fn select(&mut self, p: Profile, ctx: &egui::Context) {
         backend::update_session(|s| s.profile_id = p.id);
         let pid = p.id;
-        let first = self.me.as_ref().and_then(|m| m.profiles.first()).map(|f| f.id) == Some(pid);
         self.profile = Some(p);
         self.recs.clear();
         self.recs_for = 0;
         self.social_id.clear();
         self.chat_polled = -100.0;
-        spawn(&self.tx, ctx, move || {
-            let r = backend::history(pid);
-            // İlk kez: bu bilgisayardaki eski geçmişi hesabın ilk profiline taşı
-            if let Ok(list) = &r {
-                if list.is_empty() && first {
-                    let local = crate::history::load();
-                    if !local.is_empty() {
-                        for e in local.iter().rev() {
-                            let _ = backend::push_history(pid, e);
-                        }
-                        return Msg::History(pid, Ok(local));
-                    }
-                }
-            }
-            Msg::History(pid, r)
-        });
+        // Geçmiş her profile özeldir: yalnız sunucudaki o profilin geçmişi gösterilir.
+        // (Eskiden bilgisayardaki geçmiş yeni girilen hesaba taşınıyordu; bu, bir hesapta
+        // izlenenin başka hesapta görünmesine yol açıyordu.)
+        self.clear_history = true;
+        spawn(&self.tx, ctx, move || Msg::History(pid, backend::history(pid)));
         self.load_marks(ctx);
     }
 
@@ -945,6 +940,7 @@ impl SocialUi {
         self.user_input = keep_user;
         self.mode = AuthMode::Login;
         self.started = true;
+        self.clear_history = true;
     }
 
     fn editor_modal(&mut self, ctx: &egui::Context, tx: &mut dyn Textures) {
