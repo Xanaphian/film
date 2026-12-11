@@ -27,6 +27,10 @@ class Oturum {
   int profil = 0;
   List<String> altyaziDilleri = ['tur', 'eng'];
 
+  /// Altyazı boyutu çarpanı (0.5–2.5) ve alttan yüksekliği (ekranın %'si, 0–45)
+  double altyaziBoyut = 1.0;
+  int altyaziKonum = 0;
+
   static const _k = 'oturum';
 
   static Future<Oturum> yukle() async {
@@ -43,6 +47,10 @@ class Oturum {
         o.profil = (j['profil'] ?? 0) as int;
         final d = j['diller'];
         if (d is List && d.isNotEmpty) o.altyaziDilleri = d.cast<String>();
+        final b = j['altyazi_boyut'];
+        if (b is num) o.altyaziBoyut = b.toDouble().clamp(0.5, 2.5);
+        final k = j['altyazi_konum'];
+        if (k is num) o.altyaziKonum = k.toInt().clamp(0, 45);
       } catch (_) {}
     }
     return o;
@@ -59,6 +67,8 @@ class Oturum {
           'kullanici': kullanici,
           'profil': profil,
           'diller': altyaziDilleri,
+          'altyazi_boyut': altyaziBoyut,
+          'altyazi_konum': altyaziKonum,
         }));
   }
 }

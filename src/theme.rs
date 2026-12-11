@@ -338,3 +338,35 @@ pub fn order_chip(ui: &mut Ui, text: &str, order: Option<usize>) -> Response {
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+/// Kaydırıcı (sürükle ya da tıkla). Değişince true döner.
+pub fn slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32, width: f32) -> bool {
+    let size = Vec2::new(width, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let r = 8.0;
+    let (x0, x1) = (rect.left() + r, rect.right() - r);
+    let mut changed = false;
+    if let Some(p) = resp.interact_pointer_pos() {
+        if resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on() {
+            let t = ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+            let mut v = min + t * (max - min);
+            v = (v / step).round() * step;
+            v = v.clamp(min, max);
+            if (v - *value).abs() > step * 0.01 {
+                *value = v;
+                changed = true;
+            }
+        }
+    }
+    let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+    let cy = rect.center().y;
+    let track = egui::Rect::from_min_max(egui::pos2(x0, cy - 2.5), egui::pos2(x1, cy + 2.5));
+    ui.painter().rect_filled(track, CornerRadius::same(255), Color32::from_rgb(52, 52, 58));
+    let x = egui::lerp(x0..=x1, t);
+    let dolu = egui::Rect::from_min_max(track.min, egui::pos2(x, track.max.y));
+    ui.painter().rect_filled(dolu, CornerRadius::same(255), Color32::from_rgb(240, 240, 242));
+    let knob = if resp.hovered() || resp.dragged() { r + 1.0 } else { r };
+    ui.painter().circle_filled(egui::pos2(x, cy), knob, Color32::from_rgb(240, 240, 242));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    changed
+}

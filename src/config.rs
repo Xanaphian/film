@@ -19,8 +19,12 @@ pub struct Config {
     pub embed_player: bool,
     /// Altyazı otomatik açılsın
     pub sub_auto: bool,
-    /// Altyazı boyutu: 0 küçük, 1 orta, 2 büyük, 3 çok büyük
+    /// Altyazı boyutu (eski ayar): 0 küçük, 1 orta, 2 büyük, 3 çok büyük
     pub sub_size: u8,
+    /// Altyazı boyutu çarpanı (0.5–2.5). 0 ise eski `sub_size` kullanılır.
+    pub sub_scale: f32,
+    /// Altyazının alttan yüksekliği (ekran yüksekliğinin %'si, 0 = en alt)
+    pub sub_pos: u8,
     /// Altyazı stili: 0 klasik, 1 gölgeli, 2 kalın
     pub sub_style: u8,
     /// Altyazı rengi: 0 beyaz, 1 sarı
@@ -44,6 +48,9 @@ pub struct Config {
 pub const DEFAULT_BACKEND: &str = "https://film.xanaphian.com";
 
 pub const SUB_SCALES: [f32; 4] = [0.8, 1.0, 1.25, 1.55];
+pub const SUB_SCALE_MIN: f32 = 0.5;
+pub const SUB_SCALE_MAX: f32 = 2.5;
+pub const SUB_POS_MAX: u8 = 45;
 pub const SUB_YELLOW: (u8, u8, u8) = (255, 228, 92);
 
 impl Default for Config {
@@ -56,6 +63,8 @@ impl Default for Config {
             embed_player: true,
             sub_auto: true,
             sub_size: 1,
+            sub_scale: 0.0,
+            sub_pos: 0,
             sub_style: 0,
             sub_color: 0,
             audio_lang: String::new(),
@@ -76,9 +85,23 @@ impl Config {
         self.api_key.trim().to_string()
     }
 
+    /// Altyazı boyutu çarpanı (eski kademeli ayardan da çevrilir)
+    pub fn sub_scale(&self) -> f32 {
+        if self.sub_scale > 0.0 {
+            self.sub_scale.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
+        } else {
+            SUB_SCALES[(self.sub_size as usize).min(3)]
+        }
+    }
+
+    /// mpv'nin sub-pos değeri (100 = en alt)
+    pub fn mpv_sub_pos(&self) -> u8 {
+        100 - self.sub_pos.min(SUB_POS_MAX)
+    }
+
     /// Kullanıcının görünüm tercihlerinden mpv seçenekleri
     pub fn mpv_args(&self) -> Vec<String> {
-        let mut v = vec![format!("--sub-scale={}", SUB_SCALES[(self.sub_size as usize).min(3)])];
+        let mut v = vec![format!("--sub-scale={:.2}", self.sub_scale()), format!("--sub-pos={}", self.mpv_sub_pos())];
         match self.sub_style {
             1 => {
                 v.push("--sub-border-size=1".into());

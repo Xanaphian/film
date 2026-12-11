@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../api.dart';
 import '../modeller.dart';
 import '../ortak.dart';
 import '../servis.dart';
@@ -332,6 +333,11 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   final Set<String> _esitlemeIstendi = {};
   final Set<String> _sesleEsitlendi = {};
 
+  /// Sunucunun bu videoya ait olmadığını bulduğu altyazılar (başka kesim/bölüm)
+  final Set<String> _uymuyor = {};
+  bool _eskiSunucu = false;
+  final GlobalKey<VideoState> _videoKey = GlobalKey<VideoState>();
+
   void _gecikmeAyarla(double sn) {
     final k = _seciliHarici ?? '';
     _kaymalar[k] = double.parse(sn.clamp(-600.0, 600.0).toStringAsFixed(1));
@@ -436,6 +442,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (widget.sesUrl != null) {
       await _p.setAudioTrack(AudioTrack.uri(widget.sesUrl!, title: 'Ses', language: 'tr'));
     }
+    if (widget.sesUrl == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
     if (widget.kayit != null) {
       _kayitZamani = Timer.periodic(const Duration(seconds: 15), (_) => _kaydet());
     }
@@ -481,11 +488,80 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     _p.setSubtitleTrack(SubtitleTrack.data(a.$2, title: altyaziAdi(a.$1), language: altyaziDili(a.$1)));
     setState(() => _seciliHarici = a.$1);
     _gecikmeAyarla(_gecikme);
-    _sesleEsitle(a);
+    if (_eskiSunucu) _sesleEsitle(a);
   }
 
-  /// İndirilen altyazıyı sunucuda videonun sesine oturtur (birkaç saniye sürer;
-  /// sonuç ortak hafızada kalır, sonra açanlara dosya baştan düzgün gelir).
+  /// Sunucu videonun sesini arka planda baştan sona dinler; altyazılar parça
+  /// parça (reklam arası/kesim farkları dahil) oturtulur. Dinleme bitene kadar
+  /// birkaç saniyede bir sorulur, her seferinde o ana kadarki en iyi sonuç
+  /// uygulanır. Sonuç ortak hafızada kalır: sonra açanlara baştan düzgün gelir.
+  Future<void> _esitlemeDongusu() async {
+    final ilk = [...widget.altyazilar]; // sunucunun verdiği metinler (kimlik bunlara göre)
+    var bekle = const Duration(seconds: 3);
+    var hata = 0;
+    while (mounted) {
+      await Future.delayed(bekle);
+      if (!mounted) return;
+      final r = await altyazilariEsitle(widget.url, widget.videoAnahtari, widget.bas ?? 0, ilk);
+      if (!mounted) return;
+      if (r == null) {
+        if (++hata >= 8) return;
+        bekle = const Duration(seconds: 20);
+        continue;
+      }
+      final (durum, sonuclar) = r;
+      if (durum == 'eski') {
+        // sunucu henüz güncellenmemiş: eski tek seferlik eşitleme
+        _eskiSunucu = true;
+        final sec = _seciliHarici;
+        final a = _altyazilar.where((x) => x.$1 == sec).toList();
+        if (a.isNotEmpty) _sesleEsitle(a.first);
+        return;
+      }
+      _sonuclariUygula(sonuclar);
+      if (durum != 'dinleniyor') return;
+      hata = 0;
+      bekle = const Duration(seconds: 12);
+    }
+  }
+
+  void _sonuclariUygula(List<EsitlemeSonucu> liste) {
+    var degisti = false;
+    for (final s in liste) {
+      if (s.uymuyor) {
+        degisti |= _uymuyor.add(s.ad);
+        continue;
+      }
+      degisti |= _uymuyor.remove(s.ad);
+      final yeni = s.srt;
+      if (yeni == null) continue;
+      final i = _altyazilar.indexWhere((x) => x.$1 == s.ad);
+      if (i < 0 || _altyazilar[i].$2 == yeni) continue;
+      if ((_kaymalar[s.ad] ?? 0) != 0) continue; // elle ayarladıysa dokunma
+      _altyazilar[i] = (s.ad, yeni);
+      _sesleEsitlendi.add(s.ad);
+      degisti = true;
+      if (_seciliHarici == s.ad) {
+        _p.setSubtitleTrack(SubtitleTrack.data(yeni, title: altyaziAdi(s.ad), language: altyaziDili(s.ad)));
+        _gecikmeAyarla(_gecikme);
+      }
+    }
+    // seçili altyazı bu videoya uymuyorsa aynı dilde uyan başka altyazıya geç
+    final sec = _seciliHarici;
+    if (sec != null && _uymuyor.contains(sec)) {
+      final dil = altyaziDili(sec);
+      for (final a in _altyazilar) {
+        if (a.$1 != sec && altyaziDili(a.$1) == dil && !_uymuyor.contains(a.$1)) {
+          _hariciAltyazi(a);
+          if (mounted) bildir(context, 'Altyazı bu videoya uymuyordu, ${altyaziAdi(a.$1)} açıldı');
+          break;
+        }
+      }
+    }
+    if (degisti && mounted) setState(() {});
+  }
+
+  /// Eski sunucu için: seçilen altyazıyı bir kez sesle eşitletir.
   /// Kullanıcı bu arada elle kaydırdıysa onun ayarına dokunulmaz.
   Future<void> _sesleEsitle((String, String) a) async {
     if (widget.sesUrl != null || !_esitlemeIstendi.add(a.$1)) return;
@@ -563,14 +639,17 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
               },
             ),
             if (secili.id != 'no' || _seciliHarici != null) _zamanlama(),
+            _gorunum(),
             if (_altyazilar.isNotEmpty) const _AltBaslik('İndirilen altyazılar'),
             for (final a in _altyazilar)
               ListTile(
                 leading: Icon(_seciliHarici == a.$1 ? Icons.check : null),
                 title: Text(altyaziAdi(a.$1)),
-                subtitle: _sesleEsitlendi.contains(a.$1)
-                    ? const Text('Sese göre eşitlendi', style: TextStyle(color: R.silik, fontSize: 12))
-                    : null,
+                subtitle: _uymuyor.contains(a.$1)
+                    ? const Text('Bu videoya uymuyor', style: TextStyle(color: R.tehlike, fontSize: 12))
+                    : _sesleEsitlendi.contains(a.$1)
+                        ? const Text('Sese göre eşitlendi', style: TextStyle(color: R.silik, fontSize: 12))
+                        : null,
                 onTap: () {
                   _hariciAltyazi(a);
                   Navigator.pop(c);
@@ -633,6 +712,56 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
           ]),
         );
       });
+
+  /// Altyazı boyutu ve konumu (ayarlara kaydedilir, sonraki videolarda da geçerli).
+  Widget _gorunum() => StatefulBuilder(builder: (c, yenile) {
+        final o = Api.i.oturum;
+        Widget satir(String baslik, String deger, VoidCallback eksi, VoidCallback arti) => Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(children: [
+                Expanded(child: Text(baslik, style: const TextStyle(fontWeight: FontWeight.w600))),
+                IconButton.outlined(onPressed: eksi, icon: const Icon(Icons.remove, size: 18)),
+                SizedBox(width: 72, child: Text(deger, textAlign: TextAlign.center)),
+                IconButton.outlined(onPressed: arti, icon: const Icon(Icons.add, size: 18)),
+              ]),
+            );
+        void degistir({double? boyut, int? konum}) {
+          if (boyut != null) o.altyaziBoyut = double.parse(boyut.clamp(0.5, 2.5).toStringAsFixed(2));
+          if (konum != null) o.altyaziKonum = konum.clamp(0, 45);
+          o.kaydet();
+          yenile(() {});
+          setState(() {});
+          _videoKey.currentState?.setSubtitleViewPadding(_altyaziBosluk());
+        }
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            satir('Boyut', '%${(o.altyaziBoyut * 100).round()}', () => degistir(boyut: o.altyaziBoyut - 0.1),
+                () => degistir(boyut: o.altyaziBoyut + 0.1)),
+            satir('Konum', o.altyaziKonum == 0 ? 'En alt' : '%${o.altyaziKonum}',
+                () => degistir(konum: o.altyaziKonum - 3), () => degistir(konum: o.altyaziKonum + 3)),
+          ]),
+        );
+      });
+
+  EdgeInsets _altyaziBosluk() {
+    final h = MediaQuery.sizeOf(context).height;
+    return EdgeInsets.fromLTRB(16, 0, 16, 24 + h * Api.i.oturum.altyaziKonum / 100);
+  }
+
+  SubtitleViewConfiguration _altyaziGorunumu() => SubtitleViewConfiguration(
+        style: TextStyle(
+          height: 1.4,
+          fontSize: 32.0 * Api.i.oturum.altyaziBoyut,
+          letterSpacing: 0.0,
+          wordSpacing: 0.0,
+          color: const Color(0xffffffff),
+          fontWeight: FontWeight.normal,
+          backgroundColor: const Color(0xaa000000),
+        ),
+        padding: _altyaziBosluk(),
+      );
 
   void _sesMenusu() {
     final izler = _p.state.tracks.audio.where((s) => s.id != 'auto' && s.id != 'no').toList();
@@ -700,7 +829,13 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
         MaterialVideoControlsTheme(
           normal: tema,
           fullscreen: tema,
-          child: Video(controller: _vc, fit: _secilenSigdirma, controls: MaterialVideoControls),
+          child: Video(
+            key: _videoKey,
+            controller: _vc,
+            fit: _secilenSigdirma,
+            controls: MaterialVideoControls,
+            subtitleViewConfiguration: _altyaziGorunumu(),
+          ),
         ),
         if (_sigdirmaYazisi != null)
           IgnorePointer(

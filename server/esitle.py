@@ -1,29 +1,384 @@
-"""Altyazıyı videonun sesine göre eşitler.
+"""Altyazıyı videonun sesine göre eşitler (parça parça, satır düzeyinde).
 
-Akış adresinden ffmpeg ile filmin farklı yerlerinden birkaç kısa ses parçası
-alınır (yalnız o parçalar indirilir), konuşma anları webrtcvad ile bulunur ve
-altyazının zaman çizelgesi bu konuşmalara en iyi oturan kaymaya (gerekirse kare
-hızı oranına, 23.976 ↔ 25) getirilir. Çok kanallı seste yalnız orta kanal
-(diyalog) dinlenir; müzik ve efektler karışmaz.
+Neden parça parça: başka kopyadan gelen altyazıda kayma bölüm boyunca sabit
+kalmaz. TV yayınından alınan altyazıda reklam araları farklı yerdedir; her
+aradan sonra kayma birkaç saniye değişir (ör. +1,5 → −1,7 → −3,5 → −9 sn).
+Tek bir kaydırma bunu düzeltemez.
+
+Nasıl:
+1. Ses: akış adresinden ffmpeg ile ses izi baştan sona (izleyicinin
+   bulunduğu yerden başlayarak) okunur; çok kanallıda yalnız orta kanal
+   (diyalog). Okundukça işlenir, sonuç video başına diskte saklanır.
+2. Konuşma: Silero VAD (sinir ağı, ONNX) her 32 ms için konuşma olasılığı
+   verir. webrtcvad'a göre çok daha güvenilir (müzik/efekt altında konuşma).
+3. Hizalama: önce bütün için kare hızı oranı ve kayma (FFT ile korelasyon),
+   sonra 90 sn'lik pencerelerde kayma eğrisi; Viterbi ile parçalı kayma yolu
+   (kısa sahte parçalar yasak), sonra satır düzeyinde kırılma yeri (yalnız
+   yakın pencerelerin bulduğu kaymalar arasından; büyük boşluklarda kırılmak
+   ucuz) ve her parçanın kayması topluca inceltilir.
+4. Güven: düzeltilmiş altyazıyla güçlü kanıtlı pencerelerin kaymayı
+   doğrulaması. Altyazı başka bir kesime/bölüme aitse "uymuyor" denir ve
+   uygulama aynı dildeki başka altyazıya geçer.
+
+Gerçek bölümde (The Vampire Diaries S06E10, BluRay REMUX) 8,8 sn'ye varan
+kademeli kayma ölçüldü; bu yöntemle satırların hatası ≤ 0,5 sn'ye indi.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+from pathlib import Path
 
 import numpy as np
-import webrtcvad
 
 SR = 16000
-KARE = 0.02  # 20 ms
-PARCA_SN = 30  # her ses parçasının uzunluğu
-PARCA_SAYISI = 6
-EN_COK_KAYMA = 30.0  # aranan kayma aralığı (± sn)
+K = 0.02  # zaman ızgarası (20 ms)
 ORANLAR = (1.0, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25 / 24, 24 / 25)
 _ZAMAN = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
 
+# hizalama ayarları (gerçek bölümlerde ölçülerek seçildi)
+GENEL_ARALIK = 150.0  # bütün için aranan kayma (± sn)
+PENCERE = 90.0
+ADIM = 30.0
+PENCERE_ARALIK = 30.0  # pencerede genel kaymaya göre aranan (± sn)
+PENCERE_CEZA = 3.0
+SATIR_CEZA = 400.0
+SATIR_ONSEL = 8.0
+EN_AZ_PENCERE = 3
+
+
+# ------------------------------------------------------------------ altyazı
+
+def araliklar(srt: str) -> list[tuple[float, float]]:
+    out = []
+    for m in _ZAMAN.finditer(srt):
+        g = [int(x) for x in m.groups()]
+        a = g[0] * 3600 + g[1] * 60 + g[2] + int(str(g[3]).ljust(3, "0")[:3]) / 1000
+        b = g[4] * 3600 + g[5] * 60 + g[6] + int(str(g[7]).ljust(3, "0")[:3]) / 1000
+        if b > a:
+            out.append((a, b))
+    return out
+
+
+def _zaman_yaz(t: float) -> str:
+    t = max(0, int(round(t * 1000)))
+    return f"{t // 3600000:02}:{t // 60000 % 60:02}:{t // 1000 % 60:02},{t % 1000:03}"
+
+
+def uygula(srt: str, gecikme: float, oran: float = 1.0) -> str:
+    """Sabit dönüşüm: t → t*oran + gecikme."""
+    return uygula_parcali(srt, {"oran": oran, "parcalar": [[0.0, gecikme]]})
+
+
+def uygula_parcali(srt: str, harita: dict) -> str:
+    """Parçalı dönüşüm. harita = {"oran": r, "parcalar": [[t0, kayma], ...]}:
+    başlangıcı t0'dan (orijinal zaman) sonra olan satır t → t*r + kayma."""
+    oran = float(harita.get("oran", 1.0))
+    parcalar = sorted(harita.get("parcalar") or [[0.0, 0.0]])
+    t0s = [p[0] for p in parcalar]
+    import bisect
+
+    def kayma(t: float) -> float:
+        i = bisect.bisect_right(t0s, t + 1e-6) - 1
+        return parcalar[max(0, i)][1]
+
+    satirlar = srt.split("\n")
+    zamanlar = []  # (satır no, yeni a, yeni b)
+    for i, s in enumerate(satirlar):
+        m = _ZAMAN.search(s) if "-->" in s else None
+        if not m:
+            continue
+        g = [int(x) for x in m.groups()]
+        a = g[0] * 3600 + g[1] * 60 + g[2] + int(str(g[3]).ljust(3, "0")[:3]) / 1000
+        b = g[4] * 3600 + g[5] * 60 + g[6] + int(str(g[7]).ljust(3, "0")[:3]) / 1000
+        k = kayma(a)
+        zamanlar.append([i, a * oran + k, b * oran + k, m])
+    # kırılma yerinde (video kısalmışsa) bir önceki satır sonrakinin üstüne binmesin
+    for j in range(1, len(zamanlar)):
+        onceki, su = zamanlar[j - 1], zamanlar[j]
+        if onceki[2] > su[1] > onceki[1]:
+            onceki[2] = max(onceki[1] + 0.3, su[1] - 0.01)
+    for i, a, b, m in zamanlar:
+        s = satirlar[i]
+        satirlar[i] = s[:m.start()] + f"{_zaman_yaz(a)} --> {_zaman_yaz(b)}" + s[m.end():]
+    return "\n".join(satirlar)
+
+
+# ------------------------------------------------------------------ konuşma (VAD)
+
+_MODEL = Path(__file__).with_name("model") / "silero_vad.onnx"
+_oturum = None
+_oturum_kilit = threading.Lock()
+
+
+def _silero():
+    global _oturum
+    with _oturum_kilit:
+        if _oturum is None:
+            import onnxruntime as ort
+
+            o = ort.SessionOptions()
+            o.intra_op_num_threads = 2
+            o.inter_op_num_threads = 1
+            _oturum = ort.InferenceSession(str(_MODEL), o, providers=["CPUExecutionProvider"])
+        return _oturum
+
+
+def konusma_olasiligi(ses: np.ndarray) -> np.ndarray:
+    """16 kHz int16 ses → 20 ms ızgarada konuşma olasılığı (0..1).
+    Silero 512 örneklik (32 ms) karelerle çalışır; ses 15 sn'lik akışlara
+    bölünüp toplu işlenir (hız için)."""
+    n_k = int(len(ses) / SR / K)
+    if n_k == 0:
+        return np.zeros(0, np.float32)
+    try:
+        s = _silero()
+    except Exception:  # onnxruntime yoksa eski yöntem
+        return _webrtc(ses)
+    x = ses.astype(np.float32) / 32768
+    n, ctx = 512, 64
+    kare = len(x) // n
+    per = min(kare, int(15 * SR / n))
+    B = -(-kare // per)
+    pad = np.zeros(B * per * n, np.float32)
+    pad[:kare * n] = x[:kare * n]
+    X = pad.reshape(B, per, n)
+    st = np.zeros((2, B, 128), np.float32)
+    onc = np.zeros((B, ctx), np.float32)
+    out = np.zeros((B, per), np.float32)
+    sr = np.array(SR, dtype=np.int64)
+    for i in range(per):
+        p, st = s.run(None, {"input": np.concatenate([onc, X[:, i]], axis=1), "state": st, "sr": sr})
+        out[:, i] = p[:, 0]
+        onc = X[:, i, -ctx:]
+    p = out.reshape(-1)[:kare]
+    t = np.arange(n_k) * K + K / 2
+    return np.interp(t, np.arange(kare) * (n / SR) + n / SR / 2, p).astype(np.float32)
+
+
+def _webrtc(ses: np.ndarray) -> np.ndarray:
+    import webrtcvad
+
+    vad = webrtcvad.Vad(3)
+    n = int(SR * K) * 2
+    b = ses.tobytes()
+    return np.array([vad.is_speech(b[i:i + n], SR) for i in range(0, len(b) - n + 1, n)], dtype=np.float32)
+
+
+# ------------------------------------------------------------------ hizalama
+
+def _maske(ar, n: int, oran: float, kay: float) -> np.ndarray:
+    m = np.zeros(n, np.float32)
+    for a, b in ar:
+        i, j = int((a * oran + kay) / K), int((b * oran + kay) / K)
+        if j > 0 and i < n:
+            m[max(0, i):min(n, j)] = 1
+    return m
+
+
+def _merkezli(konusma: np.ndarray, bilinen: np.ndarray) -> np.ndarray:
+    ort = float(konusma[bilinen].mean()) if bilinen.any() else 0.0
+    return np.where(bilinen, konusma - ort, 0).astype(np.float64)
+
+
+def _genel(ar, c: np.ndarray, oranlar=ORANLAR, aralik=GENEL_ARALIK):
+    """Bütün için en iyi (oran, kayma, belirginlik z) — FFT korelasyonu."""
+    n = len(c)
+    R = int(aralik / K)
+    L = 1 << int(np.ceil(np.log2(n + 2 * R + 1)))
+    Fc = np.conj(np.fft.rfft(c, L))
+    en = None
+    for oran in oranlar:
+        m = _maske(ar, n + 2 * R, oran, aralik)
+        kor = np.fft.irfft(np.fft.rfft(m, L) * Fc, L)[:2 * R + 1]
+        j = int(kor.argmax())
+        med = float(np.median(kor))
+        mad = float(np.median(np.abs(kor - med))) + 1e-9
+        if en is None or kor[j] > en[0]:
+            en = (float(kor[j]), oran, (R - j) * K, (float(kor[j]) - med) / mad)
+    return en[1], en[2], en[3]
+
+
+def _pencereler(ar, c, bilinen, oran, kay, aralik=PENCERE_ARALIK):
+    """Her pencere için kayma eğrisi (z). Dönen: merkezler, δ dizisi, Z."""
+    n = len(c)
+    m = _maske(ar, n, oran, kay)
+    w, st, r = int(PENCERE / K), int(ADIM / K), int(aralik / K)
+    merk, Z = [], []
+    cf = c.astype(np.float32)
+    for s in range(0, max(1, n - w + 1), st):
+        merk.append((s + w / 2) * K)
+        if bilinen[s:s + w].mean() < 0.5:
+            Z.append(None)
+            continue
+        mm = np.zeros(w + 2 * r, np.float32)
+        lo = s - r
+        src = m[max(0, lo):s + w + r]
+        mm[max(0, -lo):max(0, -lo) + len(src)] = src
+        kor = np.correlate(mm, cf[s:s + w], mode="valid")[::-1]
+        med = np.median(kor)
+        mad = np.median(np.abs(kor - med)) + 1e-6
+        Z.append((kor - med) / mad)
+    D = 2 * r + 1
+    Z = np.array([z if z is not None else np.zeros(D) for z in Z]) if merk else np.zeros((1, D))
+    d = (np.arange(D) - r) * K
+    # 20 ms → 40 ms (her ikiliden en iyisi)
+    D2 = D // 2
+    Z = Z[:, :D2 * 2].reshape(len(Z), D2, 2).max(axis=2)
+    d = d[:D2 * 2].reshape(D2, 2).mean(axis=1)
+    return np.array(merk or [0.0]), d, Z
+
+
+def _viterbi(skor: np.ndarray, ceza) -> np.ndarray:
+    """skor (L, D): her adımda aynı durumda kal ya da ceza ödeyip değiştir."""
+    L, D = skor.shape
+    ceza = np.broadcast_to(np.asarray(ceza, dtype=np.float64), (L,))
+    dp = skor[0].astype(np.float64).copy()
+    geri = np.zeros((L, D), np.int32)
+    geri[0] = np.arange(D)
+    ar = np.arange(D)
+    for i in range(1, L):
+        m = int(dp.argmax())
+        gec = dp[m] - ceza[i]
+        kal = dp >= gec
+        geri[i] = np.where(kal, ar, m)
+        dp = np.where(kal, dp, gec) + skor[i]
+    yol = np.zeros(L, np.int64)
+    yol[-1] = int(dp.argmax())
+    for i in range(L - 1, 0, -1):
+        yol[i - 1] = geri[i][yol[i]]
+    return yol
+
+
+def _kisa_parcalar(yol: np.ndarray, Z: np.ndarray, en_az: int) -> np.ndarray:
+    """en_az pencereden kısa parçaları daha iyi uyan komşusuna katar."""
+    yol = yol.copy()
+    while True:
+        parcalar, i = [], 0
+        while i < len(yol):
+            j = i
+            while j + 1 < len(yol) and yol[j + 1] == yol[i]:
+                j += 1
+            parcalar.append((i, j))
+            i = j + 1
+        kisa = [k for k in sorted(range(len(parcalar)), key=lambda k: parcalar[k][1] - parcalar[k][0])
+                if parcalar[k][1] - parcalar[k][0] + 1 < en_az]
+        if len(parcalar) <= 1 or not kisa:
+            return yol
+        k = kisa[0]
+        i, j = parcalar[k]
+        secenek = [yol[parcalar[x][0]] for x in (k - 1, k + 1) if 0 <= x < len(parcalar)]
+        yol[i:j + 1] = max(secenek, key=lambda dd: Z[i:j + 1, dd].sum())
+
+
+def _satir_skor(ar, c, oran, kay, A):
+    n = len(c)
+    P = np.concatenate([[0.0], np.cumsum(c)])
+    a = np.array([x[0] for x in ar]) * oran + kay
+    b = np.array([x[1] for x in ar]) * oran + kay
+    ia = np.clip(((a[:, None] + A[None, :]) / K).astype(np.int64), 0, n)
+    ib = np.clip(((b[:, None] + A[None, :]) / K).astype(np.int64), 0, n)
+    return P[ib] - P[ia], a, b
+
+
+def _incelt(ar, c, oran, ks, yaricap=2.0):
+    """Aynı kaymadaki ardışık satırların kaymasını topluca inceltir."""
+    ks = ks.copy()
+    d = np.arange(-yaricap, yaricap + 1e-9, K)
+    i = 0
+    while i < len(ks):
+        j = i
+        while j + 1 < len(ks) and abs(ks[j + 1] - ks[i]) < 1e-6:
+            j += 1
+        top = _satir_skor(ar[i:j + 1], c, oran, ks[i], d)[0].sum(axis=0)
+        idx = np.flatnonzero(top >= top.max() - 1e-9)
+        ks[i:j + 1] = ks[i] + d[idx[len(idx) // 2]]
+        i = j + 1
+    return ks
+
+
+def _parcali(ar, c, bilinen, oran, kay):
+    merk, d, Z = _pencereler(ar, c, bilinen, oran, kay)
+    Zc = np.clip(Z, -3, None)
+    yol = _kisa_parcalar(_viterbi(Zc, PENCERE_CEZA), Zc, EN_AZ_PENCERE)
+    pd = np.round(d[yol], 2)
+    A = np.array(sorted(set(pd)))
+    skor, a, b = _satir_skor(ar, c, oran, kay, A)
+    sz = np.interp((a + b) / 2, merk, np.arange(len(merk))).round().astype(int).clip(0, len(merk) - 1)
+    # satır yalnız kendi zamanına yakın pencerelerin bulduğu kaymalardan birini alabilir
+    izin = np.zeros(skor.shape, bool)
+    pidx = np.searchsorted(A, pd)
+    for s in range(-2, 3):
+        izin[np.arange(len(ar)), pidx[np.clip(sz + s, 0, len(merk) - 1)]] = True
+    skor = skor + np.where(np.abs(A[None, :] - pd[sz][:, None]) < 1e-6, SATIR_ONSEL, 0.0)
+    skor = np.where(izin, skor, -1e9)
+    bosluk = np.concatenate([[0.0], np.maximum(0, a[1:] - b[:-1])])
+    ks = kay + A[_viterbi(skor, SATIR_CEZA / (1 + bosluk / 2.0))]
+    for _ in range(2):
+        ks = _incelt(ar, c, oran, ks)
+    return ks
+
+
+def _toplam(ar, c, oran, ks) -> float:
+    n = len(c)
+    P = np.concatenate([[0.0], np.cumsum(c)])
+    a = np.array([x[0] for x in ar]) * oran + ks
+    b = np.array([x[1] for x in ar]) * oran + ks
+    return float((P[np.clip((b / K).astype(np.int64), 0, n)] - P[np.clip((a / K).astype(np.int64), 0, n)]).sum())
+
+
+def _guven(ar, c, bilinen, oran, ks) -> tuple[float, int, int]:
+    """(tutarlılık, güçlü pencere, dolu pencere): düzeltilmiş altyazıyla güçlü
+    kanıtlı pencerelerin ne kadarı kaymayı doğruluyor."""
+    ar2 = [(a * oran + k, b * oran + k) for (a, b), k in zip(ar, ks)]
+    _, d, Z = _pencereler(ar2, c, bilinen, 1.0, 0.0, aralik=15.0)
+    dolu = Z.any(axis=1)
+    zm = Z.max(axis=1)
+    guclu = dolu & (zm >= 5)
+    ok = guclu & (np.abs(d[Z.argmax(axis=1)]) <= 0.4)
+    return float(ok.sum() / max(1, guclu.sum())), int(guclu.sum()), int(dolu.sum())
+
+
+def hizala(srt: str, konusma: np.ndarray, bilinen: np.ndarray) -> dict:
+    """Altyazıyı konuşma çizelgesine oturtur.
+    Dönen: {"harita": {"oran", "parcalar"}, "z", "tutarlilik", "guclu", "dolu",
+    "uymuyor": bool, "uygula": bool, "degisim": en büyük düzeltme (sn)}."""
+    ar = araliklar(srt)
+    if len(ar) < 20 or bilinen.sum() < int(60 / K):
+        raise ValueError("yetersiz veri")
+    ar.sort()
+    c = _merkezli(konusma, bilinen)
+    oran0, _, _ = _genel(ar, c)
+    en = None
+    for oran in sorted({1.0, oran0}):
+        _, kay, z = _genel(ar, c, (oran,))
+        ks = _parcali(ar, c, bilinen, oran, kay)
+        s = _toplam(ar, c, oran, ks) * (1.003 if oran == 1.0 else 1.0)  # 1.0'a hafif öncelik
+        if en is None or s > en[0]:
+            en = (s, oran, ks, z)
+    _, oran, ks, z = en
+    tut, guclu, dolu = _guven(ar, c, bilinen, oran, ks)
+    # parçalar: art arda aynı kaymadaki satırlar
+    parcalar = []
+    for (a, _), k in zip(ar, ks):
+        k = round(float(k), 3)
+        if not parcalar or abs(parcalar[-1][1] - k) > 1e-6:
+            parcalar.append([round(a - 0.001, 3) if parcalar else 0.0, k])
+    degisim = max(abs(a * oran + k - a) for (a, _), k in zip(ar, ks))
+    # dinlenen yerde yeterli kanıt varken altyazı konuşmalarla örtüşmüyorsa başka kesim/bölüm
+    # (iki kanıt birden zayıf olmalı: doğru altyazıda z ilk dakikalardan 9'un üstünde)
+    uymuyor = dolu >= 8 and z < 6 and guclu < 0.25 * dolu
+    uygula = not uymuyor and z >= 7 and tut >= 0.5 and degisim >= 0.15
+    return {"harita": {"oran": float(oran), "parcalar": parcalar}, "z": round(float(z), 1), "tutarlilik": round(tut, 2),
+            "guclu": guclu, "dolu": dolu, "uymuyor": bool(uymuyor), "uygula": bool(uygula),
+            "degisim": round(float(degisim), 2)}
+
+
+# ------------------------------------------------------------------ ses okuma işi
 
 def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int, int]:
     """(süre, ses izi sırası, kanal sayısı). Oynatıcının da seçeceği dildeki iz
@@ -31,7 +386,7 @@ def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int, int]:
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries",
          "format=duration:stream=codec_type,channels:stream_tags=language", "-of", "json", url],
-        capture_output=True, timeout=30, check=True)
+        capture_output=True, timeout=40, check=True)
     d = json.loads(r.stdout)
     sure = float(d["format"]["duration"])
     sesler = [s for s in d.get("streams", []) if s.get("codec_type") == "audio"]
@@ -46,120 +401,133 @@ def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int, int]:
     return sure, sira, int(sesler[sira].get("channels") or 2)
 
 
-def _ses(url: str, bas: float, iz: int, kanal: int) -> np.ndarray:
-    """bas saniyesinden PARCA_SN'lik 16 kHz tek kanal ses (orta kanal varsa o)."""
-    af = ["-af", "pan=mono|c0=FC"] if kanal >= 3 else ["-ac", "1"]
-    r = subprocess.run(
-        ["ffmpeg", "-v", "quiet", "-rw_timeout", "15000000", "-ss", f"{bas:.2f}", "-i", url,
-         "-t", str(PARCA_SN), "-map", f"0:a:{iz}", "-vn", *af, "-ar", str(SR), "-f", "s16le", "-"],
-        capture_output=True, timeout=90)
-    return np.frombuffer(r.stdout, dtype=np.int16)
+class Dinleme:
+    """Bir videonun sesini arka planda okuyup konuşma çizelgesini çıkarır.
+    İzleyicinin bulunduğu yerden sona, sonra baştan oraya kadar okur."""
 
+    BLOK = 60.0  # bu kadar saniyelik ses birikince işlenir
 
-def _konusma(ses: np.ndarray) -> np.ndarray:
-    vad = webrtcvad.Vad(2)
-    n = int(SR * KARE)
-    b = ses.tobytes()
-    adim = n * 2
-    return np.array([vad.is_speech(b[i:i + adim], SR) for i in range(0, len(b) - adim + 1, adim)],
-                    dtype=np.float32)
+    def __init__(self, anahtar: str, klasor: Path | None):
+        self.anahtar = anahtar
+        self.dosya = klasor / (re.sub(r"[^0-9a-z]", "_", anahtar)[:120] + ".npz") if klasor else None
+        self.kilit = threading.Lock()
+        self.sure = 0.0
+        self.konusma = np.zeros(0, np.float32)
+        self.bilinen = np.zeros(0, bool)
+        self.surum = 0  # her yeni blokta artar
+        self.bitti = False
+        self.hata: str | None = None
+        self.calisiyor = False
+        self.son_istek = time.time()
+        self._yukle()
 
+    def _yukle(self):
+        if not (self.dosya and self.dosya.exists()):
+            return
+        try:
+            v = np.load(self.dosya)
+            self.sure = float(v["sure"])
+            self.konusma = v["konusma"].astype(np.float32) / 255
+            self.bilinen = v["bilinen"].astype(bool)
+            self.bitti = bool(v["bitti"])
+            self.surum = 1
+        except Exception:
+            pass
 
-def araliklar(srt: str) -> list[tuple[float, float]]:
-    out = []
-    for m in _ZAMAN.finditer(srt):
-        g = [int(x) for x in m.groups()]
-        a = g[0] * 3600 + g[1] * 60 + g[2] + int(str(g[3]).ljust(3, "0")[:3]) / 1000
-        b = g[4] * 3600 + g[5] * 60 + g[6] + int(str(g[7]).ljust(3, "0")[:3]) / 1000
-        if b > a:
-            out.append((a, b))
-    return out
+    def _kaydet(self):
+        if not self.dosya:
+            return
+        try:
+            tmp = self.dosya.with_suffix(".tmp.npz")
+            np.savez_compressed(tmp, sure=self.sure, konusma=(self.konusma * 255).round().astype(np.uint8),
+                                bilinen=self.bilinen, bitti=self.bitti)
+            os.replace(tmp, self.dosya)
+        except OSError:
+            pass
 
+    def kapsam(self) -> float:
+        return float(self.bilinen.mean()) if len(self.bilinen) else 0.0
 
-def _vektor(ar, bas: float, n: int, oran: float) -> np.ndarray:
-    """Altyazının [bas - EN_COK_KAYMA, bas + parça + EN_COK_KAYMA] penceresindeki
-    konuşma vektörü (oran uygulanmış)."""
-    pay = int(EN_COK_KAYMA / KARE)
-    v = np.zeros(n + 2 * pay, dtype=np.float32)
-    bas0 = bas - EN_COK_KAYMA
-    for a, b in ar:
-        a, b = a * oran - bas0, b * oran - bas0
-        if b < 0 or a > len(v) * KARE:
-            continue
-        v[max(0, int(a / KARE)):min(len(v), int(b / KARE))] = 1
-    return v
+    def anlik(self):
+        with self.kilit:
+            return self.konusma.copy(), self.bilinen.copy(), self.surum
 
+    def baslat(self, url: str, baslangic: float, diller: tuple[str, ...], sinir: threading.Semaphore):
+        with self.kilit:
+            self.son_istek = time.time()
+            if self.calisiyor or self.bitti:
+                return
+            self.calisiyor = True
+            self.hata = None
+        threading.Thread(target=self._calis, args=(url, baslangic, diller, sinir), daemon=True).start()
 
-def _skorlar(konusmalar, ar, oran: float) -> list[np.ndarray]:
-    """Her parça için, her kaymadaki örtüşme. j indeksi → kayma (pay - j) * KARE;
-    kayma d: altyazı zamanı t → t*oran + d."""
-    out = []
-    for bas, k in konusmalar:
-        kz = k - k.mean()
-        v = _vektor(ar, bas, len(k), oran)
-        out.append(np.correlate(v, kz, mode="valid"))
-    return out
+    def _calis(self, url, baslangic, diller, sinir):
+        try:
+            with sinir:
+                sure, iz, kanal = _probe(url, diller)
+                with self.kilit:
+                    if len(self.konusma) != int(sure / K):
+                        self.sure = sure
+                        self.konusma = np.zeros(int(sure / K), np.float32)
+                        self.bilinen = np.zeros(int(sure / K), bool)
+                b0 = max(0.0, min(baslangic - 30, sure - 120))
+                araliklar_ = [(b0, sure)] + ([(0.0, b0)] if b0 > 0 else [])
+                for bas, son in araliklar_:
+                    self._oku(url, bas, son, iz, kanal)
+                with self.kilit:
+                    self.bitti = bool(self.bilinen.mean() > 0.97)
+                    self.surum += 1
+                self._kaydet()
+        except Exception as e:  # ağ, ffmpeg, bozuk dosya
+            with self.kilit:
+                self.hata = str(e)[:200]
+            self._kaydet()
+        finally:
+            with self.kilit:
+                self.calisiyor = False
 
-
-def esitle(url: str, srt: str, diller: tuple[str, ...] = ("tur", "eng")) -> dict:
-    """{"gecikme": sn, "oran": r, "uyum": bool, "belirginlik": z, "parca": n}.
-    Altyazı zamanı t → t*oran + gecikme."""
-    ar = araliklar(srt)
-    if len(ar) < 20:
-        raise ValueError("altyazı çok kısa")
-    sure, iz, kanal = _probe(url, diller)
-    if sure < 120:
-        raise ValueError("video çok kısa")
-    bas_ler = [sure * (i + 0.5) / PARCA_SAYISI - PARCA_SN / 2 for i in range(PARCA_SAYISI)]
-    with ThreadPoolExecutor(PARCA_SAYISI) as h:
-        sesler = list(h.map(lambda b: _ses(url, b, iz, kanal), bas_ler))
-    konusmalar = [(b, _konusma(s)) for b, s in zip(bas_ler, sesler)]
-    konusmalar = [(b, k) for b, k in konusmalar if len(k) >= 100 and k.mean() > 0.03]
-    if len(konusmalar) < 3:
-        raise ValueError("seste konuşma bulunamadı")
-    pay = int(EN_COK_KAYMA / KARE)
-    en = None
-    for oran in ORANLAR:
-        sk = _skorlar(konusmalar, ar, oran)
-        toplam = np.sum(sk, axis=0)
-        j = int(toplam.argmax())
-        if en is None or toplam[j] > en[0]:
-            en = (float(toplam[j]), oran, j, sk)
-    _, oran, j, sk = en
-    # Güven: parçaları iki gruba bölüp her grubun kendi başına aynı kaymayı
-    # bulması (±0,5 sn) ve tepenin geri kalan kaymalardan belirgin yüksekliği.
-    tek = int(np.sum(sk[0::2], axis=0).argmax())
-    cift = int(np.sum(sk[1::2], axis=0).argmax())
-    tolerans = int(0.5 / KARE)
-    toplam = np.sum(sk, axis=0)
-    medyan = float(np.median(toplam))
-    sapma = float(np.median(np.abs(toplam - medyan))) + 1e-9
-    return {"gecikme": round((pay - j) * KARE, 3), "oran": oran,
-            "uyum": abs(tek - j) <= tolerans and abs(cift - j) <= tolerans,
-            "belirginlik": round((float(toplam[j]) - medyan) / sapma, 1), "parca": len(sk)}
-
-
-def uygula(srt: str, gecikme: float, oran: float = 1.0) -> str:
-    def yeni(t: int) -> str:
-        t = max(0, int(round(t * oran + gecikme * 1000)))
-        return f"{t // 3600000:02}:{t // 60000 % 60:02}:{t // 1000 % 60:02},{t % 1000:03}"
-
-    zaman = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
-
-    def satir(s: str) -> str:
-        if "-->" not in s:
-            return s
-        return zaman.sub(lambda m: yeni(((int(m[1]) * 60 + int(m[2])) * 60 + int(m[3])) * 1000
-                                         + int(m[4].ljust(3, "0")[:3])), s)
-
-    return "\n".join(satir(s) for s in srt.split("\n"))
+    def _oku(self, url, bas, son, iz, kanal):
+        # bu aralıkta zaten bilinen baştaki kısmı atla (önceki çalışmadan)
+        i0 = int(bas / K)
+        while i0 < int(son / K) and self.bilinen[i0:i0 + int(self.BLOK / K)].all():
+            i0 += int(self.BLOK / K)
+        bas = i0 * K
+        if bas >= son - 1:
+            return
+        af = ["-af", "pan=mono|c0=FC"] if kanal >= 3 else ["-ac", "1"]
+        p = subprocess.Popen(
+            ["ffmpeg", "-v", "quiet", "-nostdin", "-rw_timeout", "20000000", "-reconnect", "1",
+             "-reconnect_streamed", "1", "-reconnect_delay_max", "10", "-ss", f"{bas:.2f}", "-i", url,
+             "-t", f"{son - bas:.2f}", "-map", f"0:a:{iz}", "-vn", *af, "-ar", str(SR), "-f", "s16le", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        blok = int(self.BLOK * SR) * 2
+        t = bas
+        try:
+            while True:
+                if time.time() - self.son_istek > 15 * 60:
+                    break  # kimse sormuyor (izleyici çıktı): yarıda bırak, kaldığı yer saklı
+                veri = p.stdout.read(blok)
+                if not veri:
+                    break
+                ses = np.frombuffer(veri[:len(veri) // 2 * 2], dtype=np.int16)
+                v = konusma_olasiligi(ses)
+                i = int(round(t / K))
+                j = min(len(self.konusma), i + len(v))
+                with self.kilit:
+                    self.konusma[i:j] = v[:j - i]
+                    self.bilinen[i:j] = True
+                    self.surum += 1
+                t += len(ses) / SR
+                if self.surum % 10 == 0:
+                    self._kaydet()
+        finally:
+            p.kill()
+            p.wait()
 
 
 # ------------------------------------------------------------------ sunucu ucu
 import hashlib  # noqa: E402
 import logging  # noqa: E402
-import threading  # noqa: E402
-import time  # noqa: E402
 from typing import Callable  # noqa: E402
 from urllib.parse import urlparse  # noqa: E402
 
@@ -169,10 +537,11 @@ from pydantic import BaseModel, Field  # noqa: E402
 log = logging.getLogger("naphian.esitle")
 # Yalnız TorBox akış adresleri (ffmpeg başka yerlere istek atmasın).
 IZINLI = (".tb-cdn.st", ".torbox.app")
-BELIRGIN = 6.0  # bu kadar belirgin değilse dokunulmaz
-_ayni_anda = threading.Semaphore(3)
-_suruyor: dict[str, threading.Lock] = {}
-_suruyor_kilit = threading.Lock()
+_ayni_anda = threading.Semaphore(3)  # aynı anda okunan video sayısı
+_dinlemeler: dict[str, Dinleme] = {}
+_dinleme_kilit = threading.Lock()
+_sonuc_onbellek: dict[tuple[str, str, int], dict] = {}
+_sonuc_kilit = threading.Lock()
 
 TABLOLAR = """
 CREATE TABLE IF NOT EXISTS altyazi_esitleme (
@@ -193,15 +562,53 @@ CREATE TABLE IF NOT EXISTS altyazi_oto (
   created INTEGER NOT NULL,
   PRIMARY KEY (video, sub)
 );
+CREATE TABLE IF NOT EXISTS altyazi_harita (
+  video TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  harita TEXT NOT NULL,
+  uymuyor INTEGER NOT NULL,
+  z REAL NOT NULL,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (video, sub)
+);
 """
 
 
-def uygulanmali(sonuc: dict) -> bool:
-    return sonuc["belirginlik"] >= BELIRGIN and (abs(sonuc["gecikme"]) >= 0.25 or sonuc["oran"] != 1.0)
+def _klasor() -> Path | None:
+    d = Path(os.environ.get("DATA_DIR", "data")) / "konusma"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    except OSError:
+        return None
+
+
+def dinleme(video: str) -> Dinleme:
+    with _dinleme_kilit:
+        d = _dinlemeler.get(video)
+        if d is None:
+            d = _dinlemeler[video] = Dinleme(video, _klasor())
+            # eskileri bellekten at (diskte kalır)
+            if len(_dinlemeler) > 40:
+                for k, x in sorted(_dinlemeler.items(), key=lambda kv: kv[1].son_istek)[:10]:
+                    if not x.calisiyor:
+                        _dinlemeler.pop(k, None)
+        return d
+
+
+def harita(db, video: str, sub: str) -> dict | None:
+    """Kalıcı (ses tamamen dinlenerek bulunmuş) düzeltme. {"harita", "uymuyor"}"""
+    if not video:
+        return None
+    with db() as c:
+        r = c.execute("SELECT harita, uymuyor FROM altyazi_harita WHERE video=? AND sub=?", (video, sub)).fetchone()
+    if not r:
+        return None
+    return {"harita": json.loads(r["harita"]), "uymuyor": bool(r["uymuyor"])}
 
 
 def oto(db, video: str, sub: str) -> tuple[float, float] | None:
-    """Sesten bulunmuş (oran, gecikme): orijinal altyazı zamanı t → t*oran + gecikme."""
+    """Eski sürümün sesten bulduğu (oran, gecikme)."""
     if not video:
         return None
     with db() as c:
@@ -210,11 +617,46 @@ def oto(db, video: str, sub: str) -> tuple[float, float] | None:
 
 
 def onbellege_yaz(db, video: str, metin: str, sonuc: dict) -> None:
-    """Bu metin için sonucu saklar (aynı dosya tekrar sorulunca hemen döner)."""
+    """Eski uç için: bu metin zaten düzeltilmiş (yeniden hesaplanmasın)."""
     ozet = hashlib.sha1(metin.encode("utf-8", "replace")).hexdigest()
     with db() as c:
         c.execute("INSERT OR REPLACE INTO altyazi_esitleme VALUES (?,?,?,?,?,?)",
                   (video, ozet, sonuc["gecikme"], sonuc["oran"], sonuc["belirginlik"], int(time.time())))
+
+
+def _hizala_onbellekli(d: Dinleme, sub: str, srt: str) -> dict | None:
+    konusma, bilinen, surum = d.anlik()
+    if not len(bilinen):
+        return None
+    ozet = hashlib.sha1(srt.encode("utf-8", "replace")).hexdigest()[:16]
+    # ses ilerledikçe (her ~%3'te) yeniden hesaplanır
+    anahtar = (d.anahtar, sub + ozet, -1 if d.bitti else int(bilinen.mean() * 33) * 1000 + min(surum, 3))
+    with _sonuc_kilit:
+        if anahtar in _sonuc_onbellek:
+            return _sonuc_onbellek[anahtar]
+    try:
+        s = hizala(srt, konusma, bilinen)
+    except ValueError:
+        return None
+    s["kapsam"] = round(float(bilinen.mean()), 3)
+    with _sonuc_kilit:
+        if len(_sonuc_onbellek) > 500:
+            _sonuc_onbellek.clear()
+        _sonuc_onbellek[anahtar] = s
+    return s
+
+
+class AltyaziIn(BaseModel):
+    sub: str = Field(pattern=r"^[0-9a-f]{16}$")
+    srt: str = Field(max_length=900_000)
+
+
+class Esitle2In(BaseModel):
+    url: str = Field(max_length=2000)
+    video: str = Field(max_length=220)
+    baslangic: float = Field(default=0.0, ge=0, le=100_000)
+    diller: list[str] = Field(default_factory=lambda: ["tur", "eng"], max_length=6)
+    altyazilar: list[AltyaziIn] = Field(max_length=12)
 
 
 class EsitleIn(BaseModel):
@@ -225,67 +667,110 @@ class EsitleIn(BaseModel):
     diller: list[str] = Field(default_factory=lambda: ["tur", "eng"], max_length=6)
 
 
-def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str, str], tuple[float, float]]) -> APIRouter:
-    """duzeltme(video, sub): bu altyazıya indirilirken uygulanmış (oran, gecikme)."""
+def birlestir(harita_: dict, oran1: float, gecikme1: float) -> dict:
+    """Metne önce t → t*oran1 + gecikme1, sonra harita_ uygulanmışsa: ikisinin
+    birleşimi (orijinal metne göre tek harita)."""
+    o2 = float(harita_.get("oran", 1.0))
+    parcalar = [[0.0 if i == 0 else round((t0 - gecikme1) / oran1, 3), round(gecikme1 * o2 + k, 3)]
+                for i, (t0, k) in enumerate(harita_["parcalar"])]
+    return {"oran": oran1 * o2, "parcalar": parcalar}
+
+
+def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str, str], tuple[float, float]],
+                kayma_sil: Callable[[str, str], None]) -> APIRouter:
+    """duzeltme(video, sub): kalıcı harita yokken indirilen metne uygulanmış
+    (oran, gecikme) (eski eşitleme ya da elle kayma). kayma_sil(video, sub):
+    kalıcı harita yazılınca eski elle kaymaları siler (onlar eski, hatalı
+    eşitlemeye göre yapılmıştı)."""
     with db() as c:
         c.executescript(TABLOLAR)
     r = APIRouter()
 
-    @r.post("/api/altyazi/esitle")
-    def esitle_ucu(body: EsitleIn, acc: int = Depends(current_account)):
-        """İndirilen altyazıyı videonun sesine oturtur. Dönen srt, uygulanacaksa
-        düzeltilmiş metindir; değilse null (altyazı zaten yerinde ya da emin olunamadı)."""
-        u = urlparse(body.url)
+    def denetle(url: str, video: str) -> str:
+        u = urlparse(url)
         if u.scheme != "https" or not (u.hostname or "").endswith(IZINLI):
             raise HTTPException(400, "Bu adres eşitlenemez")
-        video = body.video.strip().lower()
+        video = video.strip().lower()
         if not video.startswith(("h:", "f:")):
             raise HTTPException(400, "Geçersiz video")
-        ozet = hashlib.sha1(body.srt.encode("utf-8", "replace")).hexdigest()
-        anahtar = f"{video}|{ozet}"
-        with _suruyor_kilit:
-            kilit = _suruyor.setdefault(anahtar, threading.Lock())
-        with kilit:  # aynı dosya aynı anda iki kez hesaplanmaz
-            with db() as c:
-                row = c.execute("SELECT gecikme, oran, belirginlik FROM altyazi_esitleme WHERE video=? AND metin=?",
-                                (video, ozet)).fetchone()
-            if row:
-                sonuc = dict(row)
-            else:
-                diller = tuple(d[:3].lower() for d in body.diller)
-                t = time.time()
-                with _ayni_anda:
-                    try:
-                        sonuc = esitle(body.url, body.srt, diller)
-                    except (ValueError, KeyError, subprocess.SubprocessError, OSError) as e:
-                        log.info("eşitlenemedi: %s", e)
-                        raise HTTPException(422, "Altyazı eşitlenemedi")
-                log.info("altyazı sesten eşitlendi: %+.2f sn, oran %.4f, belirginlik %.1f (%.1f sn)",
-                         sonuc["gecikme"], sonuc["oran"], sonuc["belirginlik"], time.time() - t)
-                onbellege_yaz(db, video, body.srt, sonuc)
-                if uygulanmali(sonuc):
-                    # sonraki izleyenlere bu düzeltme baştan uygulanmış gelsin
-                    o1, g1 = duzeltme(video, body.sub)
-                    o2, d = sonuc["oran"], sonuc["gecikme"]
-                    with db() as c:
-                        c.execute("INSERT OR REPLACE INTO altyazi_oto VALUES (?,?,?,?,?,?)",
-                                  (video, body.sub, round(g1 * o2 + d, 3), o1 * o2, sonuc["belirginlik"],
-                                   int(time.time())))
-        with _suruyor_kilit:
-            _suruyor.pop(anahtar, None)
-        ok = uygulanmali(sonuc)
-        return {"gecikme": sonuc["gecikme"], "oran": sonuc["oran"], "belirginlik": sonuc["belirginlik"],
-                "srt": uygula(body.srt, sonuc["gecikme"], sonuc["oran"]) if ok else None}
+        return video
+
+    def kalici_yaz(video: str, sub: str, s: dict):
+        # gönderilen metne o ana kadar uygulanmış olanla birleştir: harita orijinale göre saklanır
+        o1, g1 = duzeltme(video, sub)
+        h = birlestir(s["harita"] if s["uygula"] else {"oran": 1.0, "parcalar": [[0.0, 0.0]]}, o1, g1)
+        with db() as c:
+            c.execute("INSERT OR REPLACE INTO altyazi_harita VALUES (?,?,?,?,?,?)",
+                      (video, sub, json.dumps(h), int(s["uymuyor"]), s["z"], int(time.time())))
+        kayma_sil(video, sub)
+
+    @r.post("/api/altyazi/esitle2")
+    def esitle2(body: Esitle2In, acc: int = Depends(current_account)):
+        """Seçilen altyazıları videonun sesine oturtur. Ses arka planda baştan sona
+        dinlenir; uygulama bu ucu durum "tamam" olana kadar 10-20 sn'de bir sorar,
+        her seferinde o ana kadarki en iyi düzeltmeyi alır.
+        Her altyazı için: srt (düzeltilmiş metin; değişiklik gerekmiyorsa null),
+        uymuyor (bu videoya ait değil: başka altyazıya geçilmeli), uyum (0..1)."""
+        video = denetle(body.url, body.video)
+        d = dinleme(video)
+        d.baslat(body.url, body.baslangic, tuple(x[:3].lower() for x in body.diller), _ayni_anda)
+        sonuclar = []
+        for a in body.altyazilar:
+            kalici = harita(db, video, a.sub)
+            if kalici is not None:
+                # indirilirken zaten uygulandı
+                sonuclar.append({"sub": a.sub, "srt": None, "uymuyor": kalici["uymuyor"], "uyum": 1.0,
+                                 "kesin": True})
+                continue
+            s = _hizala_onbellekli(d, a.sub, a.srt)
+            if s is None:
+                sonuclar.append({"sub": a.sub, "srt": None, "uymuyor": False, "uyum": 0.0, "kesin": False})
+                continue
+            if d.bitti and s["dolu"] >= 8:
+                kalici_yaz(video, a.sub, s)
+            sonuclar.append({"sub": a.sub, "srt": uygula_parcali(a.srt, s["harita"]) if s["uygula"] else None,
+                             "uymuyor": s["uymuyor"], "uyum": s["tutarlilik"] if not s["uymuyor"] else 0.0,
+                             "kesin": d.bitti, "z": s["z"], "parca": len(s["harita"]["parcalar"])})
+        durum = "tamam" if d.bitti else ("hata" if d.hata and not d.calisiyor else "dinleniyor")
+        return {"durum": durum, "kapsam": round(d.kapsam(), 3), "sonuclar": sonuclar}
+
+    @r.post("/api/altyazi/esitle")
+    def esitle_ucu(body: EsitleIn, acc: int = Depends(current_account)):
+        """Eski uygulamalar için: tek altyazı, sonuç gelene kadar bekler (en çok
+        ~2 dk). Dönen srt düzeltilmiş metin ya da null."""
+        video = denetle(body.url, body.video)
+        kalici = harita(db, video, body.sub)
+        if kalici is not None:
+            return {"gecikme": 0.0, "oran": 1.0, "belirginlik": 0.0, "srt": None}
+        d = dinleme(video)
+        d.baslat(body.url, 0.0, tuple(x[:3].lower() for x in body.diller), _ayni_anda)
+        bitis = time.time() + 110
+        s = None
+        while time.time() < bitis:
+            time.sleep(5)
+            d.son_istek = time.time()
+            s = _hizala_onbellekli(d, body.sub, body.srt)
+            if d.bitti or (not d.calisiyor and d.hata) or (s and s["kapsam"] > 0.5):
+                break
+        if d.bitti and s and s["dolu"] >= 8:
+            kalici_yaz(video, body.sub, s)
+        ok = bool(s and s["uygula"])
+        return {"gecikme": 0.0, "oran": 1.0, "belirginlik": s["z"] if s else 0.0,
+                "srt": uygula_parcali(body.srt, s["harita"]) if ok else None}
 
     return r
 
 
 if __name__ == "__main__":
+    # Deneme: python esitle.py <ses.raw (16k s16le mono)> <altyazı.srt>...
     import sys
-    import time
 
+    ses = np.fromfile(sys.argv[1], dtype=np.int16)
     t = time.time()
-    url = open(sys.argv[1]).read().strip()
+    v = konusma_olasiligi(ses)
+    print(f"konuşma: {time.time() - t:.1f} sn")
     for yol in sys.argv[2:]:
-        print(yol, esitle(url, open(yol, encoding="utf-8", errors="replace").read()), f"{time.time() - t:.1f} sn")
         t = time.time()
+        s = hizala(open(yol, encoding="utf-8", errors="replace").read(), v, np.ones(len(v), bool))
+        print(yol, {k: v_ for k, v_ in s.items() if k != "harita"}, len(s["harita"]["parcalar"]), "parça",
+              f"{time.time() - t:.1f} sn")

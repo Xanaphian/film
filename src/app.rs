@@ -352,7 +352,7 @@ fn sub_preview(ui: &mut Ui, cfg: &Config) {
     t::vgradient(ui, rect, Color32::from_rgb(70, 92, 120), Color32::from_rgb(18, 20, 26));
     let p = ui.painter();
     p.text(rect.left_top() + Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, "Önizleme", t::fm(11.5), Color32::from_rgba_unmultiplied(255, 255, 255, 150));
-    let size = 22.0 * crate::config::SUB_SCALES[(cfg.sub_size as usize).min(3)];
+    let size = 22.0 * cfg.sub_scale();
     let font = if cfg.sub_style == 2 { t::fd(size) } else { t::fm(size) };
     let color = if cfg.sub_color == 1 {
         let (r, g, b) = crate::config::SUB_YELLOW;
@@ -361,7 +361,7 @@ fn sub_preview(ui: &mut Ui, cfg: &Config) {
         Color32::WHITE
     };
     let text = "Yüzünü bile görmemiştin.";
-    let pos = egui::pos2(rect.center().x, rect.bottom() - 22.0);
+    let pos = egui::pos2(rect.center().x, rect.bottom() - 22.0 - (rect.height() - 40.0) * cfg.sub_pos as f32 / 100.0);
     let al = egui::Align2::CENTER_BOTTOM;
     match cfg.sub_style {
         1 => {
@@ -937,6 +937,11 @@ impl App {
                                 // pencere moduna dön (pencereli tam ekransa öyle kalır)
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on || window_full()));
                             }
+                            Event::SubLook(scale, pos) => {
+                                self.cfg.sub_scale = scale.clamp(crate::config::SUB_SCALE_MIN, crate::config::SUB_SCALE_MAX);
+                                self.cfg.sub_pos = pos;
+                                let _ = self.cfg.save();
+                            }
                         }
                     }
                     if save {
@@ -1369,12 +1374,21 @@ impl App {
             row(ui, "Altyazıyı sese göre eşitle", "Konuşmalar dinlenir, altyazı erken ya da geç geliyorsa kendiliğinden düzeltilir.", |ui| {
                 changed |= t::toggle(ui, &mut cfg.auto_sync).changed();
             });
-            row(ui, "Boyut", "", |ui| {
-                let mut v = cfg.sub_size as usize;
-                if t::segmented(ui, &mut v, &["Küçük", "Orta", "Büyük", "Çok büyük"]) {
-                    cfg.sub_size = v as u8;
+            row(ui, "Boyut", "Oynatırken altyazı menüsünden de değiştirebilirsin.", |ui| {
+                let mut v = cfg.sub_scale() * 100.0;
+                if t::slider(ui, &mut v, crate::config::SUB_SCALE_MIN * 100.0, crate::config::SUB_SCALE_MAX * 100.0, 5.0, 200.0) {
+                    cfg.sub_scale = v / 100.0;
                     changed = true;
                 }
+                ui.label(RichText::new(format!("%{:.0}", cfg.sub_scale() * 100.0)).font(t::fm(13.0)));
+            });
+            row(ui, "Konum", "Altyazının ekranın altından yüksekliği.", |ui| {
+                let mut v = cfg.sub_pos as f32;
+                if t::slider(ui, &mut v, 0.0, crate::config::SUB_POS_MAX as f32, 1.0, 200.0) {
+                    cfg.sub_pos = v as u8;
+                    changed = true;
+                }
+                ui.label(RichText::new(if cfg.sub_pos == 0 { "En alt".to_string() } else { format!("%{}", cfg.sub_pos) }).font(t::fm(13.0)));
             });
             row(ui, "Stil", "", |ui| {
                 let mut v = cfg.sub_style as usize;

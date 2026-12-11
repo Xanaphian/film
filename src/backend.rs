@@ -410,6 +410,19 @@ pub fn altyazi_kayma(video: &str, sub: &str, delay: f64) -> Result<()> {
     .map(|_| ())
 }
 
+/// Altyazıları videonun sesine göre eşitletir. Sunucu sesi arka planda baştan
+/// sona dinler; bu çağrı o ana kadarki en iyi sonucu döner. Yanıt:
+/// {"durum": "dinleniyor"|"tamam"|"hata", "sonuclar": [{"sub", "srt"|null, "uymuyor"}]}
+pub fn altyazi_esitle(stream: &str, video: &str, baslangic: f64, subs: &[(String, String)]) -> Result<Value> {
+    let liste: Vec<Value> = subs.iter().take(12).map(|(k, srt)| json!({ "sub": k, "srt": srt })).collect();
+    send(
+        CLIENT
+            .post(url("/api/altyazi/esitle2"))
+            .timeout(Duration::from_secs(90))
+            .json(&json!({ "url": stream, "video": video, "baslangic": baslangic.max(0.0), "altyazilar": liste })),
+    )
+}
+
 /// YouTube araması (sunucuda yt-dlp). Yanıt: {"entries":[{id,title,channel,duration,view_count}]}
 pub fn youtube_search(query: &str, n: u32) -> Result<Value> {
     send(

@@ -1086,7 +1086,7 @@ from youtube import make_router as youtube_router  # noqa: E402
 import esitle  # noqa: E402
 
 app.include_router(youtube_router(current_account))
-app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s)))
+app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s), lambda v, s: _kayma_sil(v, s)))
 
 
 # ------------------------------------------------------------- sunucu çekirdeği
@@ -1141,7 +1141,11 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
             video = _video_anahtari(json.loads(govde or b"{}").get("hint") or {})
         except ValueError:
             video = ""
-        veri["sonuc"] = [_kayma_uygula(video, ad, metin) for ad, metin in veri["sonuc"]]
+        sonuc = [_kayma_uygula(video, ad, metin) for ad, metin in veri["sonuc"]]
+        # bu videoya uymadığı (başka kesim/bölüm) bilinen altyazılar sona: uygulamalar
+        # her dilde listedeki ilk altyazıyı açar
+        sonuc.sort(key=lambda x: x[2])
+        veri["sonuc"] = [[ad, metin] for ad, metin, _ in sonuc]
     return veri
 
 
@@ -1175,12 +1179,20 @@ def _kayma(video: str, sub: str) -> float | None:
 
 
 def _duzeltme(video: str, sub: str) -> tuple[float, float]:
-    """Altyazıya indirilirken uygulanan (oran, gecikme): sesten bulunan eşitleme;
-    kullanıcılar elle kaydırdıysa gecikme onların ortancası."""
+    """Kalıcı harita yokken altyazıya indirilirken uygulanan (oran, gecikme):
+    eski sürümün sesten bulduğu eşitleme; kullanıcılar elle kaydırdıysa gecikme
+    onların ortancası. Kalıcı harita varsa haritanın üstüne eklenen elle kayma."""
+    if esitle.harita(db, video, sub) is not None:
+        return 1.0, _kayma(video, sub) or 0.0
     o = esitle.oto(db, video, sub)
     oran, gecikme = o if o else (1.0, 0.0)
     elle = _kayma(video, sub)
     return oran, (gecikme if elle is None else elle)
+
+
+def _kayma_sil(video: str, sub: str) -> None:
+    with db() as c:
+        c.execute("DELETE FROM altyazi_kayma WHERE video=? AND sub=?", (video, sub))
 
 
 def _kaydir(metin: str, sn: float) -> str:
@@ -1196,6 +1208,15 @@ def _kaydir(metin: str, sn: float) -> str:
 
 def _kayma_uygula(video: str, ad: str, metin: str) -> list:
     anahtar = hashlib.sha1(metin.encode("utf-8", "replace")).hexdigest()[:16]
+    kok = ad[:-4] if ad.lower().endswith(".srt") else ad
+    h = esitle.harita(db, video, anahtar)
+    if h is not None:
+        # ses baştan sona dinlenerek bulunmuş parçalı düzeltme (+ varsa elle kayma)
+        metin = esitle.uygula_parcali(metin, h["harita"])
+        elle = _kayma(video, anahtar)
+        if elle is not None and abs(elle) >= 0.05:
+            metin = _kaydir(metin, elle)
+        return [f"{kok}.{anahtar}.srt", metin, h["uymuyor"]]
     oran, gecikme = _duzeltme(video, anahtar)
     if oran != 1.0:
         metin = esitle.uygula(metin, gecikme, oran)
@@ -1204,8 +1225,7 @@ def _kayma_uygula(video: str, ad: str, metin: str) -> list:
     if oran != 1.0 or abs(gecikme) >= 0.05:
         # düzeltilmiş dosya yeniden eşitlenmeye gönderilirse hesap yapılmasın
         esitle.onbellege_yaz(db, video, metin, {"gecikme": 0.0, "oran": 1.0, "belirginlik": 0.0})
-    kok = ad[:-4] if ad.lower().endswith(".srt") else ad
-    return [f"{kok}.{anahtar}.srt", metin]
+    return [f"{kok}.{anahtar}.srt", metin, False]
 
 
 class KaymaIn(BaseModel):

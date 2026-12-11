@@ -308,7 +308,7 @@ local function draw_menu(kind, anchor_x, bottom_y)
     local pw = (kind == "sub" and 410 or 360) * S
     local ih = 42 * S
     local head = 46 * S
-    local sync_h = (kind == "sub") and (2 * 46 * S + 14 * S) or 0
+    local sync_h = (kind == "sub") and (4 * 46 * S + 14 * S) or 0
     local maxn = math.max(1, math.floor((bottom_y - 120 * S - sync_h) / ih))
     local shown = math.min(#items, maxn)
     local ph = head + shown * ih + 10 * S + sync_h
@@ -391,6 +391,8 @@ local function draw_menu(kind, anchor_x, bottom_y)
             btn = "Otomatiğe dön"
         elseif as == "nosub" then
             label = "Otomatik · bu altyazıda yok"
+        elseif as == "sunucu" then
+            label = "Sese göre eşitlendi (tüm bölüm)"
         end
         text(px + 20 * S, y + 23 * S, label, 16 * S, DIM, 0, 4, true)
         local lw = 132 * S
@@ -400,6 +402,39 @@ local function draw_menu(kind, anchor_x, bottom_y)
         end)
         rrect(lx, y + 8 * S, lw, bh, bh / 2, WHITE, over and 200 or 228)
         text(lx + lw / 2, y + 8 * S + bh / 2, btn, 14 * S, WHITE, 0, 5, false)
+
+        -- Görünüm: boyut ve konum (uygulama oynatma bitince ayarlara kaydeder)
+        local function stepper(yy, title, value, minus, plus)
+            text(px + 20 * S, yy + 23 * S, title, 16 * S, DIM, 0, 4, true)
+            local vw = 86 * S
+            local x2 = px + pw - 16 * S - bw
+            local x1 = x2 - 6 * S - vw - 6 * S - bw
+            for _, b in ipairs({ { x1, "−", minus }, { x2, "+", plus } }) do
+                local ov = button(b[1], yy + 8 * S, bw, bh, function()
+                    b[3]()
+                    mp.set_property_native("user-data/torbank/gorunum", 1)
+                end)
+                rrect(b[1], yy + 8 * S, bw, bh, bh / 2, WHITE, ov and 200 or 228)
+                text(b[1] + bw / 2, yy + 8 * S + bh / 2, b[2], 17 * S, WHITE, 0, 5, false)
+            end
+            text(x1 + bw + 6 * S + vw / 2, yy + 8 * S + bh / 2, value, 15 * S, WHITE, 0, 5, true)
+        end
+        y = y + 46 * S
+        local sc = mp.get_property_number("sub-scale", 1) or 1
+        local function set_scale(v)
+            v = math.max(0.5, math.min(2.5, math.floor(v * 20 + 0.5) / 20))
+            mp.set_property_number("sub-scale", v)
+        end
+        stepper(y, "Boyut", string.format("%%%d", math.floor(sc * 100 + 0.5)),
+            function() set_scale(sc - 0.1) end, function() set_scale(sc + 0.1) end)
+        y = y + 46 * S
+        local sp = mp.get_property_number("sub-pos", 100) or 100
+        local h = 100 - sp
+        local function set_pos(v)
+            mp.set_property_number("sub-pos", 100 - math.max(0, math.min(45, v)))
+        end
+        stepper(y, "Konum", h <= 0 and "En alt" or string.format("%%%d", h),
+            function() set_pos(h - 3) end, function() set_pos(h + 3) end)
     end
 end
 
