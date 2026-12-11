@@ -27,12 +27,35 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: mobil
         shell: bash
     steps:
       - uses: actions/checkout@v5
+
+      # Hangi sürüm için derleniyor: release.yml verdiyse o. main'e elle push'ta ise
+      # Cargo.toml'daki sürümün release'i var ama APK'sı eksikse (ör. derleme ağ
+      # hatasıyla düştüyse) o eksik APK tamamlanır; var olan APK'nın üstüne yazılmaz.
+      - name: Sürüm
+        id: s
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ inputs.surum }}
+        run: |
+          V="$SURUM"
+          if [ -z "$V" ] && [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ]; then
+            C=$(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2)
+            if gh release view "v$C" --repo "${{ github.repository }}" --json assets -q '.assets[].name' > varlar.txt 2>/dev/null \
+               && ! grep -qx "WatchNaphian-$C.apk" varlar.txt; then
+              V="$C"
+              echo "v$C release'inde APK eksik, tamamlanacak."
+            fi
+            rm -f varlar.txt
+          fi
+          echo "surum=$V" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v5
         with:
@@ -83,15 +106,22 @@ jobs:
         run: |
           set -o pipefail
           AD=""
-          if [ -n "${{ inputs.surum }}" ]; then
-            V="${{ inputs.surum }}"
+          if [ -n "${{ steps.s.outputs.surum }}" ]; then
+            V="${{ steps.s.outputs.surum }}"
             IFS=. read -r A B C <<< "$V"
             AD="--build-name=$V --build-number=$((A * 10000 + B * 100 + C))"
           fi
-          flutter build apk --release $AD --split-per-abi --target-platform android-arm,android-arm64,android-x64 2>&1 | tee derleme.txt || {
-            echo "::error title=build::$(grep -iE "error|failed|exception|what went wrong" -A3 derleme.txt | tail -80 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
-            exit 1
-          }
+          # Paket sunucuları bazen "çok fazla istek" (429) der: birkaç dakika arayla yeniden dene
+          for deneme in 1 2 3 4; do
+            if flutter build apk --release $AD --split-per-abi --target-platform android-arm,android-arm64,android-x64 2>&1 | tee derleme.txt; then
+              exit 0
+            fi
+            grep -qiE "429|Too Many Requests|Could not (GET|resolve)|timed out|Connection reset" derleme.txt || break
+            echo "Ağ hatası, $((deneme * 90)) sn sonra yeniden deneniyor ($deneme/4)…"
+            sleep $((deneme * 90))
+          done
+          echo "::error title=build::$(grep -iE "error|failed|exception|what went wrong" -A3 derleme.txt | tail -80 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1
 
       - name: İmzala
         env:
@@ -129,10 +159,10 @@ jobs:
 
       # Yeni sürümde: arm64 APK'sı masaüstü exe'siyle aynı release'e girer.
       - name: Release'e ekle
-        if: ${{ inputs.surum != '' }}
+        if: ${{ steps.s.outputs.surum != '' }}
         working-directory: apk
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp WatchNaphian-arm64-v8a.apk "WatchNaphian-${{ inputs.surum }}.apk"
-          gh release upload "v${{ inputs.surum }}" "WatchNaphian-${{ inputs.surum }}.apk" --clobber --repo "${{ github.repository }}"
+          cp WatchNaphian-arm64-v8a.apk "WatchNaphian-${{ steps.s.outputs.surum }}.apk"
+          gh release upload "v${{ steps.s.outputs.surum }}" "WatchNaphian-${{ steps.s.outputs.surum }}.apk" --clobber --repo "${{ github.repository }}"
