@@ -1673,6 +1673,14 @@ fn keep_window_full(ctx: &egui::Context) {
     };
     if full && !maxed && !short {
         DENEME.store(0, Relaxed);
+        // Pencere önce normal pencere olarak açıldığı için egui kenarlıksız pencere
+        // gölgesini açıyor; Windows bu gölgeyi tepede 1 piksellik çizgi olarak
+        // çiziyor ve tam ekrana geçince kendiliğinden kapanmıyor. Tam ekrandayken
+        // gönderilen Decorations(false) gölgeyi kapatır (egui-winit #8399).
+        static GOLGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !GOLGE.swap(true, Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+        }
         return;
     }
     // komutlar işlenene kadar birkaç kare bekle; sonsuz döngüye girme
