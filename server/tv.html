@@ -89,6 +89,8 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 #alt.yukari{bottom:190px}
 #kontrol{position:absolute;left:0;bottom:0;width:1280px;padding:60px 40px 22px;background:linear-gradient(#0000,#000e 40%);display:none}
 #kontrol.acik{display:block}
+.serbest #satirlar{overflow-y:auto;-webkit-overflow-scrolling:touch}
+.serbest .sira{overflow-x:auto;-webkit-overflow-scrolling:touch}
 #oBaslik{font-size:26px;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #cubuk{position:relative;height:16px;background:#ffffff40;border-radius:8px;cursor:pointer;margin:6px 0 10px}
 #dolu{position:absolute;left:0;top:0;height:16px;background:#e50914;border-radius:8px}
@@ -193,6 +195,10 @@ function sureYaz(s) {
 }
 function bekle(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+// Televizyon değilse (telefon, bilgisayar) satırlar parmakla/tekerlekle kaydırılır
+var TV = /OMI|HbbTV|SmartTV|SMART-TV|Opera TV|Vestel|Tizen|Web0S|NetCast|Viera|BRAVIA/i.test(navigator.userAgent);
+if (!TV) document.documentElement.className = 'serbest';
+var fareyle = false;
 // Ekranı 1280x720 tasarımdan televizyonun gerçek boyutuna ölçekle
 function olcekle() {
   var o = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
@@ -423,7 +429,7 @@ function satiraKaydir(el) {
   var satir = el.parentNode && el.parentNode.parentNode;
   var kap = $('satirlar');
   if (!kap || !satir || satir.className !== 'satir') return;
-  kap.scrollTop = Math.max(0, satir.offsetTop - 6);
+  if (!fareyle) kap.scrollTop = Math.max(0, satir.offsetTop - 6);
   var no = +satir.id.replace('satir', '');
   for (var i = no; i <= no + 2; i++) satirYukle(i);
 }
@@ -1146,7 +1152,7 @@ function odakla(el) {
   el.classList.add('odak');
   // satırda görünmeyen karta gelinirse satırı kaydır
   var sira = el.parentNode;
-  if (sira && sira.className === 'sira') {
+  if (sira && sira.className === 'sira' && !fareyle) {
     var olcek = $('kok').getBoundingClientRect().width / 1280;
     var r = el.getBoundingClientRect(), sr = sira.getBoundingClientRect();
     if (r.right > sr.right - 40 * olcek) sira.scrollLeft += (r.right - sr.right) / olcek + 60;
@@ -1159,8 +1165,14 @@ function odakla(el) {
 // fare oku da aynı çerçeveyi taşır (iki ayrı çerçeve olmasın)
 document.addEventListener('mouseover', function (e) {
   var el = e.target && e.target.closest ? e.target.closest(SECILEBILIR) : null;
-  if (el && el !== odak && adaylar().indexOf(el) >= 0) odakla(el);
+  if (el && el !== odak && adaylar().indexOf(el) >= 0) { fareyle = !TV; odakla(el); fareyle = false; }
 });
+document.addEventListener('scroll', function (e) {
+  if (e.target && e.target.id === 'satirlar') {
+    var kap = e.target, alt = kap.scrollTop + kap.clientHeight;
+    for (var i = 0; i < satirTanim.length; i++) { var st = $('satir' + i); if (st && st.offsetTop < alt + 300) satirYukle(i); }
+  }
+}, true);
 function ilkOdak() {
   var l = adaylar();
   if (!l.length) { odakla(null); return; }
