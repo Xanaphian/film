@@ -259,6 +259,14 @@ fn candidates() -> Vec<String> {
         fixed.push(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe".into());
         v.extend(fixed.into_iter().filter(|p| std::path::Path::new(p).is_file()));
     }
+    // Mac: uygulama paketinin içindeki mpv (Watch Naphian.app/Contents/Resources/mpv.app)
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        let p = dir.join("../Resources/mpv.app/Contents/MacOS/mpv");
+        if p.is_file() {
+            v.insert(0, p.display().to_string());
+        }
+    }
     #[cfg(target_os = "macos")]
     v.extend(
         [

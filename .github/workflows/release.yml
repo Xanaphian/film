@@ -81,3 +81,12 @@ jobs:
     with:
       surum: ${{ needs.version.outputs.version }}
     secrets: inherit
+
+  # Mac kurulum dosyaları (.dmg) ve güncelleyicinin indirdiği Mac dosyaları
+  mac:
+    needs: version
+    if: needs.version.outputs.is_new == 'true'
+    uses: ./.github/workflows/mac.yml
+    with:
+      surum: ${{ needs.version.outputs.version }}
+    secrets: inherit
