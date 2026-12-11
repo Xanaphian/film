@@ -1285,6 +1285,24 @@ def tv_sayfasi():
     return HTMLResponse(TV_SAYFA.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
 
 
+# Bilgisayar sayfası (film.xanaphian.com/pc): masaüstü uygulamasının tarayıcıdaki hâli
+PC_SAYFA = Path(__file__).with_name("pc.html")
+PC_LOGO = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
+
+
+@app.get("/pc")
+@app.get("/pc/")
+def pc_sayfasi():
+    return HTMLResponse(PC_SAYFA.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/pc/logo.png")
+def pc_logo():
+    if not PC_LOGO.is_file():
+        return Response(status_code=404)
+    return Response(PC_LOGO.read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
+
+
 @app.get("/tv/resim")
 def tv_resim(u: str):
     p = urlparse(u)
