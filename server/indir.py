@@ -18,7 +18,7 @@ import time
 from typing import Callable
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -92,7 +92,7 @@ def make_router(current_account: Callable) -> APIRouter:
     r = APIRouter()
 
     @r.post("/api/indir/akis")
-    async def akis(body: IndirIn, acc: int = Depends(current_account)):
+    async def akis(body: IndirIn, request: Request, acc: int = Depends(current_account)):
         """Küçültülmüş videoyu akıtır. Yanıt başlıkları: X-Is (iş kimliği), X-Sure (sn)."""
         u = urlparse(body.url)
         if u.scheme != "https" or not (u.hostname or "").endswith(IZINLI):
@@ -113,14 +113,22 @@ def make_router(current_account: Callable) -> APIRouter:
             _isler[is_id].update(bitti=True, hata="okunamadı")
             log.warning("indir probe: %s", type(e).__name__)
             raise HTTPException(502, "Video okunamadı, birazdan tekrar dene") from None
+        except BaseException:
+            # telefon bu sırada vazgeçti (istek iptal edildi): yer boşalsın
+            _isler[is_id].update(bitti=True, t=time.time())
+            raise
         if sure <= 0 or sure > EN_UZUN:
             _isler[is_id].update(bitti=True)
             raise HTTPException(400, "Bu video indirilemeyecek kadar uzun")
         _isler[is_id]["sure"] = sure
 
-        proc = await asyncio.create_subprocess_exec(
-            *komut(body.url, body.kalite, ses),
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *komut(body.url, body.kalite, ses),
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except BaseException:
+            _isler[is_id].update(bitti=True, t=time.time())
+            raise
         is_ = _isler[is_id]
 
         async def ilerleme():
@@ -141,6 +149,12 @@ def make_router(current_account: Callable) -> APIRouter:
             try:
                 assert proc.stdout
                 while True:
+                    # Kopan bağlantıda gönderim hata vermez, sessizce yutulur:
+                    # telefon gitti mi diye her parçada açıkça sorulur, yoksa
+                    # ffmpeg videonun sonuna kadar boşuna çalışır.
+                    if await request.is_disconnected():
+                        log.info("indir: telefon bağlantıyı kesti")
+                        break
                     parca = await proc.stdout.read(256 * 1024)
                     if not parca:
                         break
