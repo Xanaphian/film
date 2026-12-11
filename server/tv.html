@@ -18,16 +18,21 @@ html,body{margin:0;padding:0;background:#0b0b0f;color:#fff;font-family:"Segoe UI
 #kok{position:absolute;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;overflow:hidden}
 .ekran{position:absolute;left:0;top:0;width:1280px;height:720px;display:none}
 .ekran.acik{display:block}
-.dug{display:inline-block;background:#24242c;color:#fff;border:3px solid transparent;border-radius:12px;padding:14px 26px;font-size:24px;cursor:pointer;margin:0 10px 10px 0;user-select:none}
-.dug.odak{background:#e50914;border-color:#fff}
-.dug.odak{box-shadow:0 0 0 4px #e50914;transform:scale(1.06)}
+.dug{display:inline-block;background:#ffffff26;color:#fff;border:0;border-radius:8px;padding:11px 24px;font-size:21px;font-weight:600;cursor:pointer;margin:0 8px 8px 0;user-select:none;transition:transform .1s}
+.dug.odak{background:#fff;color:#000;transform:scale(1.05)}
 .bolum.odak{border-color:#fff;background:#e50914;transform:scale(1.04)}
 .sayfala.odak{border-color:#fff;background:#e50914}
 input.odak{border-color:#e50914;box-shadow:0 0 0 4px #fff}
 body.tus *{cursor:none!important}
 .dug.ana{background:#e50914}
+.dug.ana.odak{background:#fff;color:#000}
 .dug.kucuk{font-size:20px;padding:10px 18px}
 .dug.sec{background:#fff;color:#000}
+.sekme{background:none;color:#b3b3b3;font-weight:500;padding:8px 14px;border-radius:6px}
+.sekme.sec{background:none;color:#fff;font-weight:700}
+.sekme.odak{background:#fff;color:#000}
+.cip{background:#0000;border:2px solid #ffffff59;border-radius:22px;font-size:18px;font-weight:500;padding:7px 18px;margin:0 6px 0 0;color:#e5e5e5}
+.cip.odak{background:#fff;color:#000;border-color:#fff}
 .ipucu{color:#9a9aa8;font-size:18px}
 .k{display:inline-block;background:#fff;color:#000;border-radius:6px;padding:0 8px;font-weight:bold;margin:0 4px}
 input{font-size:28px;padding:14px 18px;border-radius:10px;border:3px solid #444;background:#1b1b22;color:#fff;width:560px;margin-bottom:18px}
@@ -39,31 +44,42 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 #giris .logo{font-size:56px;font-weight:800;color:#e50914;margin-bottom:30px}
 #hata{color:#ff6b6b;font-size:22px;min-height:30px}
 /* ana */
-#ust{position:absolute;left:0;top:0;width:1280px;height:70px;padding:12px 40px;z-index:3}
-#ust .logo{display:inline-block;font-size:30px;font-weight:800;color:#e50914;margin-right:30px;vertical-align:top;padding-top:8px}
+#ust{position:absolute;left:0;top:0;width:1280px;height:70px;padding:14px 50px;z-index:3;background:linear-gradient(#0b0b0f,#0b0b0f00)}
+#ust .logo{display:inline-block;font-size:28px;font-weight:800;color:#e50914;margin-right:26px;vertical-align:top;padding-top:6px;letter-spacing:-.5px}
 #icerik{position:absolute;left:0;top:70px;width:1280px;height:650px}
 #kahraman{position:absolute;left:0;top:0;width:1280px;height:270px;overflow:hidden}
 #kArka{position:absolute;right:0;top:-70px;width:900px;height:430px;background-size:cover;background-position:center top;transition:opacity .3s}
 #kahraman .ort{position:absolute;left:0;top:0;width:1280px;height:270px;background:linear-gradient(90deg,#0b0b0f 32%,#0b0b0fcc 50%,#0b0b0f00 75%),linear-gradient(#0b0b0f00 60%,#0b0b0f 100%)}
 #kahraman .yazi{position:absolute;left:50px;top:6px;width:620px}
-#kAd{font-size:40px;margin:0 0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#kAd{font-size:42px;font-weight:800;margin:0 0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #kBilgi{font-size:19px;color:#46d369;margin-bottom:10px}
-#kOzet{font-size:19px;line-height:1.4;color:#ddd;max-height:108px;overflow:hidden}
+#kOzet{font-size:18px;line-height:1.4;color:#ddd;max-height:76px;overflow:hidden}
+#icerik.dar #kahraman{display:none}
+#icerik.dar #satirlar{top:0;height:650px}
 #satirlar{position:absolute;left:0;top:270px;width:1280px;height:380px;overflow:hidden}
-.satir{position:relative;padding:0 0 8px 50px}
-.satir h2{font-size:23px;margin:0 0 6px}
-.sira{white-space:nowrap;overflow:hidden;padding:6px 0 6px 4px}
-.kart{display:inline-block;vertical-align:top;width:150px;margin:0 12px 0 0;cursor:pointer;border:4px solid transparent;border-radius:10px;position:relative;transition:transform .12s}
-.kart.odak{border-color:#fff;transform:scale(1.08);z-index:2}
+.satir{position:relative;padding:0 0 10px 50px}
+.satir h2{font-size:21px;font-weight:700;margin:0 0 4px;color:#e5e5e5}
+#cipler{padding:4px 0 14px 50px}
+.sira{white-space:nowrap;overflow:hidden;padding:10px 0 10px 8px;margin-left:-8px}
+.kart{display:inline-block;vertical-align:top;width:150px;margin:0 10px 0 0;cursor:pointer;border:3px solid transparent;border-radius:9px;position:relative;transition:transform .12s}
+.kart.odak{border-color:#fff;transform:scale(1.06);z-index:2}
+.kart .ad{visibility:hidden}
+.kart.odak .ad,.kart.devam .ad{visibility:visible}
 .afis{position:relative;width:142px;height:213px;border-radius:6px;overflow:hidden;background:#2a2a33}
-.afis img{position:absolute;left:0;top:0;width:142px;height:213px;object-fit:cover}
+.afis img{position:absolute;z-index:1;left:0;top:0;width:142px;height:213px;object-fit:cover}
 .afisAd{position:absolute;left:0;top:0;width:142px;height:213px;padding:12px;white-space:normal;font-size:17px;color:#bbb;display:flex;align-items:center;justify-content:center;text-align:center}
-.kart .ad{font-size:15px;padding:5px 2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ccc}
+.kart .ad{font-size:14px;padding:4px 2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ccc}
 .kart .bar{height:5px;background:#555;margin-top:4px;border-radius:3px;overflow:hidden}
 .kart .bar i{display:block;height:5px;background:#e50914}
 .bekliyor{height:213px;line-height:213px}
 .sayfala{display:inline-block;vertical-align:top;width:90px;height:240px;margin-top:4px;border-radius:12px;background:#24242c;font-size:44px;text-align:center;line-height:240px;cursor:pointer;border:4px solid transparent}
 #aramaSonuc .sira{margin-bottom:4px}
+#kat{position:absolute;left:0;top:0;width:1280px;height:650px;overflow:hidden}
+#katBas{padding:6px 50px 6px}
+#katBas h1{display:inline-block;font-size:34px;margin:0 16px 0 0;vertical-align:middle}
+#katIzgara{padding:6px 40px 300px 50px;white-space:normal}
+#katIzgara .kart{margin:0 12px 14px 0}
+.serbest #kat{overflow-y:auto}
 /* detay */
 #detay .arka{position:absolute;left:0;top:0;width:1280px;height:720px;background-size:cover;background-position:center}
 #detay .ort{position:absolute;left:0;top:0;width:1280px;height:720px;background:linear-gradient(90deg,#000f 0%,#000d 45%,#0004 100%)}
@@ -86,21 +102,30 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 #v{position:absolute;left:0;top:0;width:1280px;height:720px;background:#000}
 #alt{position:absolute;left:60px;right:60px;bottom:52px;text-align:center;font-size:40px;line-height:1.3;pointer-events:none;text-shadow:0 0 5px #000,0 0 3px #000,2px 2px 2px #000}
 #alt span{background:rgba(0,0,0,.45);padding:2px 12px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
-#alt.yukari{bottom:190px}
-#kontrol{position:absolute;left:0;bottom:0;width:1280px;padding:60px 40px 22px;background:linear-gradient(#0000,#000e 40%);display:none}
+#alt.yukari{bottom:150px}
+#kontrol{position:absolute;left:0;bottom:0;width:1280px;padding:80px 50px 18px;background:linear-gradient(#0000,#000d 55%);display:none}
 #kontrol.acik{display:block}
 .serbest #satirlar{overflow-y:auto;-webkit-overflow-scrolling:touch}
 .serbest .sira{overflow-x:auto;-webkit-overflow-scrolling:touch}
-#oBaslik{font-size:26px;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#cubuk{position:relative;height:16px;background:#ffffff40;border-radius:8px;cursor:pointer;margin:6px 0 10px}
-#dolu{position:absolute;left:0;top:0;height:16px;background:#e50914;border-radius:8px}
-#tampon{position:absolute;left:0;top:0;height:16px;background:#ffffff40;border-radius:8px}
-#zaman{font-size:20px;color:#ccc;margin-bottom:12px}
+#oBaslik{font-size:22px;font-weight:700;margin-bottom:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e5e5e5}
+.cubukSatir{position:relative;padding-right:170px;margin-bottom:10px}
+#cubuk{position:relative;height:6px;background:#ffffff40;border-radius:3px;cursor:pointer;top:9px}
+#dolu{position:absolute;left:0;top:0;height:6px;background:#e50914;border-radius:3px}
+#dolu:after{content:'';position:absolute;right:-8px;top:-5px;width:16px;height:16px;border-radius:50%;background:#e50914}
+#tampon{position:absolute;left:0;top:0;height:6px;background:#ffffff40;border-radius:3px}
+#zaman{position:absolute;right:0;top:0;width:160px;text-align:right;font-size:18px;color:#ddd}
+.odug{background:none;font-size:20px;font-weight:600;padding:8px 16px;margin:0 4px 0 0;color:#fff}
+.odug.odak{background:#fff;color:#000}
+.odug.buyuk{font-size:26px;padding:4px 16px}
+.sag{float:right}
 #ust2{position:absolute;right:30px;top:24px;font-size:22px;background:#000a;border-radius:10px;padding:8px 16px;display:none}
 #bildirim{position:absolute;left:50%;top:40px;transform:translateX(-50%);font-size:26px;background:#000c;border-radius:12px;padding:12px 26px;display:none;white-space:nowrap}
 #sonraki{position:absolute;right:40px;bottom:150px;display:none}
-#yardim{position:absolute;right:24px;bottom:16px;z-index:5;font-size:19px;color:#ddd;background:#000b;border-radius:10px;padding:8px 14px}
-#tuslar{position:absolute;right:40px;top:24px;font-size:17px;color:#bbb;background:#000a;border-radius:10px;padding:10px 14px;line-height:1.7;display:none}
+#yardim{position:absolute;right:24px;bottom:12px;z-index:5;font-size:15px;color:#aaa;background:#000a;border-radius:8px;padding:5px 10px}
+#yardim .k{font-size:13px;padding:0 6px;margin:0 2px}
+.serbest #yardim,.serbest #tuslar{display:none!important}
+#tuslar{position:absolute;left:50px;top:26px;font-size:16px;color:#bbb;display:none}
+#tuslar .k{font-size:14px;padding:0 6px;margin:0 2px}
 </style>
 </head>
 <body>
@@ -163,21 +188,20 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
   <video id="v" preload="auto"></video>
   <div id="alt"></div>
   <div id="bildirim"></div>
-  <div id="tuslar"><span class="k">5</span> durdur / oynat<br><span class="k">4</span><span class="k">6</span> 10 sn geri / ileri<br><span class="k">7</span><span class="k">9</span> 1 dk geri / ileri<br><span class="k">1</span><span class="k">3</span> 5 dk geri / ileri<br><span class="k">2</span> düğmeler (altyazı, bölüm…)<br><span class="k">8</span> altyazı gecikmesi · <span class="k">0</span> geri</div>
+  <div id="tuslar"><span class="k">5</span> oynat/durdur &nbsp; <span class="k">4</span><span class="k">6</span> ±10 sn &nbsp; <span class="k">7</span><span class="k">9</span> ±1 dk &nbsp; <span class="k">1</span><span class="k">3</span> ±5 dk &nbsp; <span class="k">2</span> düğmeler &nbsp; <span class="k">8</span> altyazı zamanı &nbsp; <span class="k">0</span> çık</div>
   <div id="oynatKap"><span class="dug ana" id="sonraki">Sonraki bölüm ▶</span>
   <div id="kontrol">
     <div id="oBaslik"></div>
-    <div id="cubuk"><div id="tampon"></div><div id="dolu"></div></div>
-    <div id="zaman">0:00 / 0:00</div>
-    <span class="dug" data-o="geri">◀ Geri</span>
-    <span class="dug" data-o="-60">−1 dk</span>
-    <span class="dug" data-o="-10">−10 sn</span>
-    <span class="dug ana" data-o="dur" id="durBtn">❚❚ Durdur</span>
-    <span class="dug" data-o="10">+10 sn</span>
-    <span class="dug" data-o="60">+1 dk</span>
-    <span class="dug" data-o="alt" id="altBtn">Altyazı: Türkçe</span>
-    <span class="dug" data-o="kaynak">Başka kopya</span>
-    <span class="dug" data-o="bolum" id="bolumBtn" style="display:none">Sonraki bölüm</span>
+    <div class="cubukSatir"><div id="cubuk"><div id="tampon"></div><div id="dolu"></div></div><div id="zaman">0:00</div></div>
+    <span class="dug odug buyuk" data-o="dur" id="durBtn">❚❚</span>
+    <span class="dug odug" data-o="-10">↺ 10</span>
+    <span class="dug odug" data-o="10">10 ↻</span>
+    <span class="sag">
+    <span class="dug odug" data-o="alt" id="altBtn">Altyazı: Türkçe</span>
+    <span class="dug odug" data-o="kaynak">Başka kopya</span>
+    <span class="dug odug" data-o="bolum" id="bolumBtn" style="display:none">Sonraki bölüm ▸</span>
+    <span class="dug odug" data-o="geri">✕ Çık</span>
+    </span>
   </div></div>
 </div>
 
@@ -253,6 +277,7 @@ function goster(ad, yiginla) {
 function geriGit() {
   if (simdiki === 'oynat') { oynaticiKapat(); return; }
   if (simdiki === 'hazir') { hazirlikIptal(); return; }
+  if (simdiki === 'ana' && kategori) { anaGoster(sekme); return; }
   var onceki = geriYigini.pop();
   if (onceki) goster(onceki);
   else if (simdiki !== 'ana' && oturum.jeton) anaGoster('ev');
@@ -308,6 +333,7 @@ var SATIRLAR = {
     { ad: 'Çok izlenen diziler', kind: 'Series', src: 'Top' },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
     { ad: 'Türk filmleri', kind: 'Movie', src: { Lang: 'tr' } },
+    { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
     { ad: 'Aksiyon filmleri', kind: 'Movie', src: { Genre: 'Action' } },
     { ad: 'Suç dizileri', kind: 'Series', src: { Genre: 'Crime' } },
     { ad: 'Komedi filmleri', kind: 'Movie', src: { Genre: 'Comedy' } },
@@ -338,6 +364,7 @@ var SATIRLAR = {
   Series: [
     { ad: 'Çok izlenen diziler', kind: 'Series', src: 'Top' },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
+    { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
     { ad: 'Suç', kind: 'Series', src: { Genre: 'Crime' } },
     { ad: 'Dram', kind: 'Series', src: { Genre: 'Drama' } },
     { ad: 'Komedi', kind: 'Series', src: { Genre: 'Comedy' } },
@@ -352,9 +379,49 @@ var SATIRLAR = {
   ]
 };
 
+// üstteki tür düğmeleri: seçilince o türün bütün yapımları açılır
+var TURLER = {
+  ev: [
+    { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
+    { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
+    { ad: 'Türk filmleri', kind: 'Movie', src: { Lang: 'tr' } },
+    { ad: 'Bilim kurgu', kind: 'Movie', src: { Genre: 'Sci-Fi' } },
+    { ad: 'Aksiyon', kind: 'Movie', src: { Genre: 'Action' } },
+    { ad: 'Komedi', kind: 'Movie', src: { Genre: 'Comedy' } },
+    { ad: 'Korku', kind: 'Movie', src: { Genre: 'Horror' } },
+    { ad: 'Romantik', kind: 'Movie', src: { Genre: 'Romance' } },
+    { ad: 'Suç dizileri', kind: 'Series', src: { Genre: 'Crime' } },
+    { ad: 'Anime', kind: 'Anime', src: 'Top' },
+    { ad: 'Belgesel', kind: 'Movie', src: { Genre: 'Documentary' } }
+  ],
+  Movie: [
+    { ad: 'Aksiyon', src: { Genre: 'Action' } }, { ad: 'Komedi', src: { Genre: 'Comedy' } },
+    { ad: 'Dram', src: { Genre: 'Drama' } }, { ad: 'Bilim kurgu', src: { Genre: 'Sci-Fi' } },
+    { ad: 'Gerilim', src: { Genre: 'Thriller' } }, { ad: 'Suç', src: { Genre: 'Crime' } },
+    { ad: 'Korku', src: { Genre: 'Horror' } }, { ad: 'Romantik', src: { Genre: 'Romance' } },
+    { ad: 'Macera', src: { Genre: 'Adventure' } }, { ad: 'Fantastik', src: { Genre: 'Fantasy' } },
+    { ad: 'Animasyon', src: { Genre: 'Animation' } }, { ad: 'Aile', src: { Genre: 'Family' } },
+    { ad: 'Gizem', src: { Genre: 'Mystery' } }, { ad: 'Savaş', src: { Genre: 'War' } },
+    { ad: 'Tarih', src: { Genre: 'History' } }, { ad: 'Belgesel', src: { Genre: 'Documentary' } },
+    { ad: 'Türk filmleri', src: { Lang: 'tr' } }, { ad: 'Kore filmleri', src: { Lang: 'ko' } },
+    { ad: 'Hint filmleri', src: { Lang: 'hi' } }, { ad: 'Japon filmleri', src: { Lang: 'ja' } },
+    { ad: 'İspanyol filmleri', src: { Lang: 'es' } }, { ad: 'Fransız filmleri', src: { Lang: 'fr' } }
+  ],
+  Series: [
+    { ad: 'Kore dizileri', src: { Lang: 'ko' } }, { ad: 'Türk dizileri', src: { Lang: 'tr' } },
+    { ad: 'Japon dizileri', src: { Lang: 'ja' } }, { ad: 'İspanyol dizileri', src: { Lang: 'es' } },
+    { ad: 'Suç', src: { Genre: 'Crime' } }, { ad: 'Dram', src: { Genre: 'Drama' } },
+    { ad: 'Komedi', src: { Genre: 'Comedy' } }, { ad: 'Bilim kurgu', src: { Genre: 'Sci-Fi' } },
+    { ad: 'Gizem', src: { Genre: 'Mystery' } }, { ad: 'Gerilim', src: { Genre: 'Thriller' } },
+    { ad: 'Aksiyon', src: { Genre: 'Action' } }, { ad: 'Fantastik', src: { Genre: 'Fantasy' } },
+    { ad: 'Romantik', src: { Genre: 'Romance' } }, { ad: 'Animasyon', src: { Genre: 'Animation' } },
+    { ad: 'Belgesel', src: { Genre: 'Documentary' } }, { ad: 'Anime', kind: 'Anime', src: 'Top' }
+  ]
+};
+
 function kartHtml(p, ek) {
   var img = p.poster ? '<img src="' + esc(resim(p.poster)) + '" onerror="this.style.visibility=\'hidden\'">' : '';
-  return '<div class="kart" data-r="' + ek.r + '" data-i="' + ek.i + '"><div class="afis">' + img + '<div class="afisAd">' + esc(p.name) + '</div></div>' +
+  return '<div class="kart' + (ek.bar != null ? ' devam' : '') + '" data-r="' + ek.r + '" data-i="' + ek.i + '"><div class="afis">' + img + '<div class="afisAd">' + esc(p.name) + '</div></div>' +
     (ek.bar ? '<div class="bar"><i style="width:' + Math.round(ek.bar * 100) + '%"></i></div>' : '') +
     '<div class="ad">' + esc(ek.ad || p.name) + '</div></div>';
 }
@@ -369,9 +436,14 @@ function anaGoster(s) {
   satirTanim = SATIRLAR[sekme] || SATIRLAR.ev;
   satirVeri = [];
   gezdi = false;
+  kategori = null;
   var h = '<div id="kahraman"><div id="kArka"></div><div class="ort"></div><div class="yazi"><h1 id="kAd"></h1><div id="kBilgi"></div><div id="kOzet"></div></div></div><div id="satirlar">';
+  h += '<div class="sira" id="cipler">' + (TURLER[sekme] || []).map(function (t, i) { return '<span class="dug cip" data-tur="' + i + '">' + esc(t.ad) + '</span>'; }).join('') + '</div>';
   satirTanim.forEach(function (t, i) { h += '<div class="satir" id="satir' + i + '"><h2>' + esc(t.ad) + '</h2><div class="sira" id="sira' + i + '"><div class="ipucu bekliyor">Yükleniyor…</div></div></div>'; });
   $('icerik').innerHTML = h + '<div style="height:400px"></div></div>';
+  $('icerik').className = '';
+  var cl = document.querySelectorAll('#cipler .cip');
+  for (var c = 0; c < cl.length; c++) cl[c].onclick = function () { kategoriAc(TURLER[sekme][+this.getAttribute('data-tur')]); };
   odakla(null);
   for (var j = 0; j < 3; j++) satirYukle(j);
 }
@@ -388,7 +460,7 @@ function satirYukle(i) {
     if (satirTanim[i] !== t || !$('sira' + i)) return;
     l = (l || []).slice(0, 20);
     satirVeri[i] = l;
-    if (!l.length) { $('satir' + i).style.display = 'none'; return; }
+    if (!l.length) { $('satir' + i).style.display = 'none'; ilkKartaOdakla(); return; }
     var h = '';
     l.forEach(function (p, k) {
       if (t.gecmis) {
@@ -402,10 +474,14 @@ function satirYukle(i) {
       var p = satirVeri[+this.getAttribute('data-r')][+this.getAttribute('data-i')];
       if (t.gecmis) gecmistenOynat(p); else detayAc(p);
     };
-    if (!gezdi && simdiki === 'ana') {
-      for (var m = 0; m < satirTanim.length; m++) { var ilk = $('sira' + m) && $('sira' + m).querySelector('.kart'); if (ilk) { odakla(ilk); break; } }
-    }
-  }, function () { if ($('satir' + i)) $('satir' + i).style.display = 'none'; });
+    ilkKartaOdakla();
+  }, function () { if ($('satir' + i)) { $('satir' + i).style.display = 'none'; ilkKartaOdakla(); } });
+}
+// kullanıcı gezinmeden önce çerçeve ilk dolu satırın ilk afişinde
+function ilkKartaOdakla() {
+  if (gezdi || simdiki !== 'ana' || kategori) return;
+  var st = $('sira' + ilkDoluSatir()), k = st && st.querySelector('.kart');
+  if (k) odakla(k);
 }
 
 // seçili afişe göre üstteki büyük görsel ve özet
@@ -422,6 +498,74 @@ function kahramanGuncelle(el) {
   clearTimeout(kahramanZaman);
   var bg = p.background || p.poster;
   kahramanZaman = setTimeout(function () { $('kArka').style.backgroundImage = bg ? 'url("' + resim(bg) + '")' : 'none'; }, 250);
+}
+
+// ---------------------------------------------------------------- tür sayfası
+// Bir türün bütün yapımları ızgara hâlinde; aşağı indikçe yenileri yüklenir.
+var kategori = null;
+function kategoriAc(t) {
+  var kind = t.kind || (sekme === 'Series' ? 'Series' : 'Movie');
+  kategori = { ad: t.ad, kind: kind, src: t.src, liste: [], bitti: false, yukleniyor: false };
+  satirTanim = [{ ad: t.ad }];
+  satirVeri = [kategori.liste];
+  var ic = $('icerik');
+  ic.className = 'dar';
+  ic.innerHTML = '<div id="kat"><div id="katBas"><span class="dug kucuk" id="katGeri">← ' + esc(sekme === 'Series' ? 'Diziler' : sekme === 'Movie' ? 'Filmler' : 'Ana sayfa') + '</span><h1>' + esc(t.ad) + '</h1></div><div id="katIzgara"><div class="ipucu">Yükleniyor…</div></div></div>';
+  $('katGeri').onclick = function () { anaGoster(sekme); };
+  odakla(null);
+  kategoriYukle(true);
+}
+function kategoriYukle(ilk) {
+  var k = kategori;
+  if (!k || k.bitti || k.yukleniyor) return;
+  k.yukleniyor = true;
+  cekirdek('katalog/feed', { kind: k.kind, src: k.src, skip: k.liste.length }, 60000).then(function (l) {
+    k.yukleniyor = false;
+    if (kategori !== k || !$('katIzgara')) return;
+    l = l || [];
+    var gorulen = {};
+    k.liste.forEach(function (p) { gorulen[p.id] = 1; });
+    l = l.filter(function (p) { return !gorulen[p.id]; });
+    if (!l.length) { k.bitti = true; if (!k.liste.length) $('katIzgara').innerHTML = '<div class="ipucu">Bu türde bir şey bulunamadı.</div>'; return; }
+    var bas = k.liste.length, h = '';
+    l.forEach(function (p, i) { k.liste.push(p); h += kartHtml(p, { r: 0, i: bas + i }); });
+    if (!bas) $('katIzgara').innerHTML = '';
+    $('katIzgara').insertAdjacentHTML('beforeend', h);
+    var kartlar = $('katIzgara').querySelectorAll('.kart');
+    for (var n = bas; n < kartlar.length; n++) kartlar[n].onclick = function () { detayAc(k.liste[+this.getAttribute('data-i')]); };
+    if (ilk && simdiki === 'ana') odakla(kartlar[0]);
+  }, function () { k.yukleniyor = false; if (kategori === k && !k.liste.length && $('katIzgara')) $('katIzgara').innerHTML = '<div class="ipucu">Yüklenemedi.</div>'; });
+}
+function kategoriOdak(el) {
+  var kap = $('kat');
+  if (!fareyle) {
+    var hedef = el.offsetTop + (el.offsetParent === kap ? 0 : el.offsetParent.offsetTop) - 16;
+    if (el.id === 'katGeri') hedef = 0;
+    kap.scrollTop = Math.max(0, hedef);
+  }
+  var i = +el.getAttribute('data-i');
+  if (!isNaN(i) && i >= kategori.liste.length - 14) kategoriYukle();
+}
+
+// büyük görsel yalnız ilk satırdayken (izlemeye devam et) görünür; aşağı inince gizlenir
+function ilkDoluSatir() {
+  for (var i = 0; i < satirTanim.length; i++) { var st = $('satir' + i); if (st && st.style.display !== 'none') return i; }
+  return 0;
+}
+function anaOdak(el) {
+  if (kategori) { if ($('kat') && $('kat').contains(el)) kategoriOdak(el); return; }
+  var ic = $('icerik');
+  if (!ic || !$('satirlar')) return;
+  if (/\bkart\b/.test(el.className)) {
+    var ust = +el.getAttribute('data-r') === ilkDoluSatir();
+    ic.className = ust ? '' : 'dar';
+    if (ust) kahramanGuncelle(el);
+    satiraKaydir(el);
+    if (ust && !fareyle) $('satirlar').scrollTop = 0;
+  } else if (/\b(cip|sekme)\b/.test(el.className) || el.id === 'profilDegis') {
+    ic.className = '';
+    if (!fareyle) $('satirlar').scrollTop = 0;
+  }
 }
 
 // odak bir satıra inince sayfa o satırı üste getirir, yakındaki satırlar yüklenir
@@ -454,6 +598,8 @@ function izgara(liste, baslik) {
 
 function araGoster() {
   var ic = $('icerik');
+  kategori = null;
+  ic.className = '';
   ic.innerHTML = '<div style="padding:20px 50px 0"><input id="araKutu" placeholder="Film ya da dizi adı yaz" value="' + esc(araMetni) + '"> <span class="dug ana" id="araBtn" style="vertical-align:top">Ara</span><div class="ipucu" style="margin:-6px 0 10px">Kutu seçiliyken 5\'e bas, klavye açılır. Yazınca OK.</div><div id="aramaSonuc"></div></div>';
   var kutu = $('araKutu');
   function ara() {
@@ -841,7 +987,7 @@ function oynaticiKapat() {
   else anaGoster('ev');
 }
 
-function durDugmesi() { $('durBtn').innerHTML = v.paused ? '▶ Oynat' : '❚❚ Durdur'; }
+function durDugmesi() { $('durBtn').innerHTML = v.paused ? '▶' : '❚❚'; $('tuslar').style.display = v.paused && $('kontrol').className === 'acik' ? 'block' : 'none'; }
 function durOynat() { if (v.paused) v.play(); else v.pause(); }
 function sar(n) {
   if (!v.duration) return;
@@ -854,7 +1000,7 @@ function kontrolGoster(kalsin) {
   if (simdiki !== 'oynat') return;
   $('kontrol').className = 'acik';
   $('alt').className = 'yukari';
-  $('tuslar').style.display = 'block';
+  $('tuslar').style.display = v.paused ? 'block' : 'none';
   kontrolZamani = kalsin ? 0 : Date.now();
   cubukCiz();
 }
@@ -869,7 +1015,7 @@ function cubukCiz() {
   if ($('kontrol').className !== 'acik' || !v.duration) return;
   $('dolu').style.width = (v.currentTime / v.duration * 100) + '%';
   try { if (v.buffered.length) $('tampon').style.width = (v.buffered.end(v.buffered.length - 1) / v.duration * 100) + '%'; } catch (e) {}
-  $('zaman').textContent = sureYaz(v.currentTime) + ' / ' + sureYaz(v.duration) + '   ·   ' + sureYaz(v.duration - v.currentTime) + ' kaldı';
+  $('zaman').textContent = sureYaz(v.currentTime) + ' / ' + sureYaz(v.duration);
 }
 $('cubuk').onclick = function (e) {
   if (!v.duration) return;
@@ -1152,15 +1298,14 @@ function odakla(el) {
   el.classList.add('odak');
   // satırda görünmeyen karta gelinirse satırı kaydır
   var sira = el.parentNode;
-  if (sira && sira.className === 'sira' && !fareyle) {
+  if (sira && /\bsira\b/.test(sira.className) && !fareyle) {
     var olcek = $('kok').getBoundingClientRect().width / 1280;
     var r = el.getBoundingClientRect(), sr = sira.getBoundingClientRect();
     if (r.right > sr.right - 40 * olcek) sira.scrollLeft += (r.right - sr.right) / olcek + 60;
     if (r.left < sr.left + 10 * olcek) sira.scrollLeft -= (sr.left - r.left) / olcek + 20;
     if (el.getAttribute('data-i') === '0') sira.scrollLeft = 0;
   }
-  if (/\bkart\b/.test(el.className) && simdiki === 'ana') { kahramanGuncelle(el); satiraKaydir(el); }
-  if (/\bsekme\b/.test(el.className) && $('satirlar')) $('satirlar').scrollTop = 0;
+  if (simdiki === 'ana') anaOdak(el);
 }
 // fare oku da aynı çerçeveyi taşır (iki ayrı çerçeve olmasın)
 document.addEventListener('mouseover', function (e) {
