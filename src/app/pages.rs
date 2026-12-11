@@ -403,6 +403,11 @@ impl App {
     pub(super) fn poster_card(&mut self, ui: &mut Ui, p: &Preview, w: f32, acts: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
         let h = w * 1.5;
+        // ekran dışındaki kart yalnız yer kaplar (uzun listelerde her karede yüzlerce kart düzenlenmesin)
+        if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, Vec2::new(w, h + 52.0))) {
+            ui.allocate_space(Vec2::new(w, h + 52.0));
+            return;
+        }
         let name = self.display_name(p);
         ui.allocate_ui_with_layout(Vec2::new(w, h + 52.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(w);
@@ -580,7 +585,14 @@ impl App {
         let avail = ui.available_width() - PAD * 2.0;
         let n = ((avail + GAP) / (176.0 + GAP)).floor().max(2.0);
         let w = (avail - GAP * (n - 1.0)) / n;
+        let satir_h = w * 1.5 + 52.0;
         for row in items.chunks(n as usize) {
+            // görünmeyen satır yalnız yer kaplar
+            if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, Vec2::new(avail, satir_h))) {
+                ui.allocate_space(Vec2::new(ui.available_width(), satir_h));
+                ui.add_space(14.0);
+                continue;
+            }
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
                 ui.add_space(PAD);

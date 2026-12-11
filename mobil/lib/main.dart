@@ -18,6 +18,13 @@ Future<void> main() async {
     systemNavigationBarColor: R.yuzey,
   ));
   Api.i.oturum = await Oturum.yukle();
+  if (const bool.fromEnvironment('ONIZLEME')) {
+    // tasarım önizlemesi (yerel vekil oturumu kendisi ekler); uygulamada kapalı
+    Api.i.oturum
+      ..erisimTamam = true
+      ..jeton = 'onizleme'
+      ..profil = const int.fromEnvironment('PROFIL', defaultValue: 1);
+  }
   runApp(const Uygulama());
 }
 

@@ -30,6 +30,63 @@ Future<void> kaynakSec(BuildContext context, Hedef h, Onizleme p) async {
   await izle(context, h, secilen, p);
 }
 
+/// Tek dokunuşla izle: kaynaklar bulunur, en iyisi (önbellekte, telefonda
+/// çalan, en yüksek puanlı) kendiliğinden açılır. Kaynak yoksa liste gösterilir.
+Future<void> hizliIzle(BuildContext context, Hedef h, Onizleme p) async {
+  final iptal = Iptal();
+  final secilen = await showDialog<Kaynakli?>(
+    context: context,
+    useRootNavigator: true,
+    barrierDismissible: false,
+    builder: (c) => _EnIyiKaynak(h, iptal),
+  );
+  if (!context.mounted || iptal.iptal) return;
+  if (secilen == null) {
+    await kaynakSec(context, h, p);
+  } else {
+    await izle(context, h, secilen, p);
+  }
+}
+
+class _EnIyiKaynak extends StatefulWidget {
+  final Hedef h;
+  final Iptal iptal;
+  const _EnIyiKaynak(this.h, this.iptal);
+  @override
+  State<_EnIyiKaynak> createState() => _EnIyiKaynakState();
+}
+
+class _EnIyiKaynakState extends State<_EnIyiKaynak> {
+  @override
+  void initState() {
+    super.initState();
+    kaynaklar(widget.h).then((r) {
+      if (!mounted || widget.iptal.iptal) return;
+      Navigator.pop(context, r.$1.isEmpty ? null : r.$1.first);
+    }, onError: (_) {
+      if (mounted && !widget.iptal.iptal) Navigator.pop(context, null);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        content: Row(children: [
+          const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)),
+          const SizedBox(width: 18),
+          Expanded(child: Text('${widget.h.etiket}\nEn iyi kaynak bulunuyor…', style: const TextStyle(height: 1.4))),
+        ]),
+        actions: [
+          TextButton(
+            onPressed: () {
+              widget.iptal.iptal = true;
+              Navigator.pop(context, null);
+            },
+            child: const Text('Vazgeç', style: TextStyle(color: R.soluk)),
+          ),
+        ],
+      );
+}
+
 class _KaynakListesi extends StatefulWidget {
   final Hedef h;
   const _KaynakListesi(this.h);
@@ -125,6 +182,7 @@ class _KaynakListesiState extends State<_KaynakListesi> {
           const SizedBox(height: 6),
           Wrap(spacing: 6, runSpacing: 4, children: [
             if (k.onbellekte) _rozet('Anında açılır', bg: R.hazirBg, fg: R.hazirFg),
+            if (k.telefondaSorunlu) _rozet('Sesi telefonda çalmayabilir', bg: const Color(0xFF3A1E1E), fg: R.tehlike),
             if (k.sesTr == true) _rozet('Türkçe ses', bg: const Color(0xFF1E3A2A), fg: const Color(0xFFA8E6BE)),
             for (final t in k.etiketler) _rozet(t),
             if (k.boyut != null) _rozet(insanBoyut(k.boyut), bg: R.yuzey2, fg: R.soluk),

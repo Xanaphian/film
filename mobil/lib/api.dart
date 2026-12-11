@@ -8,7 +8,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-const String sunucu = 'https://film.xanaphian.com';
+const String sunucu = String.fromEnvironment('SUNUCU', defaultValue: 'https://film.xanaphian.com');
 
 class ApiHata implements Exception {
   final String mesaj;

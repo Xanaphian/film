@@ -61,9 +61,14 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
 
   Onizleme get _p => _d?.onizleme ?? widget.onizleme;
 
-  Future<void> _izle(Hedef h) async {
+  /// liste: kaynak listesini aç; değilse en iyi kaynak kendiliğinden oynar.
+  Future<void> _izle(Hedef h, {bool liste = false}) async {
     h.turkce = h.turkce || _turkce;
-    await kaynakSec(context, h, _p);
+    if (liste) {
+      await kaynakSec(context, h, _p);
+    } else {
+      await hizliIzle(context, h, _p);
+    }
     _gecmisYukle();
   }
 
@@ -107,8 +112,8 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
           ),
         ),
         Positioned(
-          left: 16,
-          right: 16,
+          left: genis(context) ? 32 : 16,
+          right: genis(context) ? 32 : 16,
           bottom: 8,
           child: _d?.logo != null
               ? Align(
@@ -141,9 +146,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     final ilkBolum = dizi ? _devamEdilecekBolum(d) : null;
     final filmKaydi = !dizi ? _gecmis[d.filmHedefi.anahtar] : null;
     final fragman = d.fragman ?? _e?.fragman;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    final sutun = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (d.logo != null) Text(p.ad, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         Text(bilgi, style: const TextStyle(color: R.soluk, fontSize: 13)),
@@ -169,8 +172,8 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
           if (!dizi && filmKaydi != null && !filmKaydi.bitti)
             OutlinedButton.icon(
               onPressed: () => _izle(d.filmHedefi),
-              icon: const Icon(Icons.list),
-              label: const Text('Kaynak seç (baştan)'),
+              icon: const Icon(Icons.replay),
+              label: const Text('Baştan izle'),
             )
           else if (!dizi)
             FilledButton.icon(
@@ -184,6 +187,11 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
               icon: const Icon(Icons.play_arrow),
               label: Text('S${ilkBolum.sezon} B${ilkBolum.no} izle'),
             ),
+          OutlinedButton.icon(
+            onPressed: () => _izle(dizi ? (ilkBolum ?? d.bolumler.first).hedef : d.filmHedefi, liste: true),
+            icon: const Icon(Icons.format_list_bulleted),
+            label: const Text('Kaynaklar'),
+          ),
           if (fragman != null)
             OutlinedButton.icon(
               onPressed: () => youtubeOynat(context, fragman, '${p.ad} · Fragman'),
@@ -192,8 +200,24 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             ),
         ]),
         const SizedBox(height: 16),
-        if (ozet.isNotEmpty) Text(ozet, style: const TextStyle(color: R.metin, fontSize: 14.5, height: 1.4)),
-      ]),
+        if (ozet.isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: Text(ozet, style: const TextStyle(color: R.metin, fontSize: 14.5, height: 1.45)),
+          ),
+      ]);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(genis(context) ? 32 : 16, 4, genis(context) ? 32 : 16, 0),
+      child: genis(context) && p.poster != null
+          ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Resim(p.poster, en: 180, boy: 270),
+              ),
+              const SizedBox(width: 28),
+              Expanded(child: sutun),
+            ])
+          : sutun,
     );
   }
 
@@ -225,32 +249,48 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
           child: Row(children: [
             const Text('Bölümler', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             const Spacer(),
-            if (sezonlar.length > 1)
-              DropdownButton<int>(
-                value: _sezon,
-                dropdownColor: R.yuzey2,
-                underline: const SizedBox.shrink(),
-                items: [
-                  for (final s in sezonlar)
-                    DropdownMenuItem(value: s, child: Text(s == 0 ? 'Özel bölümler' : '$s. Sezon')),
-                ],
-                onChanged: (s) => setState(() => _sezon = s),
-              )
-            else if (_sezon != null)
-              Text('$_sezon. Sezon', style: const TextStyle(color: R.soluk)),
+            Text('${liste.length} bölüm', style: const TextStyle(color: R.soluk, fontSize: 13)),
           ]),
         ),
       ),
-      SliverList.builder(
-        itemCount: liste.length,
-        itemBuilder: (_, i) => _bolumSatiri(liste[i]),
-      ),
+      if (sezonlar.length > 1)
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: 44,
+            child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+              for (final s in sezonlar)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(s == 0 ? 'Özel' : '$s. Sezon', style: TextStyle(color: s == _sezon ? R.bg : R.metin)),
+                    selected: s == _sezon,
+                    onSelected: (_) => setState(() => _sezon = s),
+                  ),
+                ),
+            ]),
+          ),
+        ),
+      if (genis(context))
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          sliver: SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 560, mainAxisExtent: MediaQuery.sizeOf(context).width >= 1100 ? 148 : 140),
+            itemCount: liste.length,
+            itemBuilder: (_, i) => _bolumSatiri(liste[i]),
+          ),
+        )
+      else
+        SliverList.builder(
+          itemCount: liste.length,
+          itemBuilder: (_, i) => _bolumSatiri(liste[i]),
+        ),
     ];
   }
 
   Widget _bolumSatiri(Bolum b) {
     final g = _gecmis[b.hedef.anahtar];
-    final en = genis(context) ? 200.0 : 140.0;
+    final en = genis(context) ? 190.0 : 140.0;
     return InkWell(
       onTap: () {
         if (g != null && !g.bitti) {
@@ -317,11 +357,19 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.list),
-            title: const Text('Kaynak seç (baştan)'),
+            leading: const Icon(Icons.replay),
+            title: const Text('Baştan izle'),
             onTap: () {
               Navigator.pop(c);
               _izle(b.hedef);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.format_list_bulleted),
+            title: const Text('Kaynak seç'),
+            onTap: () {
+              Navigator.pop(c);
+              _izle(b.hedef, liste: true);
             },
           ),
         ]),

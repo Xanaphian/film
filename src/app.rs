@@ -186,6 +186,8 @@ pub struct App {
     last_update_check: f64,
     detail: Option<Detail>,
     images: HashMap<String, Img>,
+    /// resmin son kullanıldığı kare (uzun süre görünmeyen dokular bellekten atılır)
+    img_used: HashMap<String, u64>,
     logo: Option<egui::TextureHandle>,
     adv_open: bool,
     playback: Option<Playback>,
@@ -429,6 +431,7 @@ impl App {
             last_update_check: 0.0,
             detail: None,
             images: HashMap::new(),
+            img_used: HashMap::new(),
             logo: load_logo(&cc.egui_ctx),
             adv_open: false,
             playback: None,
@@ -773,6 +776,13 @@ impl App {
     }
 
     fn texture(&mut self, url: &str, max: (u32, u32), ctx: &egui::Context) -> Option<TextureHandle> {
+        let kare = ctx.cumulative_pass_nr();
+        match self.img_used.get_mut(url) {
+            Some(k) => *k = kare,
+            None => {
+                self.img_used.insert(url.to_string(), kare);
+            }
+        }
         match self.images.get(url) {
             Some(Img::Ready(t)) => Some(t.clone()),
             Some(_) => None,
@@ -781,6 +791,25 @@ impl App {
                 let _ = self.img_tx.send((url.to_string(), max, ctx.clone()));
                 None
             }
+        }
+    }
+
+    /// Uzun gezinmede yüzlerce afiş dokusu (her biri ~1 MB) birikip belleği ve
+    /// ekran kartını yoruyordu: bir süredir görünmeyenler atılır, gerekirse yeniden yüklenir.
+    fn evict_images(&mut self, ctx: &egui::Context) {
+        let kare = ctx.cumulative_pass_nr();
+        if kare % 120 != 0 || self.images.len() < 300 {
+            return;
+        }
+        let eski: Vec<String> = self
+            .img_used
+            .iter()
+            .filter(|(u, k)| kare.saturating_sub(**k) > 900 && !matches!(self.images.get(*u), Some(Img::Loading)))
+            .map(|(u, _)| u.clone())
+            .collect();
+        for u in eski {
+            self.images.remove(&u);
+            self.img_used.remove(&u);
         }
     }
 
@@ -1889,6 +1918,7 @@ impl eframe::App for App {
             self.check_update(ctx, false);
         }
         self.process_messages(ctx);
+        self.evict_images(ctx);
         for ev in self.social.poll(ctx) {
             match ev {
                 social::Event::Open(p) => self.apply(vec![Action::Open(p)], ctx),

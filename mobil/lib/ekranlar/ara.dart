@@ -167,7 +167,7 @@ class _AraSayfasiState extends State<AraSayfasi> {
       );
 
   Widget _gozatGorunumu() {
-    final en = genis(context) ? 150.0 : 110.0;
+    final en = posterGenisligi(context);
     return Column(children: [
       SizedBox(
         height: 44,
@@ -207,18 +207,23 @@ class _AraSayfasiState extends State<AraSayfasi> {
             ? HataGorunumu(_listeHata!, tekrar: () => _gozat(sifirla: true))
             : _liste.isEmpty && _yukleniyor
                 ? const Yukleniyor()
-                : GridView.builder(
-                    controller: _kaydir,
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                    gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                      maxCrossAxisExtent: en + 10,
-                      childAspectRatio: en / (en * 1.5 + 44),
-                      crossAxisSpacing: 10,
-                      mainAxisSpacing: 12,
-                    ),
-                    itemCount: _liste.length,
-                    itemBuilder: (_, i) => PosterKart(_liste[i], en: en, onTap: () => _ac(_liste[i])),
-                  ),
+                : LayoutBuilder(builder: (_, k) {
+                    // telefonda 3 sütun, genişledikçe afiş boyunda sütun eklenir
+                    final sutun = ((k.maxWidth - 32 + 10) / (en + 10)).floor().clamp(3, 9);
+                    final hucre = (k.maxWidth - 32 - (sutun - 1) * 10) / sutun;
+                    return GridView.builder(
+                      controller: _kaydir,
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: sutun,
+                        childAspectRatio: hucre / (hucre * 1.5 + 44),
+                        crossAxisSpacing: 10,
+                        mainAxisSpacing: 12,
+                      ),
+                      itemCount: _liste.length,
+                      itemBuilder: (_, i) => PosterKart(_liste[i], en: hucre, onTap: () => _ac(_liste[i])),
+                    );
+                  }),
       ),
     ]);
   }
