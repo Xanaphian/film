@@ -123,8 +123,9 @@ PY
     if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
   fi
   # Televizyon sayfası (/tv): eski akıllı TV'ler yeni sertifikaları (Let's Encrypt)
-  # tanımadığından /tv, /api ve /v1 düz http ile de açılır; gerisi https'e yönlenir.
-  if ! grep -q "location /tv" "$SITE"; then
+  # tanımadığından /tv, /api ve /v1 düz http ile de açılır; adresin kendisi /tv'ye,
+  # gerisi https'e yönlenir.
+  if ! grep -q "return 302 /tv" "$SITE"; then
     cp "$SITE" "$SITE.yedek"
     python3 - "$SITE" <<'PY'
 import re, sys
@@ -140,6 +141,7 @@ aktar = """        proxy_pass http://127.0.0.1:8080;
 def blok(alan):
     return ("server {\n    listen 80;\n    listen [::]:80;\n    server_name " + alan + ";\n    client_max_body_size 10m;\n"
             + "".join("    location " + y + " {\n" + aktar + "    }\n" for y in ("= /tv", "/tv/", "/api/", "/v1/"))
+            + "    location = / {\n        return 302 /tv;\n    }\n"
             + "    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n")
 # certbot'un yazdığı 80 numaralı port bloğu (yalnızca https'e yönlendirir)
 yeni, n = re.subn(r"server \{\s*if \(\$host = [^)]*\) \{.*?\n\}\s*$",
