@@ -568,7 +568,7 @@ impl App {
         std::thread::spawn(move || {
             let etx = tx.clone();
             let ectx = ctx.clone();
-            let res = play::play_youtube(&cfg, &video, &label, PlayOptions { wid, start: None }, cancel, move |e| {
+            let res = play::play_youtube(&cfg, &video, &label, PlayOptions { wid, ..Default::default() }, cancel, move |e| {
                 let _ = etx.send(Msg::Watch(e));
                 ectx.request_repaint();
             });
@@ -643,8 +643,71 @@ impl App {
         }
     }
 
+    /// Dizinin bölüm listesi: açık detay sayfası bu diziyse oradan, değilse arka planda yüklenir.
+    fn bolum_listesi(&self, e: &Entry) -> play::Bolumler {
+        let kutu: play::Bolumler = Arc::new(std::sync::Mutex::new(None));
+        let bilinen = self
+            .detail
+            .as_ref()
+            .filter(|d| d.preview.id == e.meta_id)
+            .and_then(|d| d.meta.as_ref())
+            .map(|m| m.episodes.clone())
+            .filter(|l| !l.is_empty());
+        if let Some(l) = bilinen {
+            if let Ok(mut g) = kutu.lock() {
+                *g = Some(l);
+            }
+        } else if !e.meta_id.is_empty() {
+            let p = Preview {
+                id: e.meta_id.clone(),
+                kind: Kind::from_key(&e.kind),
+                stype: e.stype.clone(),
+                name: e.title.clone(),
+                poster: None,
+                year: None,
+                background: None,
+                rating: None,
+                description: None,
+                genres: vec![],
+            };
+            let k = kutu.clone();
+            std::thread::spawn(move || {
+                if let Ok(m) = catalog::meta(&p) {
+                    if let Ok(mut g) = k.lock() {
+                        *g = Some(m.episodes);
+                    }
+                }
+            });
+        }
+        kutu
+    }
+
+    /// Oynatıcıda seçilen ya da jenerikten sonra gelen bölüm: dizinin sayfasında
+    /// kaynağı bulunup en iyisiyle kendiliğinden oynatılır.
+    fn sonraki_bolum(&mut self, t: Target, e: Option<Entry>, ctx: &egui::Context) {
+        let ayni = match (&self.detail, &e) {
+            (Some(d), Some(e)) => d.preview.id == e.meta_id,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if !ayni {
+            if let Some(e) = e {
+                self.apply(vec![Action::OpenEntry(e)], ctx);
+            }
+        }
+        let Some(d) = self.detail.as_mut() else { return };
+        if let Some(s) = t.season {
+            d.season = s;
+        }
+        if let (Some(s), Some(ep)) = (t.season, t.episode) {
+            self.toast(ctx, format!("S{s:02}E{ep:02} hazırlanıyor…"), false);
+        }
+        self.find_sources(t, true, ctx);
+    }
+
     fn start_watch(&mut self, mut target: Target, source: Source, start: Option<f64>, entry: Entry, ctx: &egui::Context) {
         let start = if self.cfg.resume { start } else { None };
+        let entry_meta = entry.clone();
         target.turkish |= self.detail_turkish();
         if self.playback.is_some() {
             self.toast(ctx, "Zaten bir video hazırlanıyor", true);
@@ -665,6 +728,8 @@ impl App {
             entry: Some(entry),
             remote: None,
         });
+        let bolum = target.season.zip(target.episode);
+        let bolumler = bolum.map(|_| self.bolum_listesi(&entry_meta));
         let tb = self.tb();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
@@ -673,7 +738,8 @@ impl App {
         std::thread::spawn(move || {
             let etx = tx.clone();
             let ectx = ctx.clone();
-            let res = play::watch(&tb, &cfg, &target, &source, PlayOptions { wid, start }, cancel, move |e| {
+            let opts = PlayOptions { wid, start, bolumler, bolum };
+            let res = play::watch(&tb, &cfg, &target, &source, opts, cancel, move |e| {
                 let _ = etx.send(Msg::Watch(e));
                 ectx.request_repaint();
             });
@@ -730,7 +796,7 @@ impl App {
         std::thread::spawn(move || {
             let etx = tx.clone();
             let ectx = ctx.clone();
-            let res = play::play_file(&tb, &cfg, torrent_id, &file, PlayOptions { wid, start: None }, cancel, move |e| {
+            let res = play::play_file(&tb, &cfg, torrent_id, &file, PlayOptions { wid, ..Default::default() }, cancel, move |e| {
                 let _ = etx.send(Msg::Watch(e));
                 ectx.request_repaint();
             });
@@ -978,8 +1044,12 @@ impl App {
                     }
                 }
                 Msg::WatchDone(res) => {
+                    let mut sonraki = None;
                     match res {
                         Ok(o) => {
+                            if let Some(t) = o.next.clone() {
+                                sonraki = Some((t, self.playback.as_ref().and_then(|p| p.entry.clone())));
+                            }
                             if let Some(p) = self.playback.as_mut() {
                                 if let Some(e) = p.entry.as_mut() {
                                     if let Some(pos) = o.position {
@@ -1005,6 +1075,9 @@ impl App {
                         Err(e) => self.toast(ctx, e, true),
                     }
                     self.playback = None;
+                    if let Some((t, e)) = sonraki {
+                        self.sonraki_bolum(t, e, ctx);
+                    }
                 }
                 Msg::Library(res) => {
                     self.lib_loading = false;

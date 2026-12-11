@@ -90,11 +90,65 @@ pub struct Outcome {
     pub duration: Option<f64>,
     /// Seçilen dosya adı (devam ederken aynı dosyayı bulmak için)
     pub filename: Option<String>,
+    /// Oynatıcıda seçilen (ya da jenerikte kendiliğinden geçilen) bölüm
+    pub next: Option<Target>,
 }
 
+/// Dizinin bölümleri: oynatıcı açılırken hâlâ yükleniyor olabilir, hazır olunca verilir.
+pub type Bolumler = Arc<std::sync::Mutex<Option<Vec<crate::catalog::Episode>>>>;
+
+#[derive(Default)]
 pub struct PlayOptions {
     pub wid: Option<i64>,
     pub start: Option<f64>,
+    /// Dizide: bölüm listesi ve oynatılan bölüm (sezon, bölüm)
+    pub bolumler: Option<Bolumler>,
+    pub bolum: Option<(u32, u32)>,
+}
+
+/// Oynatıcıya verilecek bölüm listesi: {"cur":[s,e],"list":[[s,e,"ad"],…]}
+fn bolum_json(list: &[crate::catalog::Episode], cur: (u32, u32)) -> String {
+    let mut l: Vec<&crate::catalog::Episode> = list.iter().filter(|e| e.season > 0).collect();
+    l.sort_by_key(|e| (e.season, e.episode));
+    l.dedup_by_key(|e| (e.season, e.episode));
+    let items: Vec<serde_json::Value> = l.iter().map(|e| serde_json::json!([e.season, e.episode, e.title])).collect();
+    serde_json::json!({ "cur": [cur.0, cur.1], "list": items }).to_string()
+}
+
+/// Altyazıdaki son konuşmanın bittiği an (sn). Çeviri/reklam satırları sayılmaz.
+/// Jeneriğin başladığı yeri tahmin etmekte kullanılır.
+pub fn son_konusma(srt: &str) -> Option<f64> {
+    const REKLAM: &[&str] = &[
+        "sync", "subtit", "altyaz", "çeviri", "ceviri", "www.", "http", ".com", ".org", ".net", "opensub", "addic7ed",
+        "translat", "download", "corrected", "ripped", "encoded",
+    ];
+    fn zaman(s: &str) -> Option<f64> {
+        let s = s.split_whitespace().next()?;
+        let (hms, ms) = s.split_once([',', '.'])?;
+        let p: Vec<f64> = hms.split(':').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+        if p.len() != 3 {
+            return None;
+        }
+        let ms: f64 = ms.trim().parse().ok()?;
+        Some(p[0] * 3600.0 + p[1] * 60.0 + p[2] + ms / 10f64.powi(ms_digits(s)))
+    }
+    fn ms_digits(s: &str) -> i32 {
+        s.split_once([',', '.']).map(|(_, m)| m.trim().len() as i32).unwrap_or(3)
+    }
+    let mut son: Option<f64> = None;
+    let metin = srt.replace("\r\n", "\n");
+    for blok in metin.split("\n\n") {
+        let mut satirlar = blok.lines().map(str::trim).filter(|s| !s.is_empty()).skip_while(|s| !s.contains("-->"));
+        let Some(z) = satirlar.next() else { continue };
+        let yazi = satirlar.collect::<Vec<_>>().join(" ").to_lowercase();
+        if yazi.is_empty() || REKLAM.iter().any(|r| yazi.contains(r)) {
+            continue;
+        }
+        if let Some(b) = z.split("-->").nth(1).and_then(zaman) {
+            son = Some(son.map_or(b, |x: f64| x.max(b)));
+        }
+    }
+    son
 }
 
 pub fn watch(
@@ -218,6 +272,7 @@ fn run_player(
                 position: None,
                 duration: None,
                 filename,
+                next: None,
             })
         }
     };
@@ -242,6 +297,10 @@ fn run_player(
     let (mut pos, mut dur) = (None, None);
     let mut fs = false;
     let mut tick: u32 = 0;
+    // dizi: bölüm listesi oynatıcıya verildi mi, son konuşma anı, seçilen bölüm
+    let mut bolum_verildi = false;
+    let mut son_k: Option<f64> = None;
+    let mut next: Option<Target> = None;
     // elle altyazı kaydırması: (bayrak, sub-delay, seçili harici altyazı dosyası)
     let mut el_kayma: Option<(f64, String)> = None;
     // oynatırken değiştirilen altyazı görünümü: (sub-scale, sub-pos)
@@ -255,13 +314,47 @@ fn run_player(
             Ok(None) => {}
         }
         if let Some(ipc) = &run.ipc {
+            if let (Some(b), Some(cur), false) = (&opts.bolumler, opts.bolum, bolum_verildi) {
+                let hazir = b.lock().ok().and_then(|g| g.clone());
+                if let Some(list) = hazir.filter(|l| l.len() > 1) {
+                    bolum_verildi = crate::player::command(
+                        ipc,
+                        serde_json::json!(["set_property", "user-data/torbank/bolumler", bolum_json(&list, cur)]),
+                    );
+                }
+            }
+            // altyazılar oynarken eşitlenip yeniden yazılabilir: arada bir yeniden hesapla
+            if opts.bolum.is_some() && tick % 40 == 4 {
+                let s = subs
+                    .iter()
+                    .filter_map(|p| std::fs::read_to_string(p).ok())
+                    .filter_map(|t| son_konusma(&t))
+                    .fold(None, |a: Option<f64>, b| Some(a.map_or(b, |x| x.max(b))));
+                if s.is_some() && s != son_k
+                    && crate::player::command(ipc, serde_json::json!(["set_property", "user-data/torbank/son_konusma", s]))
+                {
+                    son_k = s;
+                }
+            }
             let want_pos = tick % 6 == 0;
             let props: &[&str] = if want_pos {
-                &["user-data/torbank/fs", "user-data/torbank/ai", "time-pos", "duration"]
+                &["user-data/torbank/fs", "user-data/torbank/ai", "user-data/torbank/sonraki", "time-pos", "duration"]
             } else {
-                &["user-data/torbank/fs", "user-data/torbank/ai"]
+                &["user-data/torbank/fs", "user-data/torbank/ai", "user-data/torbank/sonraki"]
             };
             if let Some(v) = crate::player::query(ipc, props) {
+                // oynatıcıda başka bölüm seçildi (ya da jenerikte sayaç bitti): kapat, uygulama açar
+                if let (Some(x), None, Some(b)) = (v[2].filter(|x| *x > 0.5), &next, &opts.bolumler) {
+                    let (s, e) = ((x / 10000.0) as u32, (x as u32) % 10000);
+                    let hedef = b.lock().ok().and_then(|g| {
+                        g.as_ref()?.iter().find(|ep| ep.season == s && ep.episode == e).map(|ep| ep.target.clone())
+                    });
+                    crate::player::command(ipc, serde_json::json!(["set_property", "user-data/torbank/sonraki", 0]));
+                    if hedef.is_some() {
+                        next = hedef;
+                        crate::player::command(ipc, serde_json::json!(["quit"]));
+                    }
+                }
                 if v[1].map(|x| x > 0.5).unwrap_or(false) {
                     crate::player::command(ipc, serde_json::json!(["set_property", "user-data/torbank/ai", 0]));
                     start_ai_translation(cfg.backend(), ipc.clone(), subs.to_vec(), title.to_string(), pos.unwrap_or(0.0), false);
@@ -297,10 +390,10 @@ fn run_player(
                             gorunum = Some((sc, sp));
                         }
                     }
-                    if let Some(p) = v[2] {
+                    if let Some(p) = v[3] {
                         pos = Some(p);
                     }
-                    if let Some(d) = v[3] {
+                    if let Some(d) = v[4] {
                         dur = Some(d);
                     }
                     if let (Some(p), Some(d)) = (pos, dur) {
@@ -329,6 +422,7 @@ fn run_player(
         position: pos,
         duration: dur,
         filename,
+        next,
     })
 }
 
@@ -735,6 +829,28 @@ mod tests {
 
     fn f(id: i64, name: &str, size: u64) -> TbFile {
         TbFile { id, name: name.into(), short_name: name.into(), size, mimetype: None }
+    }
+
+    #[test]
+    fn son_konusma_reklami_saymaz() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,500\nMerhaba\n\n2\n00:41:10,200 --> 00:41:12,750\nSon söz.\n\n3\n00:43:00,000 --> 00:43:04,000\nSubtitles by OpenSubtitles.org\n";
+        assert_eq!(son_konusma(srt), Some(41.0 * 60.0 + 12.75));
+        assert_eq!(son_konusma(&srt.replace('\n', "\r\n")), Some(41.0 * 60.0 + 12.75));
+        assert_eq!(son_konusma(""), None);
+    }
+
+    #[test]
+    fn bolum_listesi_sirali() {
+        let ep = |s: u32, e: u32| crate::catalog::Episode {
+            season: s,
+            episode: e,
+            title: format!("B{e}"),
+            thumbnail: None,
+            overview: None,
+            target: Target::default(),
+        };
+        let j = bolum_json(&[ep(2, 1), ep(0, 1), ep(1, 2), ep(1, 1)], (1, 2));
+        assert_eq!(j, r#"{"cur":[1,2],"list":[[1,1,"B1"],[1,2,"B2"],[2,1,"B1"]]}"#);
     }
 
     #[test]

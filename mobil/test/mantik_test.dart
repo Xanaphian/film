@@ -7,6 +7,20 @@ import 'package:watch_naphian/servis.dart';
 TbDosya f(int id, String ad, int boyut) => TbDosya(id, ad, ad, boyut);
 
 void main() {
+  test('jenerik son konuşmadan bulunur, reklam satırı sayılmaz', () {
+    const srt = '1\r\n00:00:01,000 --> 00:00:02,500\r\nMerhaba\r\n\r\n'
+        '2\r\n00:41:10,200 --> 00:41:12,750\r\nSon söz.\r\n\r\n'
+        '3\r\n00:43:00,000 --> 00:43:04,000\r\nSubtitles by OpenSubtitles.org\r\n';
+    expect(sonKonusma(srt), closeTo(41 * 60 + 12.75, 0.001));
+    expect(sonKonusma(''), isNull);
+    final sure = 44 * 60.0;
+    expect(jenerikBasi(sure, const [], 41 * 60 + 12.75), closeTo(41 * 60 + 15.75, 0.001));
+    expect(jenerikBasi(sure, const [], 10 * 60), sure - 240);
+    expect(jenerikBasi(sure, const [], null), sure - 20);
+    expect(jenerikBasi(sure, [Segment('ed', 2500, 2600)], null), 2500);
+    expect(jenerikBasi(200, const [], null), isNull);
+  });
+
   test('bölüm dosyası seçilir', () {
     final d = [
       f(0, 'Show.S01E01.1080p.mkv', 900),

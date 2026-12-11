@@ -520,8 +520,16 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       bildir(context, 'Oynatma hatası: $e', hata: true);
     }));
     _abonelikler.add(_p.stream.completed.listen((bitti) {
-      if (bitti) _kaydet();
+      if (!bitti) return;
+      _kaydet();
+      // bölüm bitti: sayaç iptal edilmediyse sonrakine geç
+      final nx = _sonraki;
+      if (nx != null && !_sayacIptal && !_gecildi) _bolumeGec(nx);
     }));
+    if (widget.kayit?.bolum != null) {
+      _bolumleriYukle();
+      _abonelikler.add(_p.stream.position.listen(_jenerikKontrol));
+    }
     if (widget.atlamalar.isNotEmpty) {
       _abonelikler.add(_p.stream.position.listen((pos) {
         final s = pos.inMilliseconds / 1000;
@@ -541,6 +549,189 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (widget.kayit != null) {
       _kayitZamani = Timer.periodic(const Duration(seconds: 15), (_) => _kaydet());
     }
+  }
+
+  // ------------------------------------------------ dizi: bölümler ve sonraki bölüm
+
+  /// Dizinin bölümleri (sezon > 0, sıralı); film ya da yüklenemediyse boş
+  List<Bolum> _bolumler = const [];
+  int? _geriSayim; // jenerikte "Sonraki bölüm" sayacı (3..1); null: kapalı
+  Timer? _sayac;
+  bool _sayacIptal = false;
+  bool _gecildi = false;
+  double? _sonKonusmaOnbellek;
+  bool _sonKonusmaGecerli = false;
+
+  Future<void> _bolumleriYukle() async {
+    final k = widget.kayit;
+    if (k == null || k.bolum == null || k.metaId.isEmpty) return;
+    try {
+      final d = await detay(k.onizleme);
+      final l = d.bolumler.where((b) => b.sezon > 0).toList()
+        ..sort((a, b) => a.sezon != b.sezon ? a.sezon.compareTo(b.sezon) : a.no.compareTo(b.no));
+      if (mounted && l.length > 1) setState(() => _bolumler = l);
+    } catch (_) {}
+  }
+
+  bool _buBolum(Bolum b) => b.sezon == widget.kayit?.sezon && b.no == widget.kayit?.bolum;
+
+  Bolum? get _sonraki {
+    final i = _bolumler.indexWhere(_buBolum);
+    return i >= 0 && i + 1 < _bolumler.length ? _bolumler[i + 1] : null;
+  }
+
+  double? get _sonKonusma {
+    if (!_sonKonusmaGecerli) {
+      double? son;
+      for (final a in _altyazilar) {
+        if (_uymuyor.contains(a.$1)) continue;
+        final t = sonKonusma(a.$2);
+        if (t != null && (son == null || t > son)) son = t;
+      }
+      _sonKonusmaOnbellek = son;
+      _sonKonusmaGecerli = true;
+    }
+    return _sonKonusmaOnbellek;
+  }
+
+  /// Jenerik geldiyse 3 saniye sayıp sonraki bölüme geçer.
+  void _jenerikKontrol(Duration pos) {
+    if (_gecildi || _bolumler.isEmpty || !mounted) return;
+    final nx = _sonraki;
+    if (nx == null) return;
+    final js = jenerikBasi(_p.state.duration.inMilliseconds / 1000, widget.atlamalar, _sonKonusma);
+    if (js == null) return;
+    final s = pos.inMilliseconds / 1000;
+    if (s < js) {
+      if (_geriSayim != null) {
+        _sayac?.cancel();
+        setState(() => _geriSayim = null);
+      }
+      if (s < js - 5) _sayacIptal = false;
+      return;
+    }
+    if (_sayacIptal || _geriSayim != null || !_p.state.playing) return;
+    setState(() => _geriSayim = 3);
+    _sayac?.cancel();
+    _sayac = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted || _geriSayim == null) return t.cancel();
+      if (!_p.state.playing) return; // duraklatılınca bekler
+      final kalan = _geriSayim! - 1;
+      if (kalan <= 0) {
+        t.cancel();
+        _bolumeGec(nx);
+      } else {
+        setState(() => _geriSayim = kalan);
+      }
+    });
+  }
+
+  void _sayaciIptal() {
+    _sayac?.cancel();
+    setState(() {
+      _geriSayim = null;
+      _sayacIptal = true;
+    });
+  }
+
+  /// Seçilen bölümün en iyi kaynağını bulup açar (bulunamazsa kaynak listesi).
+  Future<void> _bolumeGec(Bolum b) async {
+    if (_gecildi) return;
+    _gecildi = true;
+    _sayac?.cancel();
+    if (mounted) setState(() => _geriSayim = null);
+    await _p.pause();
+    await _kaydet();
+    if (!mounted) return;
+    final h = b.hedef..turkce = widget.turkce;
+    final on = widget.kayit!.onizleme;
+    final iptal = Iptal();
+    final k = await showDialog<Kaynakli?>(
+      context: context,
+      useRootNavigator: true,
+      barrierDismissible: false,
+      builder: (_) => _EnIyiKaynak(h, iptal),
+    );
+    if (!mounted) return;
+    if (iptal.iptal) {
+      _gecildi = false;
+      _p.play();
+      return;
+    }
+    final nav = Navigator.of(context, rootNavigator: true);
+    nav.pop();
+    if (k != null) {
+      await izle(nav.context, h, k, on);
+    } else {
+      await kaynakSec(nav.context, h, on);
+    }
+  }
+
+  void _bolumMenusu() {
+    var sezon = widget.kayit?.sezon ?? _bolumler.first.sezon;
+    final sezonlar = _bolumler.map((b) => b.sezon).toSet().toList();
+    showModalBottomSheet<Bolum>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      backgroundColor: R.yuzey,
+      constraints: const BoxConstraints(maxWidth: 560),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (c) => StatefulBuilder(builder: (c, yenile) {
+        final liste = _bolumler.where((b) => b.sezon == sezon).toList();
+        final secili = liste.indexWhere(_buBolum);
+        return SizedBox(
+          height: MediaQuery.sizeOf(c).height * 0.8,
+          child: Column(children: [
+            if (sezonlar.length > 1)
+              SizedBox(
+                height: 56,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  children: [
+                    for (final s in sezonlar)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text('Sezon $s'),
+                          selected: s == sezon,
+                          onSelected: (_) => yenile(() => sezon = s),
+                        ),
+                      ),
+                  ],
+                ),
+              )
+            else
+              _AltBaslik('Sezon $sezon'),
+            Expanded(
+              child: ListView.builder(
+                controller: ScrollController(initialScrollOffset: secili > 2 ? (secili - 2) * 56.0 : 0),
+                itemCount: liste.length,
+                itemExtent: 56,
+                itemBuilder: (c, i) {
+                  final b = liste[i];
+                  final bu = _buBolum(b);
+                  return ListTile(
+                    leading: bu
+                        ? const Icon(Icons.play_arrow, color: R.metin)
+                        : Text('${b.no}', style: const TextStyle(color: R.soluk, fontSize: 15)),
+                    minLeadingWidth: 24,
+                    title: Text(b.baslik.isEmpty ? 'Bölüm ${b.no}' : b.baslik,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: bu ? R.metin : R.soluk, fontWeight: bu ? FontWeight.w700 : FontWeight.w400)),
+                    onTap: () => Navigator.pop(c, bu ? null : b),
+                  );
+                },
+              ),
+            ),
+          ]),
+        );
+      }),
+    ).then((b) {
+      if (b != null && mounted) _bolumeGec(b);
+    });
   }
 
   final Set<String> _denenenSesler = {};
@@ -651,6 +842,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       if (i < 0 || _altyazilar[i].$2 == yeni) continue;
       if ((_kaymalar[s.ad] ?? 0) != 0) continue; // elle ayarladıysa dokunma
       _altyazilar[i] = (s.ad, yeni);
+      _sonKonusmaGecerli = false;
       _sesleEsitlendi.add(s.ad);
       degisti = true;
       if (_seciliHarici == s.ad) {
@@ -683,6 +875,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (i < 0 || (_kaymalar[a.$1] ?? 0) != 0) return;
     final d = (a.$1, yeni);
     _altyazilar[i] = d;
+    _sonKonusmaGecerli = false;
     _sesleEsitlendi.add(a.$1);
     if (_seciliHarici == a.$1) {
       _p.setSubtitleTrack(SubtitleTrack.data(d.$2, title: altyaziAdi(d.$1), language: altyaziDili(d.$1)));
@@ -711,6 +904,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   void dispose() {
     _kayitZamani?.cancel();
     _yaziZamani?.cancel();
+    _sayac?.cancel();
     _kaydet();
     // Elle kaydırılan indirilmiş altyazılar ortak hafızaya bildirilir
     for (final e in _kaymalar.entries) {
@@ -915,10 +1109,18 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.audiotrack), onPressed: _sesMenusu),
       if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.subtitles), onPressed: _altyaziMenusu),
     ];
-    const alt = [
-      MaterialPlayOrPauseButton(),
-      MaterialPositionIndicator(),
-      Spacer(),
+    final alt = [
+      const MaterialPlayOrPauseButton(),
+      const MaterialPositionIndicator(),
+      const Spacer(),
+      // dizi: bölüm seçici (sağ altta)
+      if (_bolumler.isNotEmpty)
+        TextButton.icon(
+          onPressed: _bolumMenusu,
+          style: TextButton.styleFrom(foregroundColor: Colors.white),
+          icon: const Icon(Icons.video_library_outlined, size: 20),
+          label: const Text('Bölümler'),
+        ),
     ];
     final tema = MaterialVideoControlsThemeData(
       topButtonBar: ust,
@@ -959,7 +1161,9 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
               ),
             ),
           ),
-        if (_atlanacak != null)
+        if (_geriSayim != null && _sonraki != null)
+          Positioned(right: 24, bottom: 90, child: _sonrakiKarti(_sonraki!))
+        else if (_atlanacak != null)
           Positioned(
             right: 24,
             bottom: 90,
@@ -976,6 +1180,36 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       ),
     );
   }
+
+  Widget _sonrakiKarti(Bolum b) => Container(
+        width: 320,
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        decoration: BoxDecoration(
+          color: const Color(0xE61C1A18),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text('Sonraki bölüm · $_geriSayim sn', style: const TextStyle(color: R.soluk, fontSize: 12.5)),
+          const SizedBox(height: 4),
+          Text('S${b.sezon} · B${b.no}  ${b.baslik.isEmpty ? 'Bölüm ${b.no}' : b.baslik}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () => _bolumeGec(b),
+                icon: const Icon(Icons.play_arrow, size: 20),
+                label: const Text('Şimdi oynat'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(onPressed: _sayaciIptal, child: const Text('İptal')),
+          ]),
+        ]),
+      );
 
   String _atlaYazisi(String tur) => switch (tur) {
         'op' => 'İntroyu geç',

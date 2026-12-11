@@ -472,3 +472,38 @@ String insanBoyut(int? b) {
   }
   return '${x.toStringAsFixed(i >= 3 ? 1 : 0)} ${birim[i]}';
 }
+
+/// Altyazıdaki son konuşmanın bittiği an (sn). Çeviri/reklam satırları sayılmaz.
+/// Jeneriğin (sondaki isimlerin) başladığı yeri tahmin etmekte kullanılır.
+double? sonKonusma(String srt) {
+  final reklam = RegExp(
+      r'sync|subtit|altyaz|çeviri|ceviri|www\.|http|\.com|\.org|\.net|opensub|addic7ed|translat|download|corrected|ripped|encoded',
+      caseSensitive: false);
+  final zaman = RegExp(r'-->\s*(\d+):(\d+):(\d+)[,.](\d+)');
+  double? son;
+  for (final blok in srt.replaceAll('\r\n', '\n').split('\n\n')) {
+    final m = zaman.firstMatch(blok);
+    if (m == null) continue;
+    final yazi = blok.substring(m.end).split('\n').skip(1).join(' ').trim();
+    if (yazi.isEmpty || reklam.hasMatch(yazi)) continue;
+    final t = int.parse(m.group(1)!) * 3600 +
+        int.parse(m.group(2)!) * 60 +
+        int.parse(m.group(3)!) +
+        double.parse('0.${m.group(4)!}');
+    if (son == null || t > son) son = t;
+  }
+  return son;
+}
+
+/// Jeneriğin başladığı an: anime / bölüm adlarından gelen "ed" aralığı, yoksa
+/// altyazıdaki son konuşmadan biraz sonrası (en erken 4 dk kala), o da yoksa sondan 20 sn.
+double? jenerikBasi(double sure, List<Segment> atlamalar, double? sonKonusma) {
+  if (sure < 300) return null;
+  for (final g in atlamalar) {
+    if (g.tur == 'ed' && g.bas > sure * 0.5) return g.bas;
+  }
+  final t = sonKonusma != null && sonKonusma > 0
+      ? (sonKonusma + 3 > sure - 240 ? sonKonusma + 3 : sure - 240)
+      : sure - 20;
+  return t < sure - 8 ? t : sure - 8;
+}

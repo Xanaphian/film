@@ -3,6 +3,7 @@
 -- altyazı / ses dili menüleri, tam ekran (uygulama penceresiyle birlikte).
 
 local mp = require("mp")
+local utils = require("mp.utils")
 
 local ov = mp.create_osd_overlay("ass-events")
 
@@ -10,7 +11,7 @@ local W, H, S = 1280, 720, 1
 local mouse = { x = -1, y = -1, inside = false }
 local last_move = 0
 local buttons = {}
-local menu = nil          -- nil | "sub" | "audio"
+local menu = nil          -- nil | "sub" | "audio" | "eps"
 local drag = nil          -- nil | "seek" | "vol"
 local fs = false
 local last_data = ""
@@ -135,6 +136,7 @@ local I = {
     fs_off = "m 7.7 3 l 10 3 l 10 10 l 3 10 l 3 7.7 l 7.7 7.7 m 14 3 l 16.3 3 l 16.3 7.7 l 21 7.7 l 21 10 l 14 10 m 14 14 l 21 14 l 21 16.3 l 16.3 16.3 l 16.3 21 l 14 21 m 3 14 l 10 14 l 10 21 l 7.7 21 l 7.7 16.3 l 3 16.3",
     arrow = "m 3.5 12 l 10.5 5 l 12.1 6.6 l 7.8 10.9 l 20.5 10.9 l 20.5 13.1 l 7.8 13.1 l 12.1 17.4 l 10.5 19",
     check = "m 4 12.5 l 5.6 10.9 l 9.5 14.8 l 18.4 5.9 l 20 7.5 l 9.5 18",
+    eps = "m 3 4.5 l 21 4.5 l 21 6.8 l 3 6.8 m 3 10.8 l 21 10.8 l 21 13.2 l 3 13.2 m 3 17.2 l 14 17.2 l 14 19.5 l 3 19.5 m 16 15.5 l 21.5 18.35 l 16 21.2",
 }
 
 ---------------------------------------------------------------- iz listesi
@@ -491,6 +493,190 @@ local function draw_skip(pos, controls_visible)
     text(x + bw / 2, y + bh / 2, label .. "  ›", 18 * S, over and "000000" or WHITE, 0, 5, true)
 end
 
+-- Diziler: bölüm listesi (uygulama verir) ve jenerikte sonraki bölüme geçiş
+local eps = nil            -- { cur = {sezon, bölüm}, list = {{sezon, bölüm, ad}, ...} }
+local son_konusma = nil    -- altyazıdaki son konuşmanın bittiği an (sn)
+local ep_season, ep_scroll = nil, 0
+local cd = { start = nil, iptal = false, gitti = false }
+
+mp.observe_property("user-data/torbank/bolumler", "string", function(_, v)
+    if not v or v == "" then return end
+    local j = utils.parse_json(v)
+    if type(j) == "table" and type(j.list) == "table" and #j.list > 0 then
+        eps = j
+        ep_season = (type(j.cur) == "table" and j.cur[1]) or j.list[1][1]
+    end
+end)
+mp.observe_property("user-data/torbank/son_konusma", "number", function(_, v) son_konusma = v end)
+
+-- UTF-8 karakterini bölmeden kısalt
+local function kisalt(s, max)
+    s = tostring(s or "")
+    if #s <= max then return s end
+    return s:sub(1, max):gsub("[\192-\255][\128-\191]*$", "") .. "…"
+end
+
+local function ep_label(it)
+    local t = it[3]
+    if type(t) ~= "string" or t == "" then t = "Bölüm " .. it[2] end
+    return t
+end
+
+local function next_ep()
+    if not eps or type(eps.cur) ~= "table" then return nil end
+    for i, it in ipairs(eps.list) do
+        if it[1] == eps.cur[1] and it[2] == eps.cur[2] then return eps.list[i + 1] end
+    end
+end
+
+-- Seçilen bölüme geç: uygulama bu oynatıcıyı kapatıp o bölümü açar
+local function choose_ep(s, e)
+    if cd.gitti then return end
+    cd.gitti = true
+    menu = nil
+    mp.set_property_bool("pause", true)
+    mp.set_property_native("user-data/torbank/sonraki", s * 10000 + e)
+    -- uygulama yanıt vermezse yine de kapan
+    mp.add_timeout(5, function() mp.command("quit") end)
+end
+
+-- Jeneriğin (sondaki isimlerin) başladığı an: anime / bölüm adlarından gelen
+-- "ed" aralığı, yoksa altyazıdaki son konuşmadan biraz sonrası.
+local function credits_start(dur)
+    if not dur or dur < 300 then return nil end
+    for _, sg in ipairs(segments) do
+        if sg.kind == "ed" and sg.s > dur * 0.5 then return sg.s end
+    end
+    local t
+    if son_konusma and son_konusma > 0 then
+        t = math.max(son_konusma + 3, dur - 240)
+    else
+        t = dur - 20
+    end
+    return math.min(t, dur - 8)
+end
+
+-- Jenerikte "Sonraki bölüm" kartı: 3 saniye sayar, sonra geçer. Dönen: kart çizildi mi
+local function draw_next(pos, dur, controls_visible)
+    local nx = next_ep()
+    if not nx or cd.gitti then return false end
+    local cs = credits_start(dur)
+    if not cs or pos < cs then
+        cd.start = nil
+        if cs and pos < cs - 5 then cd.iptal = false end
+        return false
+    end
+    if cd.iptal or menu then
+        cd.start = nil
+        return false
+    end
+    local paused = mp.get_property_bool("pause", false)
+    local left = 3
+    if paused then
+        cd.start = nil
+    else
+        cd.start = cd.start or now()
+        left = 3 - (now() - cd.start)
+        if left <= 0 then
+            choose_ep(nx[1], nx[2])
+            return true
+        end
+    end
+
+    local cw, ch = 400 * S, 124 * S
+    local x = W - cw - 36 * S
+    local y = H - (controls_visible and 150 or 40) * S - ch
+    geo.next = { x = x, y = y, w = cw, h = ch }
+    rrect(x, y + 3 * S, cw, ch, 14 * S, "000000", 120)
+    rrect(x, y, cw, ch, 14 * S, PANEL, 25)
+    text(x + 20 * S, y + 24 * S, paused and "Sonraki bölüm" or ("Sonraki bölüm · " .. math.ceil(left) .. " sn"), 15 * S, DIM, 0, 4, true)
+    text(x + 20 * S, y + 52 * S, kisalt(string.format("S%d · B%d  %s", nx[1], nx[2], ep_label(nx)), 44), 19 * S, WHITE, 0, 4, true)
+
+    local by, bh = y + ch - 50 * S, 36 * S
+    local pw = 190 * S
+    local over_p = button(x + 20 * S, by, pw, bh, function() choose_ep(nx[1], nx[2]) end)
+    rrect(x + 20 * S, by, pw, bh, bh / 2, WHITE, over_p and 0 or 70)
+    if not paused then
+        local f = math.max(0, math.min(1, (3 - left) / 3))
+        rrect(x + 20 * S, by, pw * f, bh, bh / 2, WHITE, 0)
+    end
+    icon(I.play, x + 42 * S, by + bh / 2, 16 * S, "000000", 0)
+    text(x + 58 * S, by + bh / 2, "Şimdi oynat", 16 * S, "000000", 0, 4, true)
+    local iw = 110 * S
+    local ix = x + 20 * S + pw + 12 * S
+    local over_i = button(ix, by, iw, bh, function() cd.iptal = true end)
+    rrect(ix, by, iw, bh, bh / 2, WHITE, over_i and 200 or 228)
+    text(ix + iw / 2, by + bh / 2, "İptal", 16 * S, WHITE, 0, 5, false)
+    return true
+end
+
+local function season_list()
+    local seen, list = {}, {}
+    for _, it in ipairs(eps.list) do
+        if not seen[it[1]] then
+            seen[it[1]] = true
+            list[#list + 1] = it[1]
+        end
+    end
+    return list
+end
+
+local function draw_eps_menu(anchor_x, bottom_y)
+    local items = {}
+    for _, it in ipairs(eps.list) do
+        if it[1] == ep_season then items[#items + 1] = it end
+    end
+    local pw, ih, head = 460 * S, 46 * S, 54 * S
+    local maxn = math.max(3, math.floor((bottom_y - 110 * S - head) / ih))
+    local shown = math.min(#items, maxn)
+    ep_scroll = math.max(0, math.min(ep_scroll, #items - shown))
+    local ph = head + shown * ih + 10 * S
+    local px = math.max(20 * S, math.min(anchor_x - pw / 2, W - pw - 20 * S))
+    local py = bottom_y - ph
+
+    geo.menu = { x = px, y = py, w = pw, h = ph }
+    rrect(px, py + 3 * S, pw, ph, 14 * S, "000000", 150)
+    rrect(px, py, pw, ph, 14 * S, PANEL, 18)
+    text(px + 20 * S, py + head / 2 + 2 * S, "Sezon " .. tostring(ep_season), 18 * S, WHITE, 0, 4, true)
+    local seasons = season_list()
+    if #seasons > 1 then
+        local idx = 1
+        for i, s in ipairs(seasons) do if s == ep_season then idx = i end end
+        local bs = 34 * S
+        for k, b in ipairs({ { -1, "‹" }, { 1, "›" } }) do
+            local bx = px + pw - 16 * S - (3 - k) * (bs + 8 * S) + 8 * S
+            local by = py + (head - bs) / 2
+            local target = seasons[idx + b[1]]
+            local over = target and button(bx, by, bs, bs, function()
+                ep_season = target
+                ep_scroll = 0
+            end)
+            rrect(bx, by, bs, bs, bs / 2, WHITE, target and (over and 200 or 228) or 245)
+            text(bx + bs / 2, by + bs / 2 - 1 * S, b[2], 22 * S, target and WHITE or DIM, 0, 5, true)
+        end
+    end
+
+    local cur = type(eps.cur) == "table" and eps.cur or {}
+    for i = 1, shown do
+        local it = items[i + ep_scroll]
+        local y = py + head + (i - 1) * ih
+        local on = it[1] == cur[1] and it[2] == cur[2]
+        local over = button(px + 6 * S, y, pw - 12 * S, ih, function()
+            if on then menu = nil else choose_ep(it[1], it[2]) end
+        end)
+        if over then rrect(px + 6 * S, y + 2 * S, pw - 12 * S, ih - 4 * S, 9 * S, WHITE, 225) end
+        if on then icon(I.play, px + 28 * S, y + ih / 2, 14 * S, WHITE, 0) end
+        text(px + 48 * S, y + ih / 2, kisalt(it[2] .. ". " .. ep_label(it), 46), 17 * S, on and WHITE or "DCDCDC", 0, 4, on)
+    end
+    -- kaydırma çubuğu (tekerlekle kayar)
+    if #items > shown then
+        local th = shown * ih
+        local bh = math.max(24 * S, th * shown / #items)
+        local by = py + head + (th - bh) * ep_scroll / (#items - shown)
+        rrect(px + pw - 8 * S, by, 3 * S, bh, 1.5 * S, WHITE, 140)
+    end
+end
+
 local function render()
     out = {}
     buttons = {}
@@ -527,7 +713,8 @@ local function render()
     end
 
     local vis = visible()
-    draw_skip(pos, vis)
+    geo.next = nil
+    if not draw_next(pos, dur, vis) then draw_skip(pos, vis) end
     if vis ~= sub_lifted then
         sub_lifted = vis
         mp.set_property_number("sub-margin-y", vis and 150 or 34)
@@ -641,8 +828,35 @@ local function render()
     if sid and sid ~= "no" and sid ~= false then
         rrect(rx - 9 * S, cy + 18 * S, 18 * S, 3 * S, 1.5 * S, WHITE, 0)
     end
+    -- dizi: bölüm seçici
+    local eps_x = nil
+    if eps then
+        local pw, ph = 128 * S, 38 * S
+        local px = rx - hit_w / 2 - 12 * S - pw
+        eps_x = px + pw / 2
+        local over = button(px, cy - ph / 2, pw, ph, function()
+            if menu == "eps" then
+                menu = nil
+            else
+                menu = "eps"
+                ep_season = (type(eps.cur) == "table" and eps.cur[1]) or ep_season
+                local i = 0
+                for _, it in ipairs(eps.list) do
+                    if it[1] == ep_season then
+                        i = i + 1
+                        if type(eps.cur) == "table" and it[2] == eps.cur[2] then ep_scroll = i - 3 end
+                    end
+                end
+            end
+        end)
+        rrect(px, cy - ph / 2, pw, ph, ph / 2, WHITE, (over or menu == "eps") and 200 or 228)
+        icon(I.eps, px + 24 * S, cy, 20 * S, WHITE, 0)
+        text(px + 42 * S, cy, "Bölümler", 16 * S, WHITE, 0, 4, true)
+    end
 
-    if menu then
+    if menu == "eps" and eps and eps_x then
+        draw_eps_menu(eps_x, sy - 28 * S)
+    elseif menu == "sub" or menu == "audio" then
         draw_menu(menu, menu == "sub" and sub_x or audio_x, sy - 28 * S)
     end
 
@@ -705,8 +919,12 @@ mp.add_forced_key_binding("MBTN_LEFT_DBL", "tb-dbl", function()
     local b = find_button(mouse.x, mouse.y)
     if not b then set_fs(not fs) end
 end)
-mp.add_forced_key_binding("WHEEL_UP", "tb-wup", function() mp.commandv("add", "volume", "5") end)
-mp.add_forced_key_binding("WHEEL_DOWN", "tb-wdn", function() mp.commandv("add", "volume", "-5") end)
+mp.add_forced_key_binding("WHEEL_UP", "tb-wup", function()
+    if menu == "eps" then ep_scroll = ep_scroll - 1 render() else mp.commandv("add", "volume", "5") end
+end)
+mp.add_forced_key_binding("WHEEL_DOWN", "tb-wdn", function()
+    if menu == "eps" then ep_scroll = ep_scroll + 1 render() else mp.commandv("add", "volume", "-5") end
+end)
 mp.add_forced_key_binding("ESC", "tb-esc", function()
     if menu then menu = nil
     elseif fs then set_fs(false)

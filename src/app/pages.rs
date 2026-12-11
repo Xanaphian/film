@@ -317,7 +317,7 @@ impl App {
         std::thread::spawn(move || {
             let etx = tx.clone();
             let ectx = ctx.clone();
-            let res = play::play_local(&cfg, &path, &title, &subs, PlayOptions { wid, start }, cancel, move |e| {
+            let res = play::play_local(&cfg, &path, &title, &subs, PlayOptions { wid, start, ..Default::default() }, cancel, move |e| {
                 let _ = etx.send(Msg::Watch(e));
                 ectx.request_repaint();
             });
