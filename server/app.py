@@ -591,6 +591,12 @@ def set_favorites(pid: int, body: Favorites, acc: int = Depends(current_account)
 # ----------------------------------------------------------------------- History
 
 
+# Tüm izleme geçmişi bu anda sıfırlandı (hesaplar arasında karışan kayıtlar yüzünden).
+# Daha eski tarihli kayıt yazılmaz: eski masaüstü sürümleri (0.9.6 ve öncesi) bilgisayardaki
+# eski geçmişi sunucuya geri yüklemeye çalışır; bunlar sessizce yok sayılır.
+GECMIS_SIFIRLAMA = 1797013756
+
+
 class HistoryIn(BaseModel):
     key: str = Field(max_length=200)
     data: dict
@@ -609,6 +615,12 @@ def get_history(pid: int, acc: int = Depends(current_account)):
 @app.put("/api/profiles/{pid}/history")
 def put_history(pid: int, body: HistoryIn, acc: int = Depends(current_account)):
     own_profile(acc, pid)
+    try:
+        eski = 0 < int(body.data.get("updated") or 0) < GECMIS_SIFIRLAMA
+    except (TypeError, ValueError):
+        eski = False
+    if eski:
+        return {"ok": True}
     data = json.dumps(body.data)
     if len(data) > 8000:
         raise HTTPException(413, "Kayıt çok büyük")
