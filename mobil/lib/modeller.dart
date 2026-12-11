@@ -266,10 +266,16 @@ class Kaynakli {
   /// Telefondaki oynatıcının çözemediği ses (Dolby TrueHD; remux'larda olur)
   bool get telefondaSorunlu => _telefonaAgir.hasMatch('$baslik ${dosyaAdi ?? ''}');
 
+  /// 4K / Dolby Vision: telefon ve tabletlerde takılır ya da renkleri bozuk
+  /// çıkar (çok yüksek bit hızı, 10 bit HEVC). Otomatik seçimde sona kalır.
+  static final _cokAgir = RegExp(r'2160p|\b4k\b|\buhd\b|dolby.?vision|\bdv\b|\bdovi\b', caseSensitive: false);
+  bool get telefondaKasar => _cokAgir.hasMatch('$baslik ${dosyaAdi ?? ''}');
+
   /// sources::rank — (önbellekte, telefonda oynar, puan, boyut, seed)
   int karsilastir(Kaynakli b) {
     if (onbellekte != b.onbellekte) return onbellekte ? -1 : 1;
     if (telefondaSorunlu != b.telefondaSorunlu) return telefondaSorunlu ? 1 : -1;
+    if (telefondaKasar != b.telefondaKasar) return telefondaKasar ? 1 : -1;
     if (puan != b.puan) return b.puan.compareTo(puan);
     if ((boyut ?? 0) != (b.boyut ?? 0)) return (b.boyut ?? 0).compareTo(boyut ?? 0);
     return (b.seed ?? 0).compareTo(seed ?? 0);

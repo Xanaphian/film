@@ -186,6 +186,7 @@ class _KaynakListesiState extends State<_KaynakListesi> {
           Wrap(spacing: 6, runSpacing: 4, children: [
             if (k.onbellekte) _rozet('Anında açılır', bg: R.hazirBg, fg: R.hazirFg),
             if (k.telefondaSorunlu) _rozet('Sesi telefonda çalmayabilir', bg: const Color(0xFF3A1E1E), fg: R.tehlike),
+            if (k.telefondaKasar) _rozet('Telefonda takılabilir', bg: const Color(0xFF3A1E1E), fg: R.tehlike),
             if (k.sesTr == true) _rozet('Türkçe ses', bg: const Color(0xFF1E3A2A), fg: const Color(0xFFA8E6BE)),
             for (final t in k.etiketler) _rozet(t),
             if (k.boyut != null) _rozet(insanBoyut(k.boyut), bg: R.yuzey2, fg: R.soluk),
@@ -1190,6 +1191,12 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
           label: const Text('Bölümler'),
         ),
     ];
+    // Yatay tam ekranda kamera çentiği ve yuvarlak köşeler düğmeleri
+    // kesmesin: kenarlardan güvenli alan kadar (en az 24) içeride dur.
+    final kenar = MediaQuery.viewPaddingOf(context);
+    final sol = kenar.left < 24 ? 24.0 : kenar.left + 8;
+    final sag = kenar.right < 24 ? 24.0 : kenar.right + 8;
+    final altBosluk = kenar.bottom < 12 ? 12.0 : kenar.bottom + 4;
     final tema = MaterialVideoControlsThemeData(
       topButtonBar: ust,
       bottomButtonBar: alt,
@@ -1197,6 +1204,14 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       seekBarPositionColor: R.metin,
       seekBarThumbColor: R.metin,
       buttonBarButtonColor: Colors.white,
+      buttonBarButtonSize: 28,
+      buttonBarHeight: 60,
+      backdropColor: const Color(0x99000000),
+      topButtonBarMargin: EdgeInsets.fromLTRB(sol, 8, sag, 0),
+      bottomButtonBarMargin: EdgeInsets.fromLTRB(sol, 0, sag, altBosluk),
+      seekBarMargin: EdgeInsets.fromLTRB(sol, 0, sag, 0),
+      seekBarHeight: 3.5,
+      seekBarThumbSize: 14,
     );
     return Scaffold(
       backgroundColor: Colors.black,

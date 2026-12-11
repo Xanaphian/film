@@ -28,6 +28,8 @@ log = logging.getLogger("naphian.indir")
 IZINLI = (".tb-cdn.st", ".torbox.app")
 AYNI_ANDA = 2
 EN_UZUN = 4 * 3600
+# Bu kadar süre telefona veri gitmeyen iş ölü sayılır (yer tutmasın)
+SESSIZ = 180
 # kalite: (en çok yükseklik, crf, en yüksek bit hızı)
 KALITE = {"720": (720, 27, "1300k"), "480": (480, 28, "750k")}
 
@@ -43,6 +45,9 @@ class IndirIn(BaseModel):
 
 def _temizle() -> None:
     simdi = time.time()
+    for j in _isler.values():
+        if not j["bitti"] and simdi - j["son"] > SESSIZ:
+            j.update(bitti=True, t=simdi)
     for k in [k for k, j in _isler.items() if j["bitti"] and simdi - j["t"] > 3600]:
         _isler.pop(k, None)
 
@@ -100,7 +105,7 @@ def make_router(current_account: Callable) -> APIRouter:
             raise HTTPException(429, "Sunucu şu an meşgul, sırada")
         is_id = secrets.token_hex(8)
         # yer şimdiden ayrılır (ffprobe beklerken başka istek araya girmesin)
-        _isler[is_id] = {"acc": acc, "sure": 0.0, "an": 0.0, "bitti": False, "basarili": False, "t": time.time(), "hata": ""}
+        _isler[is_id] = {"acc": acc, "sure": 0.0, "an": 0.0, "bitti": False, "basarili": False, "t": time.time(), "son": time.time(), "hata": ""}
         try:
             diller = tuple(d.strip().lower()[:8] for d in body.diller if d.strip())
             sure, ses = await asyncio.to_thread(_probe, body.url, diller)
@@ -139,10 +144,18 @@ def make_router(current_account: Callable) -> APIRouter:
                     parca = await proc.stdout.read(256 * 1024)
                     if not parca:
                         break
+                    is_["son"] = time.time()
                     yield parca
             finally:
+                # Telefon bağlantıyı kesince bu blok iptal edilerek çalışır:
+                # yer, ilk await'ten ÖNCE bırakılmalı (yoksa iş sonsuza dek
+                # "sürüyor" sayılır ve hesap bir daha indiremez).
+                is_.update(bitti=True, t=time.time())
                 if proc.returncode is None:
-                    proc.kill()
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
                 await proc.wait()
                 try:
                     await asyncio.wait_for(gorev, 5)
