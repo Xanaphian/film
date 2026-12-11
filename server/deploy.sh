@@ -26,7 +26,7 @@ else
   apt-get install -y -q python3-venv python3-pip git curl caddy
 fi
 # çekirdeği derlemek için (yt-dlp imza çözümü için de node)
-apt-get install -y -q build-essential pkg-config libssl-dev nodejs
+apt-get install -y -q build-essential pkg-config libssl-dev nodejs ffmpeg
 id naphian >/dev/null 2>&1 || useradd --system --home /opt/naphian --shell /usr/sbin/nologin naphian
 mkdir -p /opt/naphian /var/lib/naphian
 if [ -d /opt/naphian/src/.git ]; then

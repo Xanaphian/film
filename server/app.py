@@ -1083,8 +1083,10 @@ from fastapi.exceptions import RequestValidationError  # noqa: E402
 
 # YouTube araması ve oynatması (yt-dlp sunucuda; uygulama yt-dlp çalıştırmaz)
 from youtube import make_router as youtube_router  # noqa: E402
+import esitle  # noqa: E402
 
 app.include_router(youtube_router(current_account))
+app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s)))
 
 
 # ------------------------------------------------------------- sunucu çekirdeği
@@ -1159,17 +1161,26 @@ def _video_anahtari(hint: dict) -> str:
     return ("f:" + f[:200]) if f else ""
 
 
-def _kayma(video: str, sub: str) -> float:
-    """O video ve altyazı için bildirilen kaymaların ortancası (sn)."""
+def _kayma(video: str, sub: str) -> float | None:
+    """O video ve altyazı için kullanıcıların bildirdiği kaymaların ortancası (sn)."""
     if not video:
-        return 0.0
+        return None
     with db() as c:
         rows = [r["delay"] for r in c.execute(
             "SELECT delay FROM altyazi_kayma WHERE video=? AND sub=? ORDER BY delay", (video, sub))]
     if not rows:
-        return 0.0
+        return None
     n = len(rows)
     return rows[n // 2] if n % 2 else (rows[n // 2 - 1] + rows[n // 2]) / 2
+
+
+def _duzeltme(video: str, sub: str) -> tuple[float, float]:
+    """Altyazıya indirilirken uygulanan (oran, gecikme): sesten bulunan eşitleme;
+    kullanıcılar elle kaydırdıysa gecikme onların ortancası."""
+    o = esitle.oto(db, video, sub)
+    oran, gecikme = o if o else (1.0, 0.0)
+    elle = _kayma(video, sub)
+    return oran, (gecikme if elle is None else elle)
 
 
 def _kaydir(metin: str, sn: float) -> str:
@@ -1185,9 +1196,14 @@ def _kaydir(metin: str, sn: float) -> str:
 
 def _kayma_uygula(video: str, ad: str, metin: str) -> list:
     anahtar = hashlib.sha1(metin.encode("utf-8", "replace")).hexdigest()[:16]
-    gecikme = _kayma(video, anahtar)
-    if abs(gecikme) >= 0.05:
+    oran, gecikme = _duzeltme(video, anahtar)
+    if oran != 1.0:
+        metin = esitle.uygula(metin, gecikme, oran)
+    elif abs(gecikme) >= 0.05:
         metin = _kaydir(metin, gecikme)
+    if oran != 1.0 or abs(gecikme) >= 0.05:
+        # düzeltilmiş dosya yeniden eşitlenmeye gönderilirse hesap yapılmasın
+        esitle.onbellege_yaz(db, video, metin, {"gecikme": 0.0, "oran": 1.0, "belirginlik": 0.0})
     kok = ad[:-4] if ad.lower().endswith(".srt") else ad
     return [f"{kok}.{anahtar}.srt", metin]
 
@@ -1205,7 +1221,7 @@ def altyazi_kayma(body: KaymaIn, acc: int = Depends(current_account)):
     video = body.video.strip().lower()
     if not video.startswith(("h:", "f:")):
         raise HTTPException(400, "Geçersiz video")
-    toplam = _kayma(video, body.sub) + body.delay
+    toplam = _duzeltme(video, body.sub)[1] + body.delay
     with db() as c:
         c.execute(
             "INSERT INTO altyazi_kayma (video, sub, account, delay, created) VALUES (?,?,?,?,?) "

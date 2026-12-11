@@ -255,6 +255,26 @@ Future<void> altyaziKaymasiBildir(String video, String dosya, double gecikme) as
   } catch (_) {}
 }
 
+/// İndirilen altyazıyı sunucuda videonun sesine göre eşitletir. Kayma
+/// bulunduysa düzeltilmiş metni, altyazı zaten yerindeyse ya da emin
+/// olunamadıysa null döner (hata da sessizce null).
+Future<String?> altyaziEsitle(String url, String video, String dosya, String srt) async {
+  final kimlik = altyaziParcalari(dosya).kimlik;
+  if (kimlik == null || video.isEmpty) return null;
+  try {
+    final r = await _api.post('/api/altyazi/esitle', {
+      'url': url,
+      'video': video,
+      'sub': kimlik,
+      'srt': srt,
+      'diller': ['tur', 'eng'],
+    }, sure: const Duration(seconds: 150));
+    return r is Map && r['srt'] is String ? r['srt'] as String : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 // ----------------------------------------------------------- izleme geçmişi
 
 Future<List<GecmisKaydi>> gecmis() async {

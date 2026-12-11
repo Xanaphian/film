@@ -327,6 +327,11 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   final Map<String, double> _kaymalar = {};
   double get _gecikme => _kaymalar[_seciliHarici ?? ''] ?? 0;
 
+  /// İndirilen altyazılar; sesten eşitlenince metni düzeltilmişiyle değişir.
+  late final List<(String, String)> _altyazilar = [...widget.altyazilar];
+  final Set<String> _esitlemeIstendi = {};
+  final Set<String> _sesleEsitlendi = {};
+
   void _gecikmeAyarla(double sn) {
     final k = _seciliHarici ?? '';
     _kaymalar[k] = double.parse(sn.clamp(-600.0, 600.0).toStringAsFixed(1));
@@ -439,7 +444,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   /// Altyazı: Türk yapımında kapalı. Değilse önce videonun içindeki Türkçe
   /// (zamanlaması kesin doğru), sonra indirilen Türkçe, o da yoksa İngilizce.
   void _altyaziSec(Tracks t) {
-    if (_altyaziKarari || widget.altyazilar.isEmpty) return;
+    if (_altyaziKarari || _altyazilar.isEmpty) return;
     if (t.video.length <= 2 && t.audio.length <= 2) return; // izler henüz gelmedi ("auto"/"no")
     _altyaziKarari = true;
     if (widget.turkce) return;
@@ -455,14 +460,14 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       return;
     }
     (String, String)? sec;
-    for (final a in widget.altyazilar) {
+    for (final a in _altyazilar) {
       if (altyaziDili(a.$1) == 'tur') {
         sec = a;
         break;
       }
     }
     if (sec == null) {
-      for (final a in widget.altyazilar) {
+      for (final a in _altyazilar) {
         if (altyaziDili(a.$1) == 'eng') {
           sec = a;
           break;
@@ -476,6 +481,25 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     _p.setSubtitleTrack(SubtitleTrack.data(a.$2, title: altyaziAdi(a.$1), language: altyaziDili(a.$1)));
     setState(() => _seciliHarici = a.$1);
     _gecikmeAyarla(_gecikme);
+    _sesleEsitle(a);
+  }
+
+  /// İndirilen altyazıyı sunucuda videonun sesine oturtur (birkaç saniye sürer;
+  /// sonuç ortak hafızada kalır, sonra açanlara dosya baştan düzgün gelir).
+  /// Kullanıcı bu arada elle kaydırdıysa onun ayarına dokunulmaz.
+  Future<void> _sesleEsitle((String, String) a) async {
+    if (widget.sesUrl != null || !_esitlemeIstendi.add(a.$1)) return;
+    final yeni = await altyaziEsitle(widget.url, widget.videoAnahtari, a.$1, a.$2);
+    if (yeni == null || !mounted) return;
+    final i = _altyazilar.indexWhere((x) => x.$1 == a.$1);
+    if (i < 0 || (_kaymalar[a.$1] ?? 0) != 0) return;
+    final d = (a.$1, yeni);
+    _altyazilar[i] = d;
+    _sesleEsitlendi.add(a.$1);
+    if (_seciliHarici == a.$1) {
+      _p.setSubtitleTrack(SubtitleTrack.data(d.$2, title: altyaziAdi(d.$1), language: altyaziDili(d.$1)));
+    }
+    setState(() {});
   }
 
   void _gomuluSec(SubtitleTrack s) {
@@ -539,11 +563,14 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
               },
             ),
             if (secili.id != 'no' || _seciliHarici != null) _zamanlama(),
-            if (widget.altyazilar.isNotEmpty) const _AltBaslik('İndirilen altyazılar'),
-            for (final a in widget.altyazilar)
+            if (_altyazilar.isNotEmpty) const _AltBaslik('İndirilen altyazılar'),
+            for (final a in _altyazilar)
               ListTile(
                 leading: Icon(_seciliHarici == a.$1 ? Icons.check : null),
                 title: Text(altyaziAdi(a.$1)),
+                subtitle: _sesleEsitlendi.contains(a.$1)
+                    ? const Text('Sese göre eşitlendi', style: TextStyle(color: R.silik, fontSize: 12))
+                    : null,
                 onTap: () {
                   _hariciAltyazi(a);
                   Navigator.pop(c);
