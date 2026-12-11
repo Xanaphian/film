@@ -60,6 +60,8 @@ jobs:
         run: |
           curl -sSfL -o mpv.zip "https://github.com/mpv-player/mpv/releases/download/${MPV_SURUM}/mpv-${MPV_SURUM}-${{ matrix.mpv }}.zip"
           mkdir mpvzip && ditto -x -k mpv.zip mpvzip
+          # zip'in içinde bir de mpv.tar.gz var
+          for t in $(find mpvzip -maxdepth 2 -name '*.tar.gz'); do tar -xzf "$t" -C mpvzip; done
           MPVAPP="$(find mpvzip -maxdepth 3 -name 'mpv.app' -type d | head -1)"
           test -n "$MPVAPP" || { echo "mpv.app bulunamadı"; find mpvzip -maxdepth 3; exit 1; }
           echo "MPVAPP=$MPVAPP" >> "$GITHUB_ENV"
