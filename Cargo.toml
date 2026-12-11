@@ -1,6 +1,6 @@
 [package]
 name = "torbank"
-version = "0.9.5"
+version = "0.9.6"
 edition = "2021"
 description = "TorBox ile film, dizi ve anime arayıp en yüksek kalitede izleme uygulaması"
 license = "MIT"
