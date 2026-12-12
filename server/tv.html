@@ -1509,6 +1509,9 @@ function oynatHazir(s, zorla) {
 // üzerinden açılır; televizyon bunu birkaç gün hatırlar, sonraki film baştan o yoldan gelir.
 // O da yetmezse (evin bağlantısı zayıf) görüntü küçültülür: aynı film 480p, çok daha az veriyle.
 var AKTAR_SURE = 3 * 86400000, HAFIF_SURE = 12 * 3600000;
+// iz.hafif: 0 tam kalite, 1 hafif (480p), 2 orta (720p). Seçim 12 saat hatırlanır.
+var ORTA = 2, KADEME = ['Tam', 'Hafif', 'Orta'];
+function kademeYaz(k) { iz.hafif = k; oturum.hafif = k ? Date.now() + HAFIF_SURE : 0; oturum.kademe = k; oturumKaydet(); }
 function depoMu(u) { return /^https:\/\/[^\/]+\.(tb-cdn\.st|torbox\.app)\//.test(u || ''); }
 function yolAl(s, taze) {
   if (!depoMu(s.url)) return Promise.resolve(s.url);
@@ -1521,9 +1524,9 @@ function yolAl(s, taze) {
     if (iz !== i0 || iz.acNo !== no || !iz.hafif) return;
     if (!oturum.cihaz) { oturum.cihaz = Date.now().toString(36) + Math.random().toString(36).slice(2, 10); oturumKaydet(); }
     var iste = function () {
-      return istek('POST', '/api/tv/hafif', { url: s.url, cihaz: oturum.cihaz, dil: i0.origDil || [], zorla: !!i0.kucukArandi }, 30000).then(function (r) { i0.hafifSes = r.ses ? s : null; return r.yol; }, function (e) {
-        if (e.kod !== 409) { i0.hafif = false; i0.hafifYok = Date.now(); return; }
-        if (i0.kucukArandi) { i0.hafif = false; i0.hafifOlmaz = true; bildir('Bu yapımın hafif kopyası yok, tam kalite açılıyor', 9000); return; }
+      return istek('POST', '/api/tv/hafif', { url: s.url, cihaz: oturum.cihaz, boy: i0.hafif === ORTA ? 720 : 480, dil: i0.origDil || [], zorla: !!i0.kucukArandi }, 30000).then(function (r) { i0.hafifSes = r.ses ? s : null; return r.yol; }, function (e) {
+        if (e.kod !== 409) { i0.hafif = 0; i0.hafifYok = Date.now(); return; }
+        if (i0.kucukArandi) { i0.hafif = 0; i0.hafifOlmaz = true; bildir('Bu yapımın küçük kopyası yok, tam kalite açılıyor', 9000); return; }
         // 4K gibi ağır kopya canlı küçültülemiyor: filmin hazır küçük kopyası bulunur
         bildir('Küçük kopya aranıyor…', 30000);
         return kucukKopya(0).then(function (d) { return d ? 'degisti' : iste(); });
@@ -1607,7 +1610,7 @@ function hizaGore(s) {
     if (!en) return false;                      // ölçülemedi
     if (h.sunucu > h.dogrudan) iz.aktar = true;
     if (en >= gerek) return false;
-    var dus = function () { iz.hafif = true; kaliteYaz(); bildir('İnternet yavaş, görüntü ona göre açılıyor…', 20000); return false; };
+    var dus = function () { iz.hafif = en > 3500 ? ORTA : 1; kaliteYaz(); bildir('İnternet yavaş, görüntü ona göre açılıyor…', 20000); return false; };
     if (en < 4000 || iz.tam) return dus();
     return kucukKopya(en / 1.5).then(function (d) { if (d || iz !== i0) return d; i0.kucukArandi = false; return dus(); });
   });
@@ -1615,7 +1618,7 @@ function hizaGore(s) {
 // t: açılacağı saniye (null: iz.o.baslangic ne diyorsa)
 function videoAc(t, taze) {
   var i0 = iz, s = iz.s, no = iz.acNo = (iz.acNo || 0) + 1;
-  if (iz.aktar == null) { iz.aktar = (oturum.aktar || 0) > Date.now(); iz.hafif = (oturum.hafif || 0) > Date.now(); }
+  if (iz.aktar == null) { iz.aktar = (oturum.aktar || 0) > Date.now(); iz.hafif = (oturum.hafif || 0) > Date.now() ? oturum.kademe || 1 : 0; }
   kaliteYaz();
   if (t != null) { iz.o.baslangic = t + 5; iz.basa = false; iz.varis = null; }
   // video, ses dili denetlenene kadar (en çok 20 sn) başlamaz
@@ -1634,7 +1637,7 @@ function videoAc(t, taze) {
 // Takılan videoyu kaldığı yerden yeniden açar: ilkinde sunucu yoluna geçer, sonra yollar sırayla denenir
 function kurtar(neden, yer) {
   if (!iz || !iz.s || simdiki !== 'oynat') return;
-  var depo = depoMu(iz.s.url), yol = !depo ? 'dogrudan' : iz.hafif ? 'hafif' : iz.aktar ? 'sunucu' : 'dogrudan';
+  var depo = depoMu(iz.s.url), yol = !depo ? 'dogrudan' : iz.hafif === ORTA ? 'orta' : iz.hafif ? 'hafif' : iz.aktar ? 'sunucu' : 'dogrudan';
   var t = yer != null ? yer : iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, tampon = 0;
   try { for (var i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 1) tampon = Math.max(0, v.buffered.end(i) - v.currentTime); } catch (e) {}
   olcumYolla('donma ' + neden + ' yol=' + yol + ' n=' + bekci.acilis + ' sn=' + Math.round(t) + ' hazir=' + v.readyState + ' ag=' + v.networkState + ' tampon=' + Math.round(tampon));
@@ -1647,12 +1650,11 @@ function kurtar(neden, yer) {
     oturum.aktar = Date.now() + AKTAR_SURE; oturumKaydet();
     bildir('Bağlantı takıldı, video başka yoldan açılıyor…', 20000);
     hizOlc(iz.s);
-  } else if (depo && !iz.hafif && !iz.hafifOlmaz && !(iz.hafifYok > Date.now() - 60000)) {
-    iz.hafif = true;
-    oturum.hafif = Date.now() + HAFIF_SURE; oturumKaydet();
+  } else if (depo && iz.hafif !== 1 && !iz.hafifOlmaz && !(iz.hafifYok > Date.now() - 60000)) {
+    kademeYaz(1);
     bildir('Bağlantı zayıf, görüntü hafifletiliyor…', 30000);
   } else {
-    if (iz.hafif && bekci.acilis % 4 === 0) iz.hafif = false;
+    if (iz.hafif && bekci.acilis % 4 === 0) iz.hafif = 0;
     if (bekci.acilis === 3) t += 4;   // televizyon o karede takılmış olabilir
     bildir(bekci.acilis > 3 ? 'İnternet bağlantısı çok yavaş, yeniden deneniyor…' : 'Video durdu, kaldığı yerden yeniden açılıyor…', 20000);
   }
@@ -1661,17 +1663,23 @@ function kurtar(neden, yer) {
 function kaliteYaz() {
   var d = $('kaliteBtn');
   d.style.display = iz && iz.s && depoMu(iz.s.url) && !iz.hafifOlmaz ? '' : 'none';
-  d.textContent = 'Görüntü: ' + (iz && iz.hafif ? 'Hafif' : 'Tam');
+  d.textContent = 'Görüntü: ' + (iz && iz.tam && !iz.hafif ? 'Otomatik' : KADEME[(iz && iz.hafif) || 0]);
 }
 function kaliteDegis() {
   if (!iz || !iz.s || !iz.bek) return;
+  // Tam → Orta → Hafif → Tam; art arda basınca yalnız durulan kademe açılır
+  kademeYaz(iz.hafif === 1 ? 0 : iz.hafif ? 1 : ORTA);
+  kaliteYaz();
+  bildir('Görüntü: ' + ['Tam kalite', 'Hafif (480p)', 'Orta (720p)'][iz.hafif] + ' açılıyor…', 20000);
+  iz.hizAtla = true; iz.hafifYok = 0;
+  clearTimeout(kaliteDegis.saat);
+  var i0 = iz;
+  kaliteDegis.saat = setTimeout(function () { if (iz === i0 && iz.s && iz.bek && simdiki === 'oynat') kaliteUygula(); }, 900);
+}
+function kaliteUygula() {
   var t = iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : sarma ? sarma.t : v.currentTime || 0;
   sarmaBirak();
-  iz.hafif = !iz.hafif; iz.hafifYok = 0;
-  oturum.hafif = iz.hafif ? Date.now() + HAFIF_SURE : 0; oturumKaydet();
-  bildir(iz.hafif ? 'Görüntü hafifletiliyor…' : 'Tam kalite açılıyor…', 20000);
   bekci.yer = -1;
-  iz.hizAtla = true;
   // hafif için başka (küçük) kopyaya geçilmişti: asıl kopyaya dönülür
   if (!iz.hafif && iz.tam && iz.tam !== iz.s) {
     var s = iz.tam;
@@ -1784,7 +1792,7 @@ setInterval(function () {
     if (!bekci.n || simdi - bekci.ilk > 300000) { bekci.n = 0; bekci.ilk = simdi; }
     bekci.n++;
     iz.donma = (iz.donma || 0) + 1;
-    if (bekci.n === 3 && depoMu(iz.s.url) && !iz.hafif && !iz.hafifOlmaz) return kurtar('sik');
+    if (bekci.n === 3 && depoMu(iz.s.url) && iz.hafif !== 1 && !iz.hafifOlmaz) return kurtar('sik');
     if (bekci.n === 3 && !iz.resmi) { bildir('Bu kopya bağlantıya ağır geliyor. Çubuktaki "Başka kopya" ile değiştirebilirsin', 9000); bekci.n = 0; }
   }
   if (gecen > (depoMu(iz.s.url) && !iz.hafif && bekci.acilis < 2 ? (iz.aktar ? 15000 : 10000) : bekci.acilis < 4 ? 25000 : 45000)) kurtar('durdu');
@@ -1813,7 +1821,7 @@ v.addEventListener('error', function () {
   if (!iz || simdiki !== 'oynat' || !v.getAttribute('src')) return;
   // televizyon hafif yayını (HLS) açamadı: aynı video tam kaliteyle
   if (iz.hafif && !iz.hafifOynadi && v.error && v.error.code !== 2) {
-    iz.hafif = false; iz.hafifOlmaz = true; oturum.hafif = 0; oturumKaydet();
+    kademeYaz(0); iz.hafifOlmaz = true;
     olcumYolla('hafif acilmadi kod=' + v.error.code);
     return videoAc(iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, false);
   }
@@ -2016,7 +2024,7 @@ function sarBak() {
     h.saat = setTimeout(sarBak, 400); return;
   }
   // gidilen yerin görüntüsü gelmiyor: bağlantı yetişmiyor, beklemeden öbür yola geçilir
-  if (v.seeking && depoMu(iz.s.url) && !iz.hafif) { sarma = null; iz.varis = null; return kurtar('sarma', h.t); }
+  if (v.seeking && depoMu(iz.s.url) && iz.hafif !== 1) { sarma = null; iz.varis = null; return kurtar('sarma', h.t); }
   // kendi kendine ilerlediği kadarı sarma sayılmaz
   var c = v.currentTime, gecen = v.paused ? 0 : (Date.now() - h.son) / 1000, yol = h.t - h.bas;
   var oldu = Math.abs(yol) < 3 || (yol > 0 ? c >= h.t - 2 || c - h.c0 > gecen + 3 : c < h.bas - 2);

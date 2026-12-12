@@ -1,10 +1,10 @@
 """Hafif görüntü: zayıf bağlantıdaki televizyon için filmi izlenirken küçültür.
 
-Film 480p, saniyede en çok ~0,9 Mbit olarak 6 saniyelik parçalar hâlinde (HLS) verilir.
+Film 480p (hafif, en çok ~0,9 Mbit/sn) ya da 720p (orta, en çok ~2,2 Mbit/sn) olarak 6 saniyelik parçalar hâlinde (HLS) verilir.
 Parçalar istendikçe ffmpeg ile hazırlanır, izlenenin yaklaşık iki dakika önünde durur;
 sarınca oradan yeniden başlar. Zaman çizgisi filmin kendisiyle aynıdır (altyazı, kaldığın yer).
 
-  POST /api/tv/hafif {url, cihaz, dil?, zorla?} → {"yol": ".../liste.m3u8", "ses": dil bulundu mu}
+  POST /api/tv/hafif {url, cihaz, boy?, dil?, zorla?} → {"yol": ".../liste.m3u8", "ses": dil bulundu mu}
       409: bu kopya canlı küçültülemeyecek kadar ağır (4K, 1080p HEVC); sayfa filmin küçük
       kopyasını bulup onunla yeniden ister. Küçüğü yoksa zorla=true (4K yine kabul edilmez).
   GET  /api/tv/hafif/<anahtar>/liste.m3u8
@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -39,6 +39,8 @@ PARCA = 6               # saniye
 ONDE = 20               # izlenenden bu kadar parça ileride duraklar
 GERIDE = 5              # izlenenden eski parçalar silinir
 YAKIN = 6               # bu kadar ilerideki parça için yeniden başlatılmaz, beklenir
+# boy → en, x264 kalitesi, en yüksek hız, ara bellek
+KADEME = {480: (854, 25, "750k", "1500k"), 720: (1280, 23, "2000k", "4000k")}
 AYNI_ANDA = 3           # sunucunun işlemcisi bu kadarına yeter (biri ortalama bir çekirdekten az)
 BIRAKILMIS = 25         # yer kalmadıysa bu kadar saniyedir istek gelmeyen yayının ffmpeg'i kapanır
 BOSTA = 90              # istek gelmeyince ffmpeg kapanır (parça istenince yeniden açılır)
@@ -50,10 +52,12 @@ class HafifIn(BaseModel):
     cihaz: str = Field(default="", max_length=40)
     dil: list[str] = Field(default=[], max_length=6)    # istenen ses (ISO 639-2/1)
     zorla: bool = False
+    boy: Literal[480, 720] = 480
 
 
 class Oturum:
-    def __init__(self, url: str, sure: float, ses: int | None):
+    def __init__(self, url: str, sure: float, ses: int | None, boy: int = 480):
+        self.kademe = KADEME[boy]
         self.url, self.sure, self.ses = url, sure, ses     # ses: kaçıncı ses izi (None: sessiz)
         self.adet = math.ceil(sure / PARCA)
         self.klasor = Path(tempfile.mkdtemp(prefix="naphian-hafif-"))
@@ -93,12 +97,13 @@ class Oturum:
             for p in self.klasor.iterdir():     # yarım kalan ve eski parçalar
                 p.unlink(missing_ok=True)
             self.bas = n
+            en, kalite, hiz, ara = self.kademe
             komut = [
                 "nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-threads", "2",
                 "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "20000000",
                 "-ss", str(n * PARCA), "-i", self.url, "-map", "0:v:0", *(["-map", f"0:a:{self.ses}"] if self.ses is not None else []), "-sn", "-dn",
-                "-vf", "scale=w='min(854,iw)':h=-2:flags=bilinear,format=yuv420p",
-                "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-level", "3.1", "-crf", "25", "-maxrate", "750k", "-bufsize", "1500k", "-threads", "2",
+                "-vf", f"scale=w='min({en},iw)':h=-2:flags=bilinear,format=yuv420p",
+                "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-level", "3.1", "-crf", str(kalite), "-maxrate", hiz, "-bufsize", ara, "-threads", "2",
                 "-force_key_frames", f"expr:gte(t,n_forced*{PARCA})", "-sc_threshold", "0",
                 "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "96k",
                 "-output_ts_offset", str(n * PARCA), "-muxdelay", "0", "-muxpreload", "0",
@@ -210,7 +215,7 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
             if len(calisan) >= AYNI_ANDA:
                 raise HTTPException(503, "Sunucu şu an meşgul")
             anahtar = secrets.token_urlsafe(24)
-            _oturumlar[anahtar] = Oturum(b.url, bilgi["sure"], ses)
+            _oturumlar[anahtar] = Oturum(b.url, bilgi["sure"], ses, b.boy)
             _sahip[acc, b.cihaz] = anahtar
         return {"yol": f"/api/tv/hafif/{anahtar}/liste.m3u8", "ses": bulundu}
 
