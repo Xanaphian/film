@@ -741,7 +741,7 @@ function kartTiklari(i, bas) {
   var t = satirTanim[i], kartlar = $('sira' + i).querySelectorAll('.kart');
   for (var n = bas; n < kartlar.length; n++) kartlar[n].onclick = function () {
     var p = satirVeri[+this.getAttribute('data-r')][+this.getAttribute('data-i')];
-    if (t.gecmis) gecmistenOynat(p); else detayAc(p);
+    if (t.gecmis) devamSec(p); else detayAc(p);
   };
 }
 // satırın sonuna yaklaşınca devamı (bir sonraki sayfa) eklenir
@@ -937,9 +937,15 @@ function hedefAnahtari(h) {
   if (h.imdb && h.season != null && h.episode != null) return h.imdb + ':' + h.season + ':' + h.episode;
   return h.imdb || h.title;
 }
+// "İzlemeye devam et" kartı: hemen başlamaz, yapımın sayfası açılır; altyazılı/dublaj yeniden seçilebilir
+function devamSec(e) { detayAc(gecmisOn(e), e); }
+function yarim(g) { return !!(g && !g.resmi && !gecmisBitti(g) && g.position > 30); }
+function gecmisOn(e) {
+  return { id: e.meta_id, kind: e.kind === 'series' ? 'Series' : e.kind === 'anime' ? 'Anime' : 'Movie', stype: e.stype, name: e.title, poster: e.poster, background: e.background, genres: [] };
+}
 function gecmistenOynat(e) {
   var hedef = { title: e.title, imdb: e.imdb, season: e.season, episode: e.episode, kitsu: e.kitsu, turkish: false };
-  var on = { id: e.meta_id, kind: e.kind === 'series' ? 'Series' : e.kind === 'anime' ? 'Anime' : 'Movie', stype: e.stype, name: e.title, poster: e.poster, background: e.background, genres: [] };
+  var on = gecmisOn(e);
   // dizi ise bölüm listesi (sonraki bölüm için) ve orijinal dil arka planda gelir
   if (e.resmi) return resmiDevam(e, on);
   izle({ onizleme: on, hedef: hedef, baslangic: e.position || 0, dublaj: e.ses_dili === 'tr', kaynak: e.hash ? { hash: e.hash, title: e.source_title, filename: e.filename, cached: true } : null });
@@ -952,17 +958,23 @@ var detayEk = null;
 var sezon = 1;
 var bolumSayfa = 0;
 
-function detayAc(p) {
+function detayAc(p, kart) {
+  var acilis = detayAc.no = (detayAc.no || 0) + 1;
   goster('detay', true);
   detayVeri = null; detayEk = null;
   $('dAd').textContent = p.name;
   $('dBilgi').textContent = '';
   $('dOzet').textContent = p.description || '';
   $('dArka').style.backgroundImage = p.background ? 'url("' + resim(p.background, 1280) + '")' : 'none';
-  $('dDugmeler').innerHTML = '<div class="ipucu">Yükleniyor…</div>';
+  var bekleyen = kart ? '<span class="dug ana" id="dDevam">' + ikon('oynat') + 'Devam et</span>' : '';
+  var devamBagla = function () { if (kart) $('dDevam').onclick = function () { gecmistenOynat(kart); }; };
+  $('dDugmeler').innerHTML = bekleyen + '<div class="ipucu">Yükleniyor…</div>';
+  devamBagla();
   $('bolumler').innerHTML = '';
   cekirdek('katalog/meta', { preview: p }, 60000).then(function (dt) {
+    if (acilis !== detayAc.no) return;   // bu arada başka yapım açıldı
     detayVeri = dt;
+    dt._kart = kart;
     var on = dt.preview;
     $('dAd').textContent = on.name;
     if (on.background) $('dArka').style.backgroundImage = 'url("' + resim(on.background, 1280) + '")';
@@ -980,8 +992,10 @@ function detayAc(p) {
     else resmiBak(dt);
     detayDugmeleri();
   }, function (e) {
-    $('dDugmeler').innerHTML = '<div id="hata">' + esc(e.message) + '</div><span class="dug" id="dTekrar">Tekrar dene</span><span class="dug" id="dGeri">Geri</span>';
-    $('dTekrar').onclick = function () { detayAc(p); };
+    if (acilis !== detayAc.no) return;
+    $('dDugmeler').innerHTML = '<div id="hata">' + esc(e.message) + '</div>' + bekleyen + '<span class="dug" id="dTekrar">Tekrar dene</span><span class="dug" id="dGeri">Geri</span>';
+    devamBagla();
+    $('dTekrar').onclick = function () { detayAc(p, kart); };
     $('dGeri').onclick = geriGit;
   });
 }
@@ -1165,16 +1179,23 @@ function detayDugmeleri() {
     var bul = function (anahtar) { for (var i = 0; i < gec.length; i++) if (gec[i].key === anahtar) return gec[i]; return null; };
     var h = '';
     tusHaritasi = [];
+    // karttan gelindi ama kaldığı yer aşağıdaki düğmeyle açılamıyor (YouTube videosu ya da listede olmayan bölüm)
+    var kart = dt._kart && (bul(dt._kart.key) || dt._kart);
+    if (kart && gecmisBitti(kart)) kart = null;
+    var kartDugme = function () { return '<span class="dug ana" id="kartBtn">' + ikon('oynat') + 'Devam et' + (kart.resmi ? ' · YouTube' : kart.season != null && kart.episode != null ? ': ' + kart.season + '. sezon ' + kart.episode + '. bölüm' : '') + '</span>'; };
+    var kartBagla = function () { $('kartBtn').onclick = function () { gecmistenOynat(kart); }; };
     if (!bolumler.length) {
       var hedef = { title: on.name, imdb: dt.imdb_id, season: null, episode: null, kitsu: on.kind === 'Anime' ? [on.id.replace('kitsu:', ''), 1] : null, turkish: turkUlke(dt) };
       var g = bul(hedefAnahtari(hedef));
-      var devam = g && !gecmisBitti(g) && g.position > 30;
-      if (dt._dublaj == null && g) dt._dublaj = g.ses_dili === 'tr';
+      var devam = yarim(g), ek = kart && !devam && (kart.resmi || kart.position > 30);
+      if (ek) h += kartDugme();
+      if (dt._dublaj == null && g && !g.resmi) dt._dublaj = g.ses_dili === 'tr';
       if (devam) h += '<div class="sure"><div><i style="width:' + Math.round(g.position / g.duration * 100) + '%"></i></div>' + sureYaz(g.position) + ' / ' + sureYaz(g.duration) + ' · ' + sureDk(Math.max(1, Math.round((g.duration - g.position) / 60))) + ' kaldı</div>';
       h += '<span class="dug ana" id="izleBtn">' + ikon('oynat') + (devam ? 'Devam et' : 'İzle') + '</span>';
       if (devam) h += '<span class="dug" id="bastanBtn">' + ikon('bastan') + 'Baştan izle</span>';
       h += '<span class="dug" id="geriBtn">' + ikon('geri') + 'Geri</span>';
       $('dDugmeler').innerHTML = h + '<div id="dSes" style="margin-top:6px"></div>';
+      if (ek) kartBagla();
       dublajBak(dt, hedef);
       var oyna = function (bas) { izle({ onizleme: on, hedef: hedef, baslangic: bas, dublaj: !!dt._dublaj, kaynak: bas ? kalanKopya(dt, g) : null }); };
       $('izleBtn').onclick = function () { oyna(devam ? g.position : 0); };
@@ -1190,15 +1211,18 @@ function detayDugmeleri() {
     var son = null;
     // geçmiş en yeniden eskiye sıralı gelir
     bolumler.forEach(function (b) { var g = bul(hedefAnahtari(b.target)); if (g && (!son || gec.indexOf(g) < gec.indexOf(son.g))) son = { b: b, g: g }; });
-    if (dt._dublaj == null && son) dt._dublaj = son.g.ses_dili === 'tr';
+    var ek = kart && (kart.resmi || !son);
+    if (ek) h += kartDugme();
+    if (dt._dublaj == null && son && !son.g.resmi) dt._dublaj = son.g.ses_dili === 'tr';
     if (son && gecmisBitti(son.g)) { var i = bolumler.indexOf(son.b); son = bolumler[i + 1] ? { b: bolumler[i + 1], g: null } : null; }
     var ilk = son || { b: bolumler.filter(function (b) { return b.season > 0; })[0] || bolumler[0], g: null };
     if (!detayVeri._sezonSecildi) sezon = ilk.b.season;
-    h += '<span class="dug ana" id="izleBtn">' + ikon('oynat') + (ilk.g && ilk.g.position > 30 ? 'Devam et' : 'İzle') + ': ' + ilk.b.season + '. sezon ' + ilk.b.episode + '. bölüm</span>';
+    h += '<span class="dug ana" id="izleBtn">' + ikon('oynat') + (yarim(ilk.g) ? 'Devam et' : 'İzle') + ': ' + ilk.b.season + '. sezon ' + ilk.b.episode + '. bölüm</span>';
     h += '<span class="dug" id="geriBtn">' + ikon('geri') + 'Geri</span><div id="dSes" style="margin-top:6px"></div><div style="margin-top:6px">';
     sezonlar.forEach(function (s) { h += '<span class="dug kucuk' + (s === sezon ? ' sec' : '') + '" data-s="' + s + '">' + (s === 0 ? 'Özel' : s + '. sezon') + '</span>'; });
     h += '</div>';
     $('dDugmeler').innerHTML = h;
+    if (ek) kartBagla();
     dublajBak(dt, ilk.b.target);
     $('izleBtn').onclick = function () { bolumOynat(ilk.b, ilk.g); };
     $('geriBtn').onclick = geriGit;
@@ -1230,7 +1254,7 @@ function detayDugmeleri() {
 }
 
 function bolumOynat(b, g) {
-  var devam = g && !gecmisBitti(g) && g.position > 30;
+  var devam = yarim(g);
   var hedef = JSON.parse(JSON.stringify(b.target));
   if (turkUlke(detayVeri)) hedef.turkish = true;
   izle({ onizleme: detayVeri.preview, hedef: hedef, baslangic: devam ? g.position : 0, bolumler: detayVeri.episodes, bolum: b, dublaj: !!detayVeri._dublaj,
