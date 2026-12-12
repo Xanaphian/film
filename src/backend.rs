@@ -432,16 +432,78 @@ pub fn youtube_search(query: &str, n: u32) -> Result<Value> {
     )
 }
 
-/// YouTube videosunu oynatmaya hazırlar: sunucudan akan görüntü ve (varsa) ayrı ses adresi.
-pub fn youtube_prepare(id: &str) -> Result<(String, Option<String>)> {
+/// YouTube videosunun oynatma bilgisi: sunucudan akan görüntü ve (varsa) ayrı ses.
+pub struct YtAkis {
+    pub video: String,
+    pub ses: Option<String>,
+    pub canli: bool,
+}
+
+/// YouTube videosunu oynatmaya hazırlar.
+pub fn youtube_prepare(id: &str) -> Result<YtAkis> {
     let v = send(
         CLIENT
             .get(url(&format!("/api/youtube/hazirla/{}", urlencoding::encode(id))))
             .timeout(Duration::from_secs(90)),
     )?;
     let video = v.get("video").and_then(Value::as_str).ok_or("Sunucu akış adresi vermedi")?;
-    let audio = v.get("audio").and_then(Value::as_str).map(abs_url);
-    Ok((abs_url(video), audio))
+    Ok(YtAkis {
+        video: abs_url(video),
+        ses: v.get("audio").and_then(Value::as_str).map(abs_url),
+        canli: v.get("canli").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+// ------------------------------------------------------------ spor yayınları
+
+/// Resmi ve ücretsiz bir yayın ya da maç kaydı
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Yayin {
+    /// "canli" | "tam" (maçın tamamı) | "ozet" | "sayfa" (resmi sitede açılır)
+    pub tur: String,
+    pub ad: String,
+    pub kanal: String,
+    /// YouTube video kimliği
+    pub yt: Option<String>,
+    pub url: Option<String>,
+    pub sure: Option<f64>,
+    /// Yayın zamanı (unix, yaklaşık)
+    pub an: Option<i64>,
+}
+
+fn yayinlar(v: Value, alan: &str) -> Result<Vec<Yayin>> {
+    parse(v.get(alan).cloned().unwrap_or(Value::Array(vec![])))
+}
+
+/// Maçın canlı yayını ya da kaydı
+pub fn spor_yayin(istek: Value) -> Result<Vec<Yayin>> {
+    yayinlar(send(CLIENT.post(url("/api/spor/yayin")).timeout(Duration::from_secs(60)).json(&istek))?, "kaynaklar")
+}
+
+/// Şu an canlı yayındaki ücretsiz spor kanalları
+pub fn spor_kanallar() -> Result<Vec<Yayin>> {
+    yayinlar(send(CLIENT.get(url("/api/spor/kanallar")).timeout(Duration::from_secs(60)))?, "kanallar")
+}
+
+/// Takımın resmi kanallardaki maç kayıtları
+pub fn spor_arsiv(takim: &str, spor: &str) -> Result<Vec<Yayin>> {
+    let yol = format!("/api/spor/arsiv?takim={}&spor={}", urlencoding::encode(takim), urlencoding::encode(spor));
+    yayinlar(send(CLIENT.get(url(&yol)).timeout(Duration::from_secs(60)))?, "videolar")
+}
+
+// ---------------------------------------------------------- birlikte izleme
+
+pub fn birlikte_get(yol: &str) -> Result<Value> {
+    get(&format!("/api/birlikte{yol}"))
+}
+
+pub fn birlikte_post(yol: &str, govde: Value) -> Result<Value> {
+    post(&format!("/api/birlikte{yol}"), govde)
+}
+
+pub fn birlikte_put(yol: &str, govde: Value) -> Result<Value> {
+    put(&format!("/api/birlikte{yol}"), govde)
 }
 
 pub fn describe(text: &str) -> Result<Vec<AiTitle>> {

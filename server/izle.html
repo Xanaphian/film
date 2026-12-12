@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta property="og:title" content="Birlikte izleyelim · Watch Naphian">
+<meta property="og:description" content="Bağlantıya dokun, aynı anda izlemeye başla. Üyelik gerekmez.">
+<title>Birlikte izle · Watch Naphian</title>
+<!--
+  Davet sayfası (film.xanaphian.com/izle/<kod>). Üyelik gerekmez. Masaüstü uygulaması
+  varsa naphian:// ile orada açılır, yoksa video bu sayfada oynar. Durdurma, başlatma
+  ve sarma odadaki herkese gider (server/birlikte.py).
+-->
+<link rel="icon" href="/pc/logo.png">
+<style>
+:root{--bg:#0a0a0c;--y1:#141417;--y2:#1d1d22;--y3:#28282e;--cizgi:#26262c;--yazi:#f2f2f4;--soluk:#a0a0a8;--tehlike:#f06e64}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--yazi);font-family:Inter,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;font-size:15px;-webkit-tap-highlight-color:transparent}
+button,input{font-family:inherit;color:inherit}
+.gizli{display:none!important}
+#giris{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px}
+#giris>div{width:100%;max-width:440px}
+#marka{display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px;margin-bottom:40px}
+#marka img{width:32px;height:32px}
+h1{font-size:30px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance;overflow-wrap:anywhere}
+p{margin:0;color:var(--soluk);line-height:1.5}
+label{display:block;margin:28px 0 6px;font-size:13px;color:var(--soluk)}
+#ad{width:100%;background:var(--y1);border:1px solid var(--cizgi);border-radius:12px;padding:13px 14px;font-size:16px;outline:none}
+#ad:focus{border-color:#5a5a64}
+.hap{width:100%;border:1px solid var(--cizgi);background:var(--y2);border-radius:999px;padding:14px 22px;font-size:15px;font-weight:600;cursor:pointer;margin-top:10px;transition:background .12s,transform .12s}
+.hap:active{transform:scale(.98)}
+.hap.ana{background:#fff;color:#0c0c0e;border-color:#fff;margin-top:16px}
+@media(hover:hover){.hap:hover{background:var(--y3)}.hap.ana:hover{background:#e6e6e8}}
+#not{margin-top:16px;font-size:13px;min-height:20px}
+#not.hata{color:var(--tehlike)}
+#oynat{position:fixed;inset:0;background:#000;overflow:hidden}
+#oynat.imlecsiz{cursor:none}
+video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
+#alt{position:absolute;left:5%;right:5%;bottom:7%;text-align:center;font-size:clamp(17px,2.7vw,36px);line-height:1.3;font-weight:500;text-shadow:0 0 4px #000,0 2px 5px #000,0 0 2px #000;pointer-events:none;transition:bottom .15s}
+.acik #alt{bottom:calc(96px + env(safe-area-inset-bottom))}
+#ust,#kontrol{position:absolute;left:0;right:0;opacity:0;pointer-events:none;transition:opacity .18s}
+.acik #ust,.acik #kontrol{opacity:1;pointer-events:auto}
+#ust{top:0;padding:18px 22px 50px;display:flex;gap:16px;align-items:center;background:linear-gradient(rgba(0,0,0,.75),transparent)}
+#baslik{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+#kisiler{color:var(--soluk);font-size:13px;white-space:nowrap}
+#kontrol{bottom:0;padding:50px 22px calc(16px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.85))}
+#cubuk{height:22px;display:flex;align-items:center;cursor:pointer;touch-action:none}
+#cubuk>div{position:relative;width:100%;height:4px;border-radius:4px;background:rgba(255,255,255,.25)}
+#dolu{position:absolute;left:0;top:0;bottom:0;background:#fff;border-radius:4px;width:0}
+#dug{display:flex;align-items:center;gap:6px}
+.o{white-space:nowrap;background:none;border:0;border-radius:10px;min-width:44px;height:44px;padding:0 10px;font-size:15px;font-weight:600;cursor:pointer}
+@media(hover:hover){.o:hover{background:rgba(255,255,255,.14)}}
+.o svg{width:22px;height:22px;fill:currentColor;display:block;margin:auto}
+#zaman{font-size:13px;color:#d6d6da;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}
+.bos{flex:1}
+#ses{width:90px;accent-color:#fff}
+#bildirim{position:absolute;left:50%;top:76px;transform:translateX(-50%);background:rgba(20,20,23,.92);border-radius:999px;padding:10px 18px;font-size:14px;max-width:88%;text-align:center;opacity:0;transition:opacity .18s;pointer-events:none}
+#bildirim.var{opacity:1}
+#orta{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--soluk);pointer-events:none}
+@media(max-width:560px){#ses{display:none}.sar{display:none}}
+</style>
+</head>
+<body>
+<div id="giris"><div>
+  <div id="marka"><img src="/pc/logo.png" alt="">Watch Naphian</div>
+  <h1 id="gBaslik">Birlikte izle</h1>
+  <p id="gAlt">Davet açılıyor…</p>
+  <div id="gForm" class="gizli">
+    <label for="ad">Adın</label>
+    <input id="ad" maxlength="30" autocomplete="nickname" placeholder="Misafir">
+    <button class="hap ana" id="tarayici">Tarayıcıda izle</button>
+    <button class="hap" id="uygulama">Uygulamada aç</button>
+  </div>
+  <p id="not" role="status"></p>
+</div></div>
+
+<div id="oynat" class="gizli">
+  <video id="v" playsinline preload="auto"></video><audio id="a" preload="auto"></audio>
+  <div id="alt"></div>
+  <div id="orta"></div>
+  <div id="bildirim" role="status"></div>
+  <div id="ust"><span id="baslik"></span><span id="kisiler"></span></div>
+  <div id="kontrol">
+    <div id="cubuk"><div><div id="dolu"></div></div></div>
+    <div id="dug">
+      <button class="o" id="dur" aria-label="Oynat / durdur"></button>
+      <button class="o sar" data-s="-10" aria-label="10 saniye geri">−10</button>
+      <button class="o sar" data-s="10" aria-label="10 saniye ileri">+10</button>
+      <span id="zaman"></span><span class="bos"></span>
+      <button class="o" id="altBtn">Altyazı açık</button>
+      <button class="o" id="sesBtn" aria-label="Sesi kapat / aç"></button>
+      <input type="range" id="ses" min="0" max="1" step="0.05" value="1" aria-label="Ses düzeyi">
+      <button class="o" id="tam" aria-label="Tam ekran"></button>
+    </div>
+  </div>
+</div>
+<script src="/birlikte/hls.min.js"></script>
+<script>
+'use strict';
+var $ = function (id) { return document.getElementById(id); };
+var KOD = location.pathname.split('/').filter(Boolean).pop();
+var API = '/api/birlikte/' + encodeURIComponent(KOD);
+var v = $('v'), a = $('a');
+var IK = {
+  oynat: '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z"/></svg>',
+  dur: '<svg viewBox="0 0 24 24"><path d="M6 4.5h4v15H6zM14 4.5h4v15h-4z"/></svg>',
+  ses: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4.5v-15L8 9zM16 8.2v7.6a4.2 4.2 0 0 0 0-7.6z"/></svg>',
+  sessiz: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4.5v-15L8 9zM16 9.4l1.2-1.2 2 2 2-2 1.2 1.2-2 2 2 2-1.2 1.2-2-2-2 2-1.2-1.2 2-2z"/></svg>',
+  tam: '<svg viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z"/></svg>'
+};
+function depo(k, d) { try { if (d === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, d); } catch (e) { return ''; } }
+function istek(yol, govde) {
+  return fetch(API + yol, govde === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(govde) })
+    .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var h = new Error(j.error || 'Bağlantı kurulamadı'); h.kod = r.status; throw h; } return j; }); });
+}
+function bekle(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function sureYaz(s) { s = Math.max(0, Math.floor(s || 0)); var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, n = s % 60; return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (n < 10 ? '0' : '') + n; }
+
+// ---------------------------------------------------------------- davet ekranı
+var kisi = '', rasgele = new Uint8Array(12);
+crypto.getRandomValues(rasgele);
+for (var i = 0; i < rasgele.length; i++) kisi += ('0' + rasgele[i].toString(16)).slice(-2);
+$('ad').value = depo('wn_ad');
+var masaustu = !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+istek('').then(function (d) {
+  $('gBaslik').textContent = d.baslik || 'Birlikte izle';
+  $('gAlt').textContent = d.sahip + ' seni birlikte izlemeye çağırdı. Biriniz durdurunca herkeste durur.';
+  $('gForm').className = '';
+  if (!masaustu) $('uygulama').className = 'gizli';
+}, function (e) { $('gAlt').textContent = e.message; });
+$('uygulama').onclick = function () {
+  var acildi = false;
+  function ayrildi() { acildi = true; }
+  window.addEventListener('blur', ayrildi, { once: true });
+  location.href = 'naphian://izle/' + KOD;
+  $('not').className = ''; $('not').textContent = 'Uygulama açılıyor…';
+  setTimeout(function () {
+    window.removeEventListener('blur', ayrildi);
+    $('not').textContent = acildi || document.hidden ? 'Watch Naphian uygulamasında açıldı.' : 'Uygulama bu bilgisayarda bulunamadı. Tarayıcıda izleyebilirsin.';
+  }, 2500);
+};
+$('tarayici').onclick = function () {
+  depo('wn_ad', $('ad').value.trim());
+  // iPhone ve Safari: ses ancak dokunuşla açılan öğede çalar
+  v.load(); a.load();
+  $('giris').className = 'gizli';
+  $('oynat').className = 'acik';
+  orta('Bağlanılıyor…');
+  dongu();
+};
+$('ad').onkeydown = function (e) { if (e.key === 'Enter') $('tarayici').click(); };
+
+// ---------------------------------------------------------------- oda
+var oda = null;        // sunucudan gelen son durum
+var sonAn = -1, takili = 0;
+var hedef = null;      // { oynuyor, konum, t }: ortak zaman
+var medyaNo = -1, altNo = 0, sonOlay = 0, bitti = false;
+var tur = '', kayma = 0, hls = null, hazir = false, yuklemeNo = 0, hedefPaused = true, sarma = 0;
+
+function ortakKonum() { return !hedef ? 0 : hedef.konum + (hedef.oynuyor ? (performance.now() - hedef.t) / 1000 : 0); }
+function konum() { return kayma + (v.currentTime || 0); }
+// canlıda iki oynatıcının saati aynı değildir: odaya kendi sayımız değil ortak zaman gider
+function an() { return oda && oda.medya && oda.medya.canli ? ortakKonum() : konum(); }
+function sure() { var m = oda && oda.medya; return !m || m.canli ? 0 : m.sure || (tur !== 'cevir' && isFinite(v.duration) ? v.duration : 0); }
+
+function dongu() {
+  var sonra = 0, hata = 0;
+  (function sor() {
+    if (bitti) return;
+    istek('?kisi=' + kisi + '&ad=' + encodeURIComponent($('ad').value.trim()) + '&sonra=' + sonra).then(function (d) {
+      hata = 0;
+      sonra = d.sira;
+      isle(d);
+      sor();
+    }, function (e) {
+      if (e.kod === 404 || e.kod === 429) return kapandi(e.message);
+      if (++hata > 2) bildir('Bağlantı koptu, yeniden deneniyor…', 4000);
+      bekle(Math.min(8000, 800 * hata)).then(sor);
+    });
+  })();
+}
+
+function isle(d) {
+  oda = d;
+  $('baslik').textContent = d.baslik;
+  var n = d.kisiler.length + 1;
+  $('kisiler').textContent = n + ' kişi izliyor';
+  $('kisiler').title = [d.sahip].concat(d.kisiler.map(function (k) { return k.ad; })).join(', ');
+  hedef = { oynuyor: d.oynuyor, konum: d.konum, t: performance.now() };
+  var o = d.olay;
+  if (o && o.sira > sonOlay) {
+    if (sonOlay && o.kisi !== kisi) {
+      var m = { durdur: ' durdurdu', oynat: ' devam ettirdi', sar: ' ' + sureYaz(d.konum) + ' konumuna sardı', katildi: ' katıldı', ayrildi: ' ayrıldı' }[o.tur];
+      if (m) bildir(o.ad + m);
+    }
+    sonOlay = o.sira;
+  }
+  if (d.medya_no !== medyaNo) { medyaNo = d.medya_no; altNo = 0; altyazi = []; $('alt').innerHTML = ''; yukle(); }
+  else uygula(false);
+  if (d.alt_no && d.alt_no !== altNo) {
+    altNo = d.alt_no;
+    istek('/alt').then(function (x) { if (x.alt_no === altNo) { altyazi = srtOku(x.srt); sonAlt = null; } }, function () { altNo = 0; });
+  }
+  $('altBtn').style.display = d.alt_no ? '' : 'none';
+  cubukCiz();
+}
+
+function kapandi(m) {
+  bitti = true;
+  birak();
+  orta(m);
+  goster(true);
+}
+
+// ---------------------------------------------------------------- video
+function birak() {
+  yuklemeNo++;
+  hazir = false; kayma = 0;
+  if (hls) { hls.destroy(); hls = null; }
+  hedefPaused = true;
+  v.pause(); a.pause();
+  v.removeAttribute('src'); a.removeAttribute('src');
+  v.load(); a.load();
+}
+function yukle() {
+  birak();
+  if (!oda.medya) { orta(oda.sahip + ' bir şey açınca burada başlayacak.'); return; }
+  orta('Video hazırlanıyor…');
+  var no = yuklemeNo;
+  istek('/web', { bas: Math.max(0, ortakKonum()), medya_no: medyaNo }).then(function (w) {
+    if (no !== yuklemeNo) return;
+    tur = w.tur; kayma = w.tur === 'cevir' ? w.bas : 0;
+    if (w.tur === 'hls') {
+      if (window.Hls && Hls.isSupported()) {
+        hls = new Hls({ liveSyncDurationCount: 3 });
+        hls.on(Hls.Events.ERROR, function (_, e) {
+          if (!e.fatal) return;
+          if (e.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError(); else tekrar('Yayın koptu, yeniden bağlanılıyor…');
+        });
+        hls.loadSource(w.url); hls.attachMedia(v);
+      } else v.src = w.url;
+    } else {
+      v.src = w.url;
+      if (w.tur === 'cift') a.src = w.ses;
+    }
+    v.load();
+  }, function (e) {
+    if (no !== yuklemeNo || e.kod === 409) return;
+    orta(e.message);
+    bekle(5000).then(function () { if (no === yuklemeNo && !bitti) yukle(); });
+  });
+}
+var tekrarSayisi = 0;
+function tekrar(m) {
+  var no = ++yuklemeNo;
+  orta(++tekrarSayisi > 4 ? 'Bu video tarayıcıda açılamadı. Watch Naphian uygulamasıyla izleyebilirsin.' : m);
+  if (tekrarSayisi <= 4) bekle(1500 * tekrarSayisi).then(function () { if (no === yuklemeNo && !bitti) yukle(); });
+}
+v.addEventListener('loadedmetadata', function () {
+  if (!oda || !oda.medya) return;
+  hazir = true; orta('');
+  if (!v.videoWidth && tur !== 'hls') orta('Görüntü bu tarayıcıda açılmıyor. Chrome ya da Edge ile dene.');
+  uygula(true);
+});
+v.addEventListener('error', function () { if (v.getAttribute('src') && !bitti) tekrar('Bağlantı koptu, yeniden açılıyor…'); });
+v.addEventListener('waiting', function () { if (hazir) orta('Yükleniyor…'); if (tur === 'cift') a.pause(); });
+v.addEventListener('playing', function () { orta(''); tekrarSayisi = 0; if (tur === 'cift') sesEsle(true); });
+
+// ortak zamana uy: oynat/durdur ve 1,5 saniyeden fazla fark varsa sar
+function uygula(zorla) {
+  if (!hazir || !hedef || !oda.medya) return;
+  var canli = oda.medya.canli, h = ortakKonum(), s = sure();
+  if (!canli && performance.now() > sarma && Math.abs(konum() - h) > (zorla ? 0.6 : 1.5) && !(s && h > s - 1 && v.ended)) git(h);
+  if (!hazir) return;
+  // küçük farklar sarmadan, fark edilmeyecek hız değişimiyle kapanır
+  var f = h - konum();
+  v.playbackRate = !canli && hedef.oynuyor && Math.abs(f) > 0.25 && Math.abs(f) < 5 ? (f > 0 ? 1.05 : 0.95) : 1;
+  a.playbackRate = v.playbackRate;
+  if (hedef.oynuyor && v.paused && !v.ended) {
+    hedefPaused = false;
+    if (canli && hls && hls.liveSyncPosition && hls.liveSyncPosition - v.currentTime > 15) v.currentTime = hls.liveSyncPosition;
+    var p = v.play();
+    if (p && p.catch) p.catch(function (e) { if (e.name === 'NotAllowedError') { hedefPaused = true; orta('Başlatmak için dokun'); goster(true); } });
+  } else if (!hedef.oynuyor && !v.paused) { hedefPaused = true; v.pause(); a.pause(); }
+  dugmeler();
+}
+function git(t) {
+  // sarma bitmeden yeniden sarıp takılmasın
+  sarma = performance.now() + 4000;
+  if (tur !== 'cevir') { v.currentTime = t; if (tur === 'cift') a.currentTime = t; return; }
+  var y = t - kayma, b = v.buffered;
+  for (var i = 0; i < b.length; i++) if (y >= b.start(i) && y < b.end(i) - 0.5) { v.currentTime = y; return; }
+  yukle();
+}
+v.addEventListener('seeked', function () { sarma = Math.min(sarma, performance.now() + 800); if (tur === 'cift') sesEsle(true); });
+function sesEsle(zorla) {
+  if (Math.abs(a.currentTime - v.currentTime) > (zorla ? 0.08 : 0.25)) a.currentTime = v.currentTime;
+  if (!v.paused && a.paused && v.readyState > 2) a.play().catch(function () {});
+  if (v.paused && !a.paused) a.pause();
+}
+setInterval(function () {
+  if (!hazir || bitti) return;
+  if (tur === 'cift') sesEsle(false);
+  // canlı yayın sessizce takıldıysa yeniden bağlan
+  if (tur !== 'hls' || v.paused || v.currentTime !== sonAn) { sonAn = v.currentTime; takili = 0; }
+  else if (++takili > 12) { takili = 0; return tekrar('Yayın takıldı, yeniden bağlanılıyor…'); }
+  if (hedef && hedef.oynuyor === !v.paused) uygula(!hedef.oynuyor);
+  cubukCiz();
+}, 1000);
+
+// ---------------------------------------------------------------- hareketler (herkese gider)
+function gonder(t, oynuyor, k) {
+  if (!oda || !oda.medya || bitti) return;
+  hedef = { oynuyor: oynuyor, konum: k, t: performance.now() };
+  if (t === 'sar') git(k);
+  uygula(false);
+  istek('/durum', { kisi: kisi, ad: $('ad').value.trim(), tur: t, oynuyor: oynuyor, konum: Math.max(0, k), medya_no: medyaNo })
+    .catch(function () { bildir('Hareket gönderilemedi'); });
+}
+function durOynat() {
+  if (!hedef) return;
+  // tarayıcı kendiliğinden başlatmaya izin vermediyse ilk dokunuş yalnız burada başlatır
+  if (hedef.oynuyor && v.paused) { orta(''); return uygula(true); }
+  if (hedef.oynuyor) gonder('durdur', false, an()); else gonder('oynat', true, an());
+}
+function sar(n) { if (sure()) gonder('sar', hedef.oynuyor, Math.max(0, Math.min(sure() - 2, konum() + n))); }
+// kulaklık ya da klavyenin medya tuşu, sistemin durdurması
+v.addEventListener('pause', function () { if (hazir && !hedefPaused && !v.ended && !v.seeking && !document.hidden && hedef.oynuyor) { hedefPaused = true; gonder('durdur', false, an()); } dugmeler(); });
+v.addEventListener('play', function () { if (hazir && hedefPaused && hedef && !hedef.oynuyor) { hedefPaused = false; gonder('oynat', true, an()); } dugmeler(); });
+
+// ---------------------------------------------------------------- altyazı
+var altyazi = [], altAcik = true, sonAlt = null;
+function esc(s) { return s.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
+function srtOku(metin) {
+  var l = [], re = /(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)/;
+  String(metin).replace(/\r/g, '').split(/\n\s*\n/).forEach(function (blok) {
+    var b = blok.split('\n'), z = b.findIndex(function (x) { return re.test(x); });
+    if (z < 0) return;
+    var m = re.exec(b[z]), yazi = b.slice(z + 1).join('\n').replace(/\{\\[^}]*\}/g, '').trim();
+    if (!yazi) return;
+    l.push([m[1] * 3600 + m[2] * 60 + +m[3] + +('0.' + m[4]), m[5] * 3600 + m[6] * 60 + +m[7] + +('0.' + m[8]),
+      esc(yazi).replace(/&lt;(\/?)(i|b)&gt;/gi, '<$1$2>').replace(/&lt;[^&]*&gt;/g, '').replace(/\n/g, '<br>')]);
+  });
+  return l.sort(function (x, y) { return x[0] - y[0]; });
+}
+v.addEventListener('timeupdate', function () {
+  var t = konum(), m = '';
+  if (altAcik) for (var i = 0; i < altyazi.length && altyazi[i][0] <= t; i++) if (t < altyazi[i][1]) m += (m ? '<br>' : '') + altyazi[i][2];
+  if (m !== sonAlt) { sonAlt = m; $('alt').innerHTML = m; }
+});
+$('altBtn').onclick = function () { altAcik = !altAcik; sonAlt = null; this.textContent = altAcik ? 'Altyazı açık' : 'Altyazı kapalı'; if (!altAcik) $('alt').innerHTML = ''; };
+
+// ---------------------------------------------------------------- denetimler
+var gizle = 0, bildirZ = 0, surukle = false;
+function orta(m) { $('orta').textContent = m; }
+function bildir(m, ms) { $('bildirim').textContent = m; $('bildirim').className = 'var'; clearTimeout(bildirZ); bildirZ = setTimeout(function () { $('bildirim').className = ''; }, ms || 2500); }
+function goster(kal) {
+  if (!$('giris').classList.contains('gizli')) return;
+  $('oynat').className = 'acik';
+  clearTimeout(gizle);
+  if (!kal) gizle = setTimeout(function () { if (!v.paused && !surukle) $('oynat').className = 'imlecsiz'; }, 3000);
+}
+function dugmeler() {
+  $('dur').innerHTML = v.paused ? IK.oynat : IK.dur;
+  var sessiz = tur === 'cift' ? a : v;
+  $('sesBtn').innerHTML = sessiz.muted || sessiz.volume === 0 ? IK.sessiz : IK.ses;
+  if (v.paused) goster(true);
+}
+function cubukCiz() {
+  var s = sure(), canli = oda && oda.medya && oda.medya.canli;
+  $('cubuk').style.visibility = s ? '' : 'hidden';
+  if (s && !surukle) $('dolu').style.width = Math.min(100, konum() / s * 100) + '%';
+  $('zaman').textContent = canli ? 'CANLI' : s ? sureYaz(konum()) + ' / ' + sureYaz(s) : '';
+}
+function oran(e) { var r = $('cubuk').getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); }
+$('cubuk').onpointerdown = function (e) { surukle = true; this.setPointerCapture(e.pointerId); $('dolu').style.width = oran(e) * 100 + '%'; };
+$('cubuk').onpointermove = function (e) { if (surukle) { $('dolu').style.width = oran(e) * 100 + '%'; $('zaman').textContent = sureYaz(oran(e) * sure()) + ' / ' + sureYaz(sure()); } };
+$('cubuk').onpointerup = function (e) { if (surukle) { surukle = false; gonder('sar', hedef.oynuyor, oran(e) * Math.max(0, sure() - 2)); goster(); } };
+$('cubuk').onpointercancel = function () { surukle = false; };
+$('dur').onclick = durOynat;
+[].forEach.call(document.querySelectorAll('[data-s]'), function (b) { b.onclick = function () { sar(+b.getAttribute('data-s')); }; });
+function sesAyar(d, m) { [v, a].forEach(function (x) { x.volume = d; x.muted = m; }); $('ses').value = m ? 0 : d; depo('wn_ses', String(d)); dugmeler(); }
+var ilkSes = parseFloat(depo('wn_ses')); if (isNaN(ilkSes)) ilkSes = 1;
+$('ses').oninput = function () { sesAyar(+this.value, false); };
+$('sesBtn').onclick = function () { sesAyar(v.volume || 1, !v.muted); };
+$('tam').innerHTML = IK.tam;
+$('tam').onclick = function () {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if ($('oynat').requestFullscreen) $('oynat').requestFullscreen();
+  else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+};
+v.onclick = function (e) {
+  if (matchMedia('(hover:none)').matches && $('oynat').className !== 'acik') return goster();
+  durOynat(); goster();
+};
+$('oynat').onmousemove = function () { goster(); };
+document.onkeydown = function (e) {
+  if ($('oynat').className.indexOf('gizli') >= 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+  var k = e.key.toLowerCase();
+  if (k === ' ' || k === 'k') durOynat(); else if (k === 'arrowleft') sar(-10); else if (k === 'arrowright') sar(10);
+  else if (k === 'f') $('tam').click(); else if (k === 'm') $('sesBtn').click(); else return;
+  e.preventDefault(); goster();
+};
+sesAyar(ilkSes, false);
+</script>
+</body>
+</html>

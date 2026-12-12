@@ -178,11 +178,27 @@ pub fn query(ipc: &str, props: &[&str]) -> Option<Vec<Option<f64>>> {
     Some(v.into_iter().map(|x| x.and_then(|d| d.as_f64())).collect())
 }
 
+/// mpv'nin IPC borusu. Başka bir bağlantı tam o an açılıyorsa Windows "meşgul" (231)
+/// der; komut kaybolmasın diye kısa süre yeniden denenir.
+#[cfg(windows)]
+fn open_pipe(ipc: &str) -> std::io::Result<std::fs::File> {
+    let mut kalan = 20;
+    loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(ipc) {
+            Err(e) if e.raw_os_error() == Some(231) && kalan > 0 => {
+                kalan -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Özellikleri ham JSON değeri olarak sorar (track-list gibi).
 pub fn query_values(ipc: &str, props: &[&str]) -> Option<Vec<Option<serde_json::Value>>> {
     use std::io::{BufRead, BufReader, Write};
     #[cfg(windows)]
-    let stream = std::fs::OpenOptions::new().read(true).write(true).open(ipc).ok()?;
+    let stream = open_pipe(ipc).ok()?;
     #[cfg(unix)]
     let stream = {
         let s = std::os::unix::net::UnixStream::connect(ipc).ok()?;
@@ -563,7 +579,7 @@ mod win_input {
 pub fn command(ipc: &str, cmd: serde_json::Value) -> bool {
     use std::io::Write;
     #[cfg(windows)]
-    let stream = std::fs::OpenOptions::new().read(true).write(true).open(ipc);
+    let stream = open_pipe(ipc);
     #[cfg(unix)]
     let stream = std::os::unix::net::UnixStream::connect(ipc);
     let Ok(mut s) = stream else { return false };

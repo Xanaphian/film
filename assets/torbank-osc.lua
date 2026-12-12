@@ -12,6 +12,8 @@ local mouse = { x = -1, y = -1, inside = false }
 local last_move = 0
 local buttons = {}
 local menu = nil          -- nil | "sub" | "audio" | "eps"
+-- canlı yayında süre ve sarma yok (yayının kendi saati işe yaramaz sayılar verir)
+local canli = mp.get_opt("torbank-canli") == "1"
 local drag = nil          -- nil | "seek" | "vol"
 local fs = false
 local last_data = ""
@@ -213,6 +215,7 @@ local function toggle_pause()
 end
 
 local function seek_rel(s)
+    if canli then return end
     mp.commandv("seek", tostring(s), "relative+exact")
 end
 
@@ -762,29 +765,31 @@ local function render()
     local m = 32 * S
     local sy = H - 92 * S
     local sw = W - 2 * m
-    local seek_hover = hit(m - 4 * S, sy - 14 * S, sw + 8 * S, 28 * S) or drag == "seek"
-    buttons[#buttons + 1] = { x = m - 4 * S, y = sy - 14 * S, w = sw + 8 * S, h = 28 * S, kind = "seek" }
-    geo.seek = { x = m, w = sw }
-    local th = (seek_hover and 6 or 4) * S
-    rrect(m, sy - th / 2, sw, th, th / 2, WHITE, 190)
-    if dur > 0 then
-        local cache = mp.get_property_native("demuxer-cache-state")
-        local cend = cache and cache["cache-end"]
-        if cend and cend > pos then
-            local cf = math.min(1, cend / dur)
-            rrect(m, sy - th / 2, sw * cf, th, th / 2, WHITE, 150)
-        end
-        local f = math.max(0, math.min(1, pos / dur))
-        rrect(m, sy - th / 2, sw * f, th, th / 2, WHITE, 0)
-        if seek_hover then
-            circle(m + sw * f, sy, 8 * S, WHITE, 0)
-            -- imleç zamanı
-            local hx = math.max(m, math.min(m + sw, mouse.x))
-            local ht = (hx - m) / sw * dur
-            local label = fmt(ht)
-            local lw = (#label * 10 + 24) * S
-            rrect(hx - lw / 2, sy - 50 * S, lw, 30 * S, 8 * S, PANEL, 20)
-            text(hx, sy - 35 * S, label, 16 * S, WHITE, 0, 5, true)
+    if not canli then
+        local seek_hover = hit(m - 4 * S, sy - 14 * S, sw + 8 * S, 28 * S) or drag == "seek"
+        buttons[#buttons + 1] = { x = m - 4 * S, y = sy - 14 * S, w = sw + 8 * S, h = 28 * S, kind = "seek" }
+        geo.seek = { x = m, w = sw }
+        local th = (seek_hover and 6 or 4) * S
+        rrect(m, sy - th / 2, sw, th, th / 2, WHITE, 190)
+        if dur > 0 then
+            local cache = mp.get_property_native("demuxer-cache-state")
+            local cend = cache and cache["cache-end"]
+            if cend and cend > pos then
+                local cf = math.min(1, cend / dur)
+                rrect(m, sy - th / 2, sw * cf, th, th / 2, WHITE, 150)
+            end
+            local f = math.max(0, math.min(1, pos / dur))
+            rrect(m, sy - th / 2, sw * f, th, th / 2, WHITE, 0)
+            if seek_hover then
+                circle(m + sw * f, sy, 8 * S, WHITE, 0)
+                -- imleç zamanı
+                local hx = math.max(m, math.min(m + sw, mouse.x))
+                local ht = (hx - m) / sw * dur
+                local label = fmt(ht)
+                local lw = (#label * 10 + 24) * S
+                rrect(hx - lw / 2, sy - 50 * S, lw, 30 * S, 8 * S, PANEL, 20)
+                text(hx, sy - 35 * S, label, 16 * S, WHITE, 0, 5, true)
+            end
         end
     end
 
@@ -802,10 +807,12 @@ local function render()
     local x = m + hit_w / 2 - 6 * S
     ctl(x, paused and I.play or I.pause, toggle_pause, 28 * S)
     x = x + 54 * S
-    ctl(x, I.back10, function() seek_rel(-10) end, 22 * S)
-    x = x + 50 * S
-    ctl(x, I.fwd10, function() seek_rel(10) end, 22 * S)
-    x = x + 54 * S
+    if not canli then
+        ctl(x, I.back10, function() seek_rel(-10) end, 22 * S)
+        x = x + 50 * S
+        ctl(x, I.fwd10, function() seek_rel(10) end, 22 * S)
+        x = x + 54 * S
+    end
 
     local muted = mp.get_property_bool("mute", false)
     local vol = mp.get_property_number("volume", 100) or 100
@@ -822,7 +829,11 @@ local function render()
 
     local tx = vx + vw + 26 * S
     local ttext = fmt(pos) .. "  /  " .. fmt(dur)
-    text(tx, cy, ttext, 18 * S, WHITE, 0, 4, false)
+    if canli then
+        circle(tx + 5 * S, cy, 5 * S, "3030E0", 0)
+        tx, ttext = tx + 18 * S, "CANLI"
+    end
+    text(tx, cy, ttext, 18 * S, WHITE, 0, 4, canli)
 
     -- sağ taraf
     local rx = W - m - hit_w / 2 + 6 * S

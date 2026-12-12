@@ -7,6 +7,7 @@ bu sunucuda olur:
   GET /api/youtube/hazirla/{video_id} → { video, audio, title, duration }: oynatıcıya
                                          verilecek akış adresleri (bu sunucuda)
   GET /api/youtube/akis/{anahtar}/{v|a} → videonun/sesin kendisi, Range destekli
+  GET /api/youtube/canli/{anahtar}/...  → canlı yayın (HLS): listeler ve parçalar
 
 YouTube'un verdiği googlevideo adresleri isteği yapan IP'ye bağlıdır (ip=...), bu
 yüzden adresi istemciye vermek yetmez: görüntü ve ses bu sunucudan akıtılır.
@@ -16,11 +17,16 @@ erer; oynatıcılar başlık gönderemeyebileceği için akış ucu oturum jeton
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import logging
+import re
 import secrets
 import threading
 import time
 from typing import Any, Callable
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -128,11 +134,74 @@ def _kaynak(f: dict) -> dict:
     }
 
 
+# ----- canlı yayın: HLS listeleri ve parçaları da sunucudan akar. Parça adresi
+# yayının anahtarıyla imzalanır; böylece bu uç başka adresler için kullanılamaz.
+
+
+def _canli_host(url: str) -> bool:
+    u = urlparse(url)
+    h = u.hostname or ""
+    return u.scheme == "https" and h.endswith((".googlevideo.com", ".youtube.com"))
+
+
+def _imza(anahtar: str, url: str) -> str:
+    return hmac.new(anahtar.encode(), url.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _parca_yolu(anahtar: str, url: str) -> str:
+    b = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+    # ffmpeg (mpv) uzantısı tanıdık olmayan parçaları açmaz
+    uz = "m3u8" if "/hls_playlist/" in url or urlparse(url).path.endswith(".m3u8") else "ts"
+    return f"/api/youtube/canli/{anahtar}/{_imza(anahtar, url)}.{uz}?u={b}"
+
+
+def liste_cevir(metin: str, kok: str, anahtar: str) -> str:
+    """HLS listesindeki adresleri bu sunucudaki imzalı adreslere çevirir."""
+    out = []
+    for satir in metin.splitlines():
+        if satir and not satir.startswith("#"):
+            satir = _parca_yolu(anahtar, urljoin(kok, satir))
+        elif 'URI="' in satir:
+            satir = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{_parca_yolu(anahtar, urljoin(kok, m[1]))}"', satir)
+        out.append(satir)
+    return "\n".join(out) + "\n"
+
+
+def _coz_canli(info: dict) -> dict:
+    """Canlı yayında görüntü ve ses ayrı HLS listeleridir: ikisini birleştiren ana
+    listeyi biz yazarız (tarayıcıların da çözdüğü h264 + AAC)."""
+    hls = [f for f in info.get("formats") or [] if (f.get("protocol") or "").startswith("m3u8") and f.get("url")]
+    goruntu = [f for f in hls if str(f.get("vcodec") or "").startswith("avc1") and 360 <= (f.get("height") or 0) <= 1080]
+    # sesli biçimlerin kodeği bilinmez; 234 yüksek, 233 düşük bit hızlı AAC
+    sesler = sorted((f for f in hls if f.get("vcodec") == "none"), key=lambda f: str(f.get("format_id")), reverse=True)
+    birlesik = [f for f in goruntu if f.get("acodec") not in (None, "none")]
+    if not goruntu or not (sesler or birlesik):
+        raise HTTPException(502, "Bu canlı yayın açılamadı")
+    anahtar = secrets.token_urlsafe(24)
+    satir = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    if not birlesik:
+        satir.append('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="ses",NAME="Ses",DEFAULT=YES,AUTOSELECT=YES,URI="'
+                     + _parca_yolu(anahtar, sesler[0]["url"]) + '"')
+    secilen = sorted({f["height"]: f for f in birlesik or goruntu}.values(), key=lambda f: -f["height"])
+    for f in secilen:
+        ek = "" if birlesik else ',AUDIO="ses"'
+        satir.append(f'#EXT-X-STREAM-INF:BANDWIDTH={int((f.get("tbr") or 3000) * 1000) + 160000},'
+                     f'CODECS="{f["vcodec"]},mp4a.40.2",RESOLUTION={f.get("width") or f["height"] * 16 // 9}x{f["height"]}{ek}')
+        satir.append(_parca_yolu(anahtar, f["url"]))
+    bitis = time.time() + 5 * 3600
+    with _kilit:
+        _akis[anahtar] = {"canli": "\n".join(satir) + "\n", "v": None, "a": None, "bitis": bitis}
+    return {"video": f"/api/youtube/canli/{anahtar}/liste.m3u8", "audio": None, "canli": True,
+            "title": info.get("title") or "", "duration": 0, "height": secilen[0]["height"], "bitis": int(bitis)}
+
+
 def _coz(video_id: str) -> dict:
     from yt_dlp import YoutubeDL
 
     with YoutubeDL(_ydl_ayar()) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False) or {}
+    if info.get("is_live") or info.get("live_status") == "is_live":
+        return _coz_canli(info)
     v, a = _bicim_sec(info.get("formats") or [])
     if not v:
         raise HTTPException(502, "Bu video için oynatılabilir akış bulunamadı")
@@ -209,14 +278,59 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
             raise HTTPException(502, "YouTube videosu açılamadı")
         with _kilit:
             # aynı video kısa süre içinde tekrar açılırsa aynı akış kullanılır
-            _hazir[video_id] = (time.time() + 3 * 3600, yanit)
+            # (canlı yayın bitebilir: o kısa süre saklanır)
+            _hazir[video_id] = (time.time() + (600 if yanit.get("canli") else 3 * 3600), yanit)
         return yanit
+
+    @r.get("/api/youtube/canli/{anahtar}/{parca}")
+    async def canli(anahtar: str, parca: str, u: str = ""):
+        with _kilit:
+            kayit = _akis.get(anahtar)
+        if not kayit or "canli" not in kayit or kayit["bitis"] < time.time():
+            raise HTTPException(404, "Yayın bulunamadı ya da süresi doldu")
+        if parca == "liste.m3u8":
+            return Response(kayit["canli"], media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-store"})
+        try:
+            url = base64.urlsafe_b64decode(u + "=" * (-len(u) % 4)).decode()
+        except ValueError:
+            raise HTTPException(400, "Geçersiz adres")
+        if not hmac.compare_digest(parca.rsplit(".", 1)[0].encode(), _imza(anahtar, url).encode()):
+            raise HTTPException(403, "Geçersiz adres")
+        if not _canli_host(url):
+            raise HTTPException(403, "Geçersiz adres")
+        istemci = httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=True)
+        try:
+            y = await istemci.send(istemci.build_request("GET", url), stream=True)
+            if y.status_code != 200:
+                raise HTTPException(502, "Yayın parçası alınamadı")
+            tur = y.headers.get("content-type", "")
+            if "mpegurl" in tur.lower() or urlparse(url).path.endswith(".m3u8"):
+                metin = (await y.aread()).decode("utf-8", "replace")
+                await istemci.aclose()
+                return Response(liste_cevir(metin, str(y.url), anahtar), media_type="application/vnd.apple.mpegurl",
+                                headers={"Cache-Control": "no-store"})
+        except httpx.HTTPError:
+            await istemci.aclose()
+            raise HTTPException(502, "Yayın parçası alınamadı")
+        except HTTPException:
+            await istemci.aclose()
+            raise
+
+        async def gonder():
+            try:
+                async for blok in y.aiter_bytes(128 * 1024):
+                    yield blok
+            finally:
+                await y.aclose()
+                await istemci.aclose()
+
+        return StreamingResponse(gonder(), media_type=tur or "video/mp2t", headers={"Cache-Control": "no-store"})
 
     @r.api_route("/api/youtube/akis/{anahtar}/{parca}", methods=["GET", "HEAD"])
     async def akis(anahtar: str, parca: str, request: Request):
         with _kilit:
             kayit = _akis.get(anahtar)
-        if not kayit or kayit["bitis"] < time.time() or parca not in ("v", "a"):
+        if not kayit or kayit["bitis"] < time.time() or parca not in ("v", "a") or "canli" in kayit:
             raise HTTPException(404, "Akış bulunamadı ya da süresi doldu")
         k = kayit[parca]
         if not k:

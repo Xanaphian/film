@@ -2,6 +2,7 @@
 
 mod pages;
 
+use crate::birlikte::{self, Oda};
 use crate::catalog::{self, Kind, Meta, Preview, Src, Target};
 use crate::downloads::{self, Downloads};
 use crate::local::Local;
@@ -74,6 +75,10 @@ enum Msg {
     WatchDone(Result<Outcome, String>),
     Library(Result<Vec<TbTorrent>, String>),
     KeyTest(Result<String, String>),
+    /// Birlikte izleme odası açıldı / açılamadı
+    OdaAcildi(Result<Arc<Oda>, String>),
+    /// naphian://izle/<kod> bağlantısına tıklandı
+    Davet(String),
     UpdateCheck(bool, Result<Option<Release>, String>),
     UpdateInstalled(Result<std::path::PathBuf, String>),
 }
@@ -127,6 +132,24 @@ struct Playback {
     entry: Option<Entry>,
     /// Gömülü oynatıcıya girdi iletimi (Windows)
     remote: Option<crate::player::Remote>,
+    /// Davetle izleniyor (üyelik gerekmez: giriş ekranından önce de açılır)
+    misafir: bool,
+}
+
+impl Playback {
+    fn new(label: impl Into<String>, status: &str, entry: Option<Entry>) -> Self {
+        Self {
+            label: label.into(),
+            status: status.into(),
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            entry,
+            remote: None,
+            misafir: false,
+        }
+    }
 }
 
 enum Action {
@@ -158,6 +181,9 @@ enum Action {
     ToggleAlt,
     OpenEntry(Entry),
     InstallUpdate,
+    /// Birlikte izlemeyi aç / kapat
+    Birlikte,
+    BirlikteKopyala,
 }
 
 pub struct App {
@@ -211,6 +237,9 @@ pub struct App {
     sports: crate::sports::Sports,
     /// Hesap, profil ve sosyal özellikler
     social: SocialUi,
+    /// Birlikte izleme: açık oda (varsa oynatılan her şey onunla eşitlenir)
+    oda: Option<Arc<Oda>>,
+    oda_aciliyor: bool,
 }
 
 fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, (u32, u32), egui::Context)> {
@@ -398,12 +427,20 @@ fn hover_ring(ui: &Ui, rect: Rect, radius: u8, strong: bool) {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, davet: Option<String>) -> Self {
         t::install(&cc.egui_ctx);
         let cfg = Config::load();
         crate::backend::set_base(&cfg);
         let (tx, rx) = channel();
         let img_tx = spawn_image_pool(tx.clone());
+        if let Some(k) = davet {
+            let _ = tx.send(Msg::Davet(k));
+        }
+        let (dtx, dctx) = (tx.clone(), cc.egui_ctx.clone());
+        birlikte::davet_bekle(move |k| {
+            let _ = dtx.send(Msg::Davet(k));
+            dctx.request_repaint();
+        });
         let page = Page::Home;
         tmdb::set_key(&cfg.tmdb_key);
         Self {
@@ -451,6 +488,8 @@ impl App {
             req_counter: 0,
             sports: Default::default(),
             social: SocialUi::default(),
+            oda: None,
+            oda_aciliyor: false,
         }
     }
 
@@ -542,39 +581,163 @@ impl App {
     }
 
     fn watch_youtube(&mut self, target: Target, video: crate::youtube::Video, ctx: &egui::Context) {
-        if self.playback.is_some() {
-            self.toast(ctx, "Zaten bir video hazırlanıyor", true);
-            return;
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
         let label = match (target.season, target.episode) {
             (Some(s), Some(e)) => format!("{} · S{s:02}E{e:02}", target.title),
             _ => target.title.clone(),
         };
-        self.playback = Some(Playback {
-            label: label.clone(),
-            status: "YouTube hazırlanıyor…".into(),
-            playing: false,
-            position: 0.0,
-            duration: 0.0,
-            cancel: cancel.clone(),
-            entry: None,
-            remote: None,
+        self.play_id(video.id, label, ctx);
+    }
+
+    /// YouTube'daki bir videoyu ya da canlı yayını oynatır.
+    fn play_id(&mut self, id: String, label: String, ctx: &egui::Context) {
+        let (cfg, baslik) = (self.cfg.clone(), label.clone());
+        self.oynat(Playback::new(label, "YouTube hazırlanıyor…", None), ctx, move |opts, cancel, emit| {
+            play::play_youtube(&cfg, &id, &baslik, opts, cancel, emit)
         });
-        let cfg = self.cfg.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let wid = self.wid;
+    }
+
+    /// Spor sayfasından: canlı yayın ya da maç kaydı
+    fn play_yayin(&mut self, y: crate::backend::Yayin, baslik: String, ctx: &egui::Context) {
+        match (y.yt, y.url) {
+            (Some(id), _) => self.play_id(id, baslik, ctx),
+            (None, Some(url)) => {
+                let (cfg, ad) = (self.cfg.clone(), baslik.clone());
+                self.oynat(Playback::new(baslik, "Canlı yayın açılıyor…", None), ctx, move |opts, cancel, emit| {
+                    play::play_canli(&cfg, &url, &ad, opts, cancel, emit)
+                });
+            }
+            _ => self.toast(ctx, "Yayının adresi yok", true),
+        }
+    }
+
+    /// Oynatma işini arka planda başlatır; olaylar Msg::Watch / Msg::WatchDone olarak gelir.
+    fn oynat<F>(&mut self, p: Playback, ctx: &egui::Context, is: F)
+    where
+        F: FnOnce(PlayOptions, Arc<AtomicBool>, Box<dyn Fn(Event)>) -> Result<Outcome, String> + Send + 'static,
+    {
+        if self.playback.is_some() {
+            self.toast(ctx, "Zaten bir video hazırlanıyor", true);
+            return;
+        }
+        let cancel = p.cancel.clone();
+        let oda = if p.misafir { None } else { self.acik_oda() };
+        self.playback = Some(p);
+        let opts = PlayOptions { wid: self.wid, oda, ..Default::default() };
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let etx = tx.clone();
-            let ectx = ctx.clone();
-            let res = play::play_youtube(&cfg, &video, &label, PlayOptions { wid, ..Default::default() }, cancel, move |e| {
+            let (etx, ectx) = (tx.clone(), ctx.clone());
+            let emit = Box::new(move |e| {
                 let _ = etx.send(Msg::Watch(e));
                 ectx.request_repaint();
             });
+            let res = is(opts, cancel, emit);
             let _ = tx.send(Msg::WatchDone(res));
             ctx.request_repaint();
         });
+    }
+
+    // ----- birlikte izleme
+
+    /// Açık oda (biten oda sayılmaz)
+    fn acik_oda(&self) -> Option<Arc<Oda>> {
+        self.oda.clone().filter(|o| !o.bitti())
+    }
+
+    /// "Birlikte izle": odayı açıp bağlantıyı kopyalar; açıksa kapatır.
+    fn birlikte_degistir(&mut self, ctx: &egui::Context) {
+        if let Some(o) = self.oda.take().filter(|o| !o.bitti()) {
+            o.kapat();
+            self.toast(ctx, "Birlikte izleme kapatıldı", false);
+            return;
+        }
+        if std::mem::replace(&mut self.oda_aciliyor, true) {
+            return;
+        }
+        let ad = self.social.profile_name().unwrap_or_else(|| crate::backend::session().username);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let c = ctx.clone();
+            let _ = tx.send(Msg::OdaAcildi(Oda::ac(&ad, move || c.request_repaint())));
+            ctx.request_repaint();
+        });
+    }
+
+    fn davet_kopyala(&mut self, ctx: &egui::Context) {
+        let Some(o) = self.acik_oda() else { return };
+        ctx.copy_text(o.baglanti());
+        self.toast(ctx, "Bağlantı kopyalandı. Arkadaşına gönder, sonra İzle'ye bas.", false);
+    }
+
+    /// Davet bağlantısına tıklandı: üyelik ve giriş beklenmeden açılır.
+    fn davete_katil(&mut self, kod: String, ctx: &egui::Context) {
+        if self.playback.is_some() {
+            self.toast(ctx, "Davete katılmak için önce açık videoyu kapat", true);
+            return;
+        }
+        if self.acik_oda().is_some_and(|o| o.kod == kod) {
+            self.toast(ctx, "Bu daveti sen açtın. İzle'ye basınca herkeste başlar.", false);
+            return;
+        }
+        let cfg = self.cfg.clone();
+        let ad = self.social.profile_name().unwrap_or_else(|| "Misafir".into());
+        let p = Playback { misafir: true, ..Playback::new("Birlikte izle", "Davete bağlanılıyor…", None) };
+        let c = ctx.clone();
+        self.oynat(p, ctx, move |opts, cancel, emit| {
+            let oda = Oda::katil(&kod, &ad, move || c.request_repaint())?;
+            let r = play::misafir(&cfg, &oda, opts.wid, cancel, emit);
+            oda.kapat();
+            r
+        });
+    }
+
+    /// İzle'nin yanındaki "Birlikte izle" düğmesi
+    fn birlikte_dugmesi(&self, ui: &mut Ui, acts: &mut Vec<Action>, kucuk: bool) {
+        let acik = self.acik_oda().is_some();
+        let yazi = match (acik, self.oda_aciliyor) {
+            (true, _) => "Birlikte izleme açık",
+            (_, true) => "Bağlantı hazırlanıyor…",
+            _ => "Birlikte izle",
+        };
+        let r = if kucuk { t::pill_small(ui, yazi, acik) } else { t::pill(ui, yazi, acik) };
+        let ipucu = if acik { "Kapatmak için tıkla" } else { "Bağlantıyı kopyalar; açan kişi seninle aynı anda izler" };
+        if r.on_hover_text(ipucu).clicked() {
+            acts.push(Action::Birlikte);
+        }
+    }
+
+    /// Açık odanın durumu: kimler bekliyor, bağlantıyı yeniden kopyala
+    fn birlikte_satiri(&self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let Some(o) = self.acik_oda() else { return };
+        let kisiler = o.durum().map(|d| d.kisiler).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let s = if kisiler.is_empty() {
+                "Bağlantıyı gönder, sonra İzle'ye bas. Biriniz durdurunca ikinizde de durur.".to_string()
+            } else {
+                format!("Odada: {}", clip(&kisiler.join(", "), 80))
+            };
+            ui.label(RichText::new(s).font(t::f(13.0)).color(t::TEXT_DIM));
+            if t::pill_small(ui, "Bağlantıyı kopyala", false).clicked() {
+                acts.push(Action::BirlikteKopyala);
+            }
+        });
+    }
+
+    /// En iyi sürüm. Birlikte izlerken tarayıcıların da açabildiği (1080p, H.264)
+    /// sürüm öne alınır: yoksa misafire sunucuda çevirmek gerekir.
+    fn en_iyi_kaynak(&self, list: &[Source]) -> Option<Source> {
+        let cfg = &self.cfg;
+        let uygun = |s: &Source| cfg.quality_ok(&s.tags);
+        if self.acik_oda().is_some() {
+            let kolay = |s: &Source| {
+                !["4K", "1440p", "HEVC", "AV1", "HDR", "HDR10+", "Dolby Vision", "CAM"].iter().any(|x| s.tags.contains(x))
+            };
+            let l: Vec<Source> = list.iter().filter(|s| s.cached && uygun(s) && kolay(s)).cloned().collect();
+            if let Some(s) = sources::best(&l, |_| true, true) {
+                return Some(s.clone());
+            }
+        }
+        sources::best(list, uygun, cfg.only_cached).cloned()
     }
 
     fn find_sources(&mut self, target: Target, autoplay: bool, ctx: &egui::Context) {
@@ -587,9 +750,7 @@ impl App {
         }
         // aynı hedefin kaynakları zaten varsa hemen oynat
         if autoplay && d.target_key == key && !d.sources.is_empty() {
-            let cfg = self.cfg.clone();
-            let list = self.usable_sources();
-            if let Some(s) = sources::best(&list, |s| cfg.quality_ok(&s.tags), cfg.only_cached).cloned() {
+            if let Some(s) = self.en_iyi_kaynak(&self.usable_sources()) {
                 self.watch_with_history(target, s, ctx);
                 return;
             }
@@ -709,42 +870,15 @@ impl App {
         let start = if self.cfg.resume { start } else { None };
         let entry_meta = entry.clone();
         target.turkish |= self.detail_turkish();
-        if self.playback.is_some() {
-            self.toast(ctx, "Zaten bir video hazırlanıyor", true);
-            return;
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
         let label = match (target.season, target.episode) {
             (Some(s), Some(e)) => format!("{} · S{s:02}E{e:02}", target.title),
             _ => target.title.clone(),
         };
-        self.playback = Some(Playback {
-            label,
-            status: "Hazırlanıyor…".into(),
-            playing: false,
-            position: 0.0,
-            duration: 0.0,
-            cancel: cancel.clone(),
-            entry: Some(entry),
-            remote: None,
-        });
         let bolum = target.season.zip(target.episode);
         let bolumler = bolum.map(|_| self.bolum_listesi(&entry_meta));
-        let tb = self.tb();
-        let cfg = self.cfg.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let wid = self.wid;
-        std::thread::spawn(move || {
-            let etx = tx.clone();
-            let ectx = ctx.clone();
-            let opts = PlayOptions { wid, start, bolumler, bolum };
-            let res = play::watch(&tb, &cfg, &target, &source, opts, cancel, move |e| {
-                let _ = etx.send(Msg::Watch(e));
-                ectx.request_repaint();
-            });
-            let _ = tx.send(Msg::WatchDone(res));
-            ctx.request_repaint();
+        let (tb, cfg) = (self.tb(), self.cfg.clone());
+        self.oynat(Playback::new(label, "Hazırlanıyor…", Some(entry)), ctx, move |opts, cancel, emit| {
+            play::watch(&tb, &cfg, &target, &source, PlayOptions { start, bolumler, bolum, ..opts }, cancel, emit)
         });
     }
 
@@ -774,34 +908,9 @@ impl App {
     }
 
     fn play_library_file(&mut self, torrent_id: i64, file: TbFile, ctx: &egui::Context) {
-        if self.playback.is_some() {
-            return;
-        }
-        let tb = self.tb();
-        let cfg = self.cfg.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.playback = Some(Playback {
-            label: file.short_name.clone(),
-            status: "Akış linki alınıyor…".into(),
-            playing: false,
-            position: 0.0,
-            duration: 0.0,
-            cancel: cancel.clone(),
-            entry: None,
-            remote: None,
-        });
-        let wid = self.wid;
-        std::thread::spawn(move || {
-            let etx = tx.clone();
-            let ectx = ctx.clone();
-            let res = play::play_file(&tb, &cfg, torrent_id, &file, PlayOptions { wid, ..Default::default() }, cancel, move |e| {
-                let _ = etx.send(Msg::Watch(e));
-                ectx.request_repaint();
-            });
-            let _ = tx.send(Msg::WatchDone(res));
-            ctx.request_repaint();
+        let (tb, cfg) = (self.tb(), self.cfg.clone());
+        self.oynat(Playback::new(file.short_name.clone(), "Akış linki alınıyor…", None), ctx, move |opts, cancel, emit| {
+            play::play_file(&tb, &cfg, torrent_id, &file, opts, cancel, emit)
         });
     }
 
@@ -964,12 +1073,10 @@ impl App {
                             d.warnings = warn;
                         }
                         let usable = self.usable_sources();
-                        let only_cached = self.cfg.only_cached;
-                        let cfg = self.cfg.clone();
+                        let pick = self.en_iyi_kaynak(&usable);
                         let d = self.detail.as_mut().unwrap();
                         if d.autoplay {
                             d.autoplay = false;
-                            let pick = sources::best(&usable, |s| cfg.quality_ok(&s.tags), only_cached).cloned();
                             match (d.target.clone(), pick) {
                                 (Some(t), Some(s)) => auto = Some((t, s)),
                                 (Some(t), None) if !d.yt.is_empty() || d.yt_loading => yt_auto = Some(t),
@@ -1026,6 +1133,19 @@ impl App {
                                     e.duration = dur;
                                     e.updated = history::now();
                                 }
+                            }
+                            Event::Baslik(b) => {
+                                if !b.is_empty() {
+                                    p.label = b;
+                                }
+                            }
+                            Event::Bekle(s) => {
+                                // oynatıcı kapandı: siyah ekran yerine bekleme kartı
+                                p.playing = false;
+                                p.remote = None;
+                                p.position = 0.0;
+                                p.duration = 0.0;
+                                p.status = s;
                             }
                             Event::Fullscreen(on) => {
                                 // oynatıcının tam ekranından çıkınca uygulamanın kendi
@@ -1092,6 +1212,17 @@ impl App {
                         Err(e) => format!("Hata: {e}"),
                     });
                 }
+                Msg::OdaAcildi(res) => {
+                    self.oda_aciliyor = false;
+                    match res {
+                        Ok(o) => {
+                            self.oda = Some(o);
+                            self.davet_kopyala(ctx);
+                        }
+                        Err(e) => self.toast(ctx, e, true),
+                    }
+                }
+                Msg::Davet(kod) => self.davete_katil(kod, ctx),
                 Msg::UpdateCheck(manual, res) => match res {
                     Ok(Some(rel)) => {
                         self.update_msg = None;
@@ -1235,6 +1366,8 @@ impl App {
                     }
                 }
                 Action::InstallUpdate => self.install_update(ctx),
+                Action::Birlikte => self.birlikte_degistir(ctx),
+                Action::BirlikteKopyala => self.davet_kopyala(ctx),
             }
         }
     }
@@ -2015,8 +2148,17 @@ impl eframe::App for App {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(egui::Color32::BLACK)).show(ui, |_| {});
             return;
         }
+        // Davetle izleyen üye olmak zorunda değil: giriş ekranından önce
+        if self.playback.as_ref().is_some_and(|p| p.misafir) {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t::BG)).show(ui, |_| {});
+            self.overlays(&ctx);
+            edge_resize(&ctx);
+            return;
+        }
         // Giriş şifresi, hesap ve profil seçimi tamamlanmadan ana arayüz açılmaz
         if !self.with_social(|s, app| s.gate(ui, app)) {
+            // (davetten dönen misafire "birlikte izleme bitti" bildirimi burada da görünsün)
+            self.overlays(&ctx);
             edge_resize(&ctx);
             return;
         }
@@ -2054,8 +2196,29 @@ impl eframe::App for App {
                         Page::Library => self.library_view(ui, &mut acts),
                         Page::Sports => {
                             let mut sports = std::mem::take(&mut self.sports);
-                            sports.ui(ui, &mut |u| self.texture(u, (128, 128), &ctx));
+                            let mut oda_acts = Vec::new();
+                            let istekler = {
+                                // iki kapanış da App'i kullanıyor: düğmenin durumu önceden alınır
+                                let app = std::cell::RefCell::new(&mut *self);
+                                sports.ui(ui, &mut |u| app.borrow_mut().texture(u, (128, 128), &ctx), &mut |ui| {
+                                    app.borrow().birlikte_dugmesi(ui, &mut oda_acts, true);
+                                    if app.borrow().acik_oda().is_some() && t::pill_small(ui, "Bağlantıyı kopyala", false).clicked() {
+                                        oda_acts.push(Action::BirlikteKopyala);
+                                    }
+                                })
+                            };
                             self.sports = sports;
+                            acts.append(&mut oda_acts);
+                            for i in istekler {
+                                match i {
+                                    crate::sports::Istek::Oynat(y, b) => self.play_yayin(y, b, &ctx),
+                                    crate::sports::Istek::Sayfa(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
+                                    crate::sports::Istek::Mesaj(m, hata) => {
+                                        self.last_link = None;
+                                        self.toast(&ctx, m, hata);
+                                    }
+                                }
+                            }
                         }
                         Page::Settings => self.settings_view(ui),
                         Page::Person(_) => self.person_view(ui, &mut acts),

@@ -284,6 +284,11 @@ impl Default for SocialUi {
 }
 
 impl SocialUi {
+    /// Birlikte izlerken karşı tarafın göreceği ad
+    pub fn profile_name(&self) -> Option<String> {
+        self.profile.as_ref().map(|p| p.name.clone()).filter(|n| !n.trim().is_empty())
+    }
+
     pub fn profile_id(&self) -> i64 {
         self.profile.as_ref().map(|p| p.id).unwrap_or(0)
     }

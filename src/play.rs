@@ -1,6 +1,7 @@
 //! "İzle" akışı: TorBox'a ekle → hazır olmasını bekle → doğru dosyayı seç →
 //! akış linkini al → altyazıları indir → oynatıcıyı aç.
 
+use crate::birlikte::{self, Oda, Oynatma};
 use crate::catalog::Target;
 use crate::config::Config;
 use crate::sources::Source;
@@ -80,6 +81,10 @@ pub enum Event {
     Fullscreen(bool),
     /// Oynatırken altyazı boyutu / konumu değiştirildi: (sub-scale, alttan yükseklik %)
     SubLook(f32, u8),
+    /// Birlikte izlemede açılan videonun adı
+    Baslik(String),
+    /// Oynatıcı kapandı ama odada beklemeye devam ediliyor
+    Bekle(String),
 }
 
 pub struct Outcome {
@@ -104,6 +109,13 @@ pub struct PlayOptions {
     /// Dizide: bölüm listesi ve oynatılan bölüm (sezon, bölüm)
     pub bolumler: Option<Bolumler>,
     pub bolum: Option<(u32, u32)>,
+    /// Birlikte izleme odası (açıksa oynatma odadakilerle eşitlenir)
+    pub oda: Option<Arc<Oda>>,
+    /// Ayrı ses akışı (YouTube) ve canlı yayın mı: odaya bildirilir
+    pub ses: Option<String>,
+    pub canli: bool,
+    /// Davetle izlerken odadaki videonun numarası
+    pub medya_no: Option<i64>,
 }
 
 /// Oynatıcıya verilecek bölüm listesi: {"cur":[s,e],"list":[[s,e,"ad"],…]}
@@ -260,7 +272,12 @@ fn run_player(
         langs: &cfg.sub_langs,
         start: opts.start,
         wid: if cfg.embed_player { opts.wid } else { None },
-        extra: cfg.mpv_args().into_iter().chain(extra).collect(),
+        extra: cfg
+            .mpv_args()
+            .into_iter()
+            .chain(extra)
+            .chain(opts.canli.then(|| "--script-opts-append=torbank-canli=1".to_string()))
+            .collect(),
     };
     let mut run = match crate::player::play(&cfg.player, &req) {
         Ok(r) => r,
@@ -293,6 +310,28 @@ fn run_player(
             start_sub_sync(ipc.clone(), url.to_string(), hint, subs.to_vec(), opts.start.unwrap_or(0.0), esitleme_dur.clone());
         }
     }
+
+    let oda_dur = Arc::new(AtomicBool::new(false));
+    let oda_is = match (&opts.oda, &run.ipc) {
+        (Some(oda), Some(ipc)) => {
+            let o = Oynatma {
+                ipc: ipc.clone(),
+                baslik: title.to_string(),
+                url: url.to_string(),
+                ses: opts.ses.clone(),
+                canli: opts.canli,
+                altyazilar: subs.to_vec(),
+                medya_no: opts.medya_no,
+            };
+            let (oda, dur) = (oda.clone(), oda_dur.clone());
+            Some(std::thread::spawn(move || birlikte::esle(&oda, &o, &dur)))
+        }
+        (Some(_), None) => {
+            emit(Event::Status("Birlikte izleme yalnız mpv oynatıcıyla çalışır".into()));
+            None
+        }
+        _ => None,
+    };
 
     let (mut pos, mut dur) = (None, None);
     let mut fs = false;
@@ -406,6 +445,14 @@ fn run_player(
         std::thread::sleep(Duration::from_millis(250));
     }
     esitleme_dur.store(true, Ordering::Relaxed);
+    oda_dur.store(true, Ordering::Relaxed);
+    if let (Some(is), Some(oda)) = (oda_is, opts.oda.clone()) {
+        // misafirler beklemeye geçsin; uygulama bunun için beklemesin
+        std::thread::spawn(move || {
+            let _ = is.join();
+            birlikte::ara_ver(&oda);
+        });
+    }
     if fs {
         emit(Event::Fullscreen(false));
     }
@@ -741,23 +788,82 @@ fn start_ai_translation(backend: String, ipc: String, subs: Vec<std::path::PathB
     });
 }
 
-/// YouTube'daki resmi yayını oynat (Türk yapımları için).
+/// YouTube'daki resmi yayını oynat (Türk yapımları, maç kayıtları, canlı yayınlar).
 pub fn play_youtube(
     cfg: &Config,
-    video: &crate::youtube::Video,
+    id: &str,
     title: &str,
-    opts: PlayOptions,
+    mut opts: PlayOptions,
     cancel: Arc<AtomicBool>,
     emit: impl Fn(Event),
 ) -> Result<Outcome, String> {
     emit(Event::Status("YouTube hazırlanıyor…".into()));
     // yt-dlp sunucuda çalışır; görüntü ve ses sunucudan akar
-    let (url, audio) = crate::backend::youtube_prepare(&video.id)?;
+    let y = crate::backend::youtube_prepare(id)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("İptal edildi".into());
+    }
     let mut extra = vec!["--ytdl=no".to_string(), "--alang=tr,tur".to_string()];
-    if let Some(a) = audio {
+    if let Some(a) = &y.ses {
         extra.push(format!("--audio-files-append={a}"));
     }
-    run_player(cfg, &url, title, &[], opts, cancel, &emit, "YouTube".into(), None, extra, false, None)
+    opts.ses = y.ses;
+    opts.canli = y.canli;
+    run_player(cfg, &y.video, title, &[], opts, cancel, &emit, "YouTube".into(), None, extra, false, None)
+}
+
+/// Resmi kanalın herkese açık canlı yayınını oynat (TRT).
+pub fn play_canli(cfg: &Config, url: &str, title: &str, opts: PlayOptions, cancel: Arc<AtomicBool>, emit: impl Fn(Event)) -> Result<Outcome, String> {
+    let opts = PlayOptions { canli: true, start: None, ..opts };
+    run_player(cfg, url, title, &[], opts, cancel, &emit, "Canlı yayın".into(), None, vec!["--ytdl=no".into()], false, None)
+}
+
+/// Davetle izleme: odada ne oynarsa onu ortak zamandan açar. Video bitince ya da
+/// değişince sıradakini bekler; kullanıcı oynatıcıyı kapatınca odadan çıkar.
+pub fn misafir(cfg: &Config, oda: &Arc<Oda>, wid: Option<i64>, cancel: Arc<AtomicBool>, emit: impl Fn(Event)) -> Result<Outcome, String> {
+    let mut izlenen = -1;
+    let mut bekliyor = false;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Birlikte izlemeden çıkıldı".into());
+        }
+        if oda.bitti() {
+            return Err("Birlikte izleme bitti".into());
+        }
+        let d = oda.durum().ok_or("Davet okunamadı")?;
+        let Some(m) = d.medya.clone().filter(|_| d.medya_no != izlenen) else {
+            if !bekliyor {
+                bekliyor = true;
+                emit(Event::Bekle(format!("{} bir şey açınca burada başlayacak", d.sahip)));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        };
+        bekliyor = false;
+        izlenen = d.medya_no;
+        emit(Event::Baslik(d.baslik.clone()));
+        let mut extra = vec!["--ytdl=no".to_string()];
+        match &m.ses {
+            Some(a) => extra.push(format!("--audio-files-append={}", crate::backend::abs_url(a))),
+            None if !m.canli => extra.push(format!("--aid={}", m.ses_iz + 1)),
+            None => {}
+        }
+        if !m.canli {
+            extra.push(format!("--start={:.2}", d.simdi()));
+        }
+        if !d.oynuyor {
+            extra.push("--pause".into());
+        }
+        let opts = PlayOptions { wid, oda: Some(oda.clone()), canli: m.canli, medya_no: Some(d.medya_no), ..Default::default() };
+        let url = crate::backend::abs_url(&m.url);
+        let o = run_player(cfg, &url, &d.baslik, &[], opts, cancel.clone(), &emit, format!("{} ile birlikte", d.sahip), None, extra, false, None)?;
+        // video hâlâ oynarken kapatan kullanıcıdır; sona gelindiyse sıradaki beklenir
+        let ayni = oda.durum().is_some_and(|x| x.medya_no == izlenen && x.medya.is_some());
+        let sonda = o.position.zip(o.duration).is_some_and(|(p, d)| p > d - 15.0);
+        if o.player.is_none() || (ayni && !sonda) {
+            return Ok(o);
+        }
+    }
 }
 
 /// Kütüphaneden doğrudan bir dosyayı oynat.

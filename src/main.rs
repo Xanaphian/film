@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod birlikte;
 mod social;
 mod catalog;
 mod config;
@@ -32,6 +33,14 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // naphian://izle/<kod> bağlantısıyla açıldık: uygulama zaten açıksa davet ona gider
+    let davet = std::env::args().nth(1).and_then(|a| birlikte::davet_kodu(&a));
+    if let Some(k) = &davet {
+        if birlikte::acik_olana_ver(&format!("naphian://izle/{k}")) {
+            return Ok(());
+        }
+    }
+    birlikte::baglantiyi_kaydet();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Watch Naphian")
@@ -49,5 +58,5 @@ fn main() -> eframe::Result<()> {
         persist_window: false,
         ..Default::default()
     };
-    eframe::run_native("torbank", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("torbank", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, davet)))))
 }

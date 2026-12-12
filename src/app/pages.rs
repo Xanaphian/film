@@ -273,7 +273,8 @@ impl App {
             self.toast(ctx, "Dosya bulunamadı", true);
             return;
         };
-        if self.playback.is_some() {
+        if self.acik_oda().is_some() {
+            self.toast(ctx, "İndirilen dosya birlikte izlenemez. Filmin sayfasındaki İzle'yi kullan.", true);
             return;
         }
         let prev = self.history.iter().find(|e| e.key == it.key).cloned();
@@ -297,32 +298,9 @@ impl App {
             updated: history::now(),
         };
         let start = (self.cfg.resume && !entry.finished() && entry.position > 0.0).then_some(entry.position);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.playback = Some(Playback {
-            label: it.label(),
-            status: "Açılıyor…".into(),
-            playing: false,
-            position: 0.0,
-            duration: 0.0,
-            cancel: cancel.clone(),
-            entry: Some(entry),
-            remote: None,
-        });
-        let cfg = self.cfg.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let wid = self.wid;
-        let title = it.label();
-        let subs = it.subs.clone();
-        std::thread::spawn(move || {
-            let etx = tx.clone();
-            let ectx = ctx.clone();
-            let res = play::play_local(&cfg, &path, &title, &subs, PlayOptions { wid, start, ..Default::default() }, cancel, move |e| {
-                let _ = etx.send(Msg::Watch(e));
-                ectx.request_repaint();
-            });
-            let _ = tx.send(Msg::WatchDone(res));
-            ctx.request_repaint();
+        let (cfg, title, subs) = (self.cfg.clone(), it.label(), it.subs.clone());
+        self.oynat(Playback::new(it.label(), "Açılıyor…", Some(entry)), ctx, move |opts, cancel, emit| {
+            play::play_local(&cfg, &path, &title, &subs, PlayOptions { start, ..opts }, cancel, emit)
         });
     }
 
@@ -1073,14 +1051,13 @@ impl App {
         let Some(target) = target else { return };
         let loading = d.sources_loading;
         let only_cached = self.cfg.only_cached;
-        let cfg = self.cfg.clone();
         let yt = d.yt.clone();
         let yt_loading = d.yt_loading;
         let turkish = self.detail_turkish();
         let sources = self.usable_sources();
         let alt_open = d.alt_open;
         let warnings = d.warnings.clone();
-        let best = sources::best(&sources, |s| cfg.quality_ok(&s.tags), only_cached).cloned();
+        let best = self.en_iyi_kaynak(&sources);
         let alts: Vec<Source> = sources::alternatives(&sources, best.as_ref(), only_cached, 4).into_iter().cloned().collect();
         let ep_label = match (target.season, target.episode, &target.kitsu) {
             (_, _, Some((_, e))) if !m.episodes.is_empty() => format!(" · {e}. bölüm"),
@@ -1099,6 +1076,7 @@ impl App {
                     _ => acts.push(Action::FindSources(target.clone(), true)),
                 }
             }
+            self.birlikte_dugmesi(ui, acts, false);
             if let Some(k) = &trailer {
                 if t::pill(ui, "Fragman", false).on_hover_text("YouTube'da açılır").clicked() {
                     acts.push(Action::Trailer(k.clone()));
@@ -1125,6 +1103,10 @@ impl App {
             }
         });
         ui.add_space(10.0);
+        if self.acik_oda().is_some() {
+            self.birlikte_satiri(ui, acts);
+            ui.add_space(8.0);
+        }
 
         // En iyi sürüm kartı: boyut yok, sadece ne izleneceği
         ui.horizontal(|ui| {
