@@ -278,6 +278,7 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
     <span class="sag">
     <span class="dug odug" data-o="alt" id="altBtn">Altyazı: Türkçe</span>
     <span class="dug odug" data-o="ayar"><i data-ik="yazi"></i>Ayarla</span>
+    <span class="dug odug" data-o="kalite" id="kaliteBtn" style="display:none">Görüntü: Tam</span>
     <span class="dug odug" data-o="kaynak"><i data-ik="degis"></i>Başka kopya</span>
     <span class="dug odug" data-o="bolum" id="bolumBtn" style="display:none"><i data-ik="ileri"></i>Sonraki bölüm</span>
     <span class="dug odug" data-o="geri"><i data-ik="kapat"></i>Çık</span>
@@ -1482,7 +1483,8 @@ function oynatHazir(s, zorla) {
 
 // Film normalde doğrudan depodan gelir. O yol bu evde tıkanıyorsa aynı video bizim sunucunun
 // üzerinden açılır; televizyon bunu birkaç gün hatırlar, sonraki film baştan o yoldan gelir.
-var AKTAR_SURE = 3 * 86400000;
+// O da yetmezse (evin bağlantısı zayıf) görüntü küçültülür: aynı film 480p, çok daha az veriyle.
+var AKTAR_SURE = 3 * 86400000, HAFIF_SURE = 12 * 3600000;
 function depoMu(u) { return /^https:\/\/[^\/]+\.(tb-cdn\.st|torbox\.app)\//.test(u || ''); }
 function yolAl(s, taze) {
   if (!depoMu(s.url)) return Promise.resolve(s.url);
@@ -1490,6 +1492,11 @@ function yolAl(s, taze) {
   // depo adresinin ömrü birkaç saat: takılan video yeni adresle açılır
   if (taze && s.id != null) once = cekirdek('torbox/stream_link', { torrent_id: s.id, file_id: s.dosya.id }, 8000).then(function (u) { if (depoMu(u)) s.url = u; }, function () {});
   return once.then(function () {
+    if (!iz || !iz.hafif) return;
+    var i0 = iz;
+    return istek('POST', '/api/tv/hafif', { url: s.url }, 30000).then(function (r) { return r.yol; }, function () { i0.hafif = false; i0.hafifYok = Date.now(); });
+  }).then(function (hafifYol) {
+    if (hafifYol) return hafifYol;
     if (!iz || !iz.aktar) return s.url;
     return istek('POST', '/api/tv/aktarma', { url: s.url }, 8000).then(function (r) { return r.yol; }, function () { return s.url; });
   });
@@ -1497,7 +1504,8 @@ function yolAl(s, taze) {
 // t: açılacağı saniye (null: iz.o.baslangic ne diyorsa)
 function videoAc(t, taze) {
   var i0 = iz, s = iz.s, no = iz.acNo = (iz.acNo || 0) + 1;
-  if (iz.aktar == null) iz.aktar = (oturum.aktar || 0) > Date.now();
+  if (iz.aktar == null) { iz.aktar = (oturum.aktar || 0) > Date.now(); iz.hafif = (oturum.hafif || 0) > Date.now(); }
+  kaliteYaz();
   if (t != null) { iz.o.baslangic = t + 5; iz.basa = false; iz.varis = null; }
   // video, ses dili denetlenene kadar (en çok 20 sn) başlamaz
   iz.bek = { meta: false, bas: false };
@@ -1507,6 +1515,7 @@ function videoAc(t, taze) {
     if (iz !== i0 || iz.s !== s || iz.acNo !== no || simdiki !== 'oynat') return;
     v.src = u;
     v.load();
+    kaliteYaz();
     iz.acAn = Date.now();
     iz.bekZaman = setTimeout(function () { if (iz === i0 && iz.acNo === no && iz.bek && v.readyState > 0) { iz.bek.meta = true; baslamaDene(); } }, 20000);
   });
@@ -1514,22 +1523,44 @@ function videoAc(t, taze) {
 // Takılan videoyu kaldığı yerden yeniden açar: ilkinde sunucu yoluna geçer, sonra yollar sırayla denenir
 function kurtar(neden) {
   if (!iz || !iz.s || simdiki !== 'oynat') return;
-  var depo = depoMu(iz.s.url), yol = iz.aktar && depo ? 'sunucu' : 'dogrudan';
+  var depo = depoMu(iz.s.url), yol = !depo ? 'dogrudan' : iz.hafif ? 'hafif' : iz.aktar ? 'sunucu' : 'dogrudan';
   var t = iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, tampon = 0;
   try { for (var i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 1) tampon = Math.max(0, v.buffered.end(i) - v.currentTime); } catch (e) {}
   olcumYolla('donma ' + neden + ' yol=' + yol + ' n=' + bekci.acilis + ' sn=' + Math.round(t) + ' hazir=' + v.readyState + ' ag=' + v.networkState + ' tampon=' + Math.round(tampon));
   bekci.acilis++; bekci.sonAc = Date.now(); bekci.yer = -1; bekci.n = 0;
-  if (depo && !iz.aktar) {
+  // sayfa açıkken yeni sürüm çıkmış olabilir: video zaten açılmıyorsa sayfa yenilenir
+  if (bekci.acilis === 2) surumBak();
+  if (bekci.acilis > 4 && yeniSurum) { location.reload(); return; }
+  if (depo && !iz.aktar && !iz.hafif) {
     iz.aktar = true;
     oturum.aktar = Date.now() + AKTAR_SURE; oturumKaydet();
     bildir('Bağlantı takıldı, video başka yoldan açılıyor…', 20000);
     hizOlc(iz.s);
+  } else if (depo && !iz.hafif && !iz.hafifOlmaz && !(iz.hafifYok > Date.now() - 60000)) {
+    iz.hafif = true;
+    oturum.hafif = Date.now() + HAFIF_SURE; oturumKaydet();
+    bildir('Bağlantı zayıf, görüntü hafifletiliyor…', 30000);
   } else {
-    if (depo && bekci.acilis % 3 === 0) iz.aktar = false;
-    if (bekci.acilis === 2) t += 4;   // televizyon o karede takılmış olabilir
+    if (iz.hafif && bekci.acilis % 4 === 0) iz.hafif = false;
+    if (bekci.acilis === 3) t += 4;   // televizyon o karede takılmış olabilir
     bildir(bekci.acilis > 3 ? 'İnternet bağlantısı çok yavaş, yeniden deneniyor…' : 'Video durdu, kaldığı yerden yeniden açılıyor…', 20000);
   }
   videoAc(t, true);
+}
+function kaliteYaz() {
+  var d = $('kaliteBtn');
+  d.style.display = iz && iz.s && depoMu(iz.s.url) && !iz.hafifOlmaz ? '' : 'none';
+  d.textContent = 'Görüntü: ' + (iz && iz.hafif ? 'Hafif' : 'Tam');
+}
+function kaliteDegis() {
+  if (!iz || !iz.s || !iz.bek) return;
+  var t = iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : sarma ? sarma.t : v.currentTime || 0;
+  sarmaBirak();
+  iz.hafif = !iz.hafif; iz.hafifYok = 0;
+  oturum.hafif = iz.hafif ? Date.now() + HAFIF_SURE : 0; oturumKaydet();
+  bildir(iz.hafif ? 'Görüntü hafifletiliyor…' : 'Tam kalite açılıyor…', 20000);
+  bekci.yer = -1;
+  videoAc(t, false);
 }
 // Depo yolunun bu evdeki hızı bir kez ölçülür (donmanın nedeni kayıtta görünsün)
 function hizOlc(s) {
@@ -1606,7 +1637,7 @@ function baslamaDene() {
   bildirGizle();
   try { var p = v.play(); if (p && p.catch) p.catch(function (e) { if (e && e.name === 'NotAllowedError') { bildir('Başlatmak için OK tuşuna bas', 15000); kontrolGoster(true); odakla($('durBtn')); } }); } catch (e) {}
 }
-v.addEventListener('playing', function () { if (iz) iz.oynadi = iz.s; bildirGizle(); durDugmesi(); varisDene(); });
+v.addEventListener('playing', function () { if (iz) { iz.oynadi = iz.s; if (iz.hafif) iz.hafifOynadi = true; } bildirGizle(); durDugmesi(); varisDene(); });
 v.addEventListener('pause', function () { durDugmesi(); kontrolGoster(true); kaydet(true); });
 v.addEventListener('waiting', function () { if (simdiki === 'oynat') bildir('Yükleniyor…', 60000); });
 // ---- donma bekçisi: video kendi kendine ilerlemiyorsa kaldığı yerden yeniden açılır,
@@ -1615,7 +1646,7 @@ var bekci = { yer: -1, an: 0, n: 0, ilk: 0, sayildi: false };
 setInterval(function () {
   var simdi = Date.now();
   // dosyanın başı bile gelmedi
-  if (iz && iz.s && simdiki === 'oynat' && iz.acAn && !v.readyState && !v.error && simdi - iz.acAn > (depoMu(iz.s.url) && !iz.aktar ? 15000 : 30000)) {
+  if (iz && iz.s && simdiki === 'oynat' && iz.acAn && !v.readyState && !v.error && simdi - iz.acAn > (!depoMu(iz.s.url) || iz.hafif ? 40000 : iz.aktar ? 25000 : 15000)) {
     if (bekci.s !== iz.s) { bekci.s = iz.s; bekci.acilis = 0; }
     if (bekci.acilis >= 4 && iz.oynadi !== iz.s) return sonrakiKaynak('Bu kopya açılmadı, başka kopya deneniyor…');
     return kurtar('acilis');
@@ -1633,10 +1664,10 @@ setInterval(function () {
     if (!bekci.n || simdi - bekci.ilk > 300000) { bekci.n = 0; bekci.ilk = simdi; }
     bekci.n++;
     iz.donma = (iz.donma || 0) + 1;
-    if (bekci.n === 3 && depoMu(iz.s.url) && !iz.aktar) return kurtar('sik');
+    if (bekci.n === 3 && depoMu(iz.s.url) && !iz.hafif && !iz.hafifOlmaz) return kurtar('sik');
     if (bekci.n === 3 && !iz.resmi) { bildir('Bu kopya bağlantıya ağır geliyor. Çubuktaki "Başka kopya" ile değiştirebilirsin', 9000); bekci.n = 0; }
   }
-  if (gecen > (depoMu(iz.s.url) && !iz.aktar && !bekci.acilis ? 10000 : bekci.acilis < 3 ? 25000 : 45000)) kurtar('durdu');
+  if (gecen > (depoMu(iz.s.url) && !iz.hafif && bekci.acilis < 2 ? (iz.aktar ? 15000 : 10000) : bekci.acilis < 4 ? 25000 : 45000)) kurtar('durdu');
 }, 1000);
 // oynatma bitince televizyonun videoyu ne kadar akıcı çizdiği kaydedilir (yapım bilgisi gitmez)
 function oynatmaOlcumu() {
@@ -1645,6 +1676,12 @@ function oynatmaOlcumu() {
 }
 v.addEventListener('error', function () {
   if (!iz || simdiki !== 'oynat' || !v.getAttribute('src')) return;
+  // televizyon hafif yayını (HLS) açamadı: aynı video tam kaliteyle
+  if (iz.hafif && !iz.hafifOynadi && v.error && v.error.code !== 2) {
+    iz.hafif = false; iz.hafifOlmaz = true; oturum.hafif = 0; oturumKaydet();
+    olcumYolla('hafif acilmadi kod=' + v.error.code);
+    return videoAc(iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, false);
+  }
   // oynamış bir kopya ya da ağ hatası: televizyon açamıyor değil, bağlantı kopmuştur
   if ((iz.oynadi === iz.s || (v.error && v.error.code === 2)) && (bekci.s !== iz.s || bekci.acilis < 8)) {
     var s = iz.s, no = iz.acNo;
@@ -1888,6 +1925,7 @@ for (var ki = 0; ki < kd.length; ki++) kd[ki].onclick = function () {
   if (o === 'alt') return altyaziDegis();
   if (o === 'ayar') { $('altAyar').style.display = $('altAyar').style.display === 'block' ? 'none' : 'block'; altYeri(); return kontrolGoster(v.paused); }
   if (/^[bk][-+0]$/.test(o)) { altAyarla(o); return kontrolGoster(v.paused); }
+  if (o === 'kalite') return kaliteDegis();
   if (o === 'kaynak') { kaydet(true); iz.o.baslangic = iz.varis ? iz.varis.t + 5 : sarma ? sarma.t + 5 : v.currentTime; iz.basa = false; iz.zorla = false; v.pause(); while (iz.kaynaklar[iz.sira + 1] && iz.kaynaklar[iz.sira + 1].yt) iz.sira++; return sonrakiKaynak('Başka kopya deneniyor…'); }
   if (o === 'bolum') return sonrakiBolumAc();
   sar(+o);
