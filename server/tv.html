@@ -1521,10 +1521,10 @@ function videoAc(t, taze) {
   });
 }
 // Takılan videoyu kaldığı yerden yeniden açar: ilkinde sunucu yoluna geçer, sonra yollar sırayla denenir
-function kurtar(neden) {
+function kurtar(neden, yer) {
   if (!iz || !iz.s || simdiki !== 'oynat') return;
   var depo = depoMu(iz.s.url), yol = !depo ? 'dogrudan' : iz.hafif ? 'hafif' : iz.aktar ? 'sunucu' : 'dogrudan';
-  var t = iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, tampon = 0;
+  var t = yer != null ? yer : iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, tampon = 0;
   try { for (var i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 1) tampon = Math.max(0, v.buffered.end(i) - v.currentTime); } catch (e) {}
   olcumYolla('donma ' + neden + ' yol=' + yol + ' n=' + bekci.acilis + ' sn=' + Math.round(t) + ' hazir=' + v.readyState + ' ag=' + v.networkState + ' tampon=' + Math.round(tampon));
   bekci.acilis++; bekci.sonAc = Date.now(); bekci.yer = -1; bekci.n = 0;
@@ -1608,6 +1608,7 @@ function yanlisSes(dil) {
   return true;
 }
 function metaTamam() {
+  if (isFinite(v.duration) && v.duration > 60) iz.sureBilinen = v.duration;
   if (iz.o.baslangic > 5 && !iz.basa) {
     iz.basa = true;
     iz.varis = { t: Math.max(0, iz.o.baslangic - 5), n: 0, son: 0 };
@@ -1839,7 +1840,15 @@ function durOynat() { if (v.paused) { if (odak === $('durBtn')) odakla(null); v.
 var sarma = null;
 function sarmaBirak() { if (sarma) clearTimeout(sarma.saat); sarma = null; }
 function sar(n) {
-  if (!v.duration) return;
+  if (!v.duration || (iz && iz.bek && !iz.bek.bas && !iz.acAn)) {
+    // video yeniden açılırken basıldı: açılacağı yer değişir
+    if (!iz || !iz.s || iz.gom || iz.basa) return;
+    var t = Math.max(0, (iz.o.baslangic > 5 ? iz.o.baslangic - 5 : 0) + n);
+    if (iz.sureBilinen) t = Math.min(t, iz.sureBilinen - 10);
+    iz.o.baslangic = t + 5;
+    bildir((n > 0 ? '+' : '−') + (Math.abs(n) >= 60 ? Math.abs(n) / 60 + ' dk' : Math.abs(n) + ' sn') + '   ' + sureYaz(t) + ' açılıyor…', 20000);
+    return;
+  }
   sarGit((sarma ? sarma.t : iz && iz.varis ? iz.varis.t : v.currentTime) + n, n);
 }
 function sarGit(t, n) {
@@ -1867,7 +1876,12 @@ function sarUygula() {
 function sarBak() {
   var h = sarma;
   if (!h || simdiki !== 'oynat' || !iz || !iz.s) { sarma = null; return; }
-  if (v.seeking && Date.now() - h.son < 9000) { h.saat = setTimeout(sarBak, 400); return; }
+  if (v.seeking && Date.now() - h.son < 9000) {
+    if (Date.now() - h.son > 1500) bildir(sureYaz(h.t) + ' yükleniyor…', 10000);
+    h.saat = setTimeout(sarBak, 400); return;
+  }
+  // gidilen yerin görüntüsü gelmiyor: bağlantı yetişmiyor, beklemeden öbür yola geçilir
+  if (v.seeking && depoMu(iz.s.url) && !iz.hafif) { sarma = null; iz.varis = null; return kurtar('sarma', h.t); }
   // kendi kendine ilerlediği kadarı sarma sayılmaz
   var c = v.currentTime, gecen = v.paused ? 0 : (Date.now() - h.son) / 1000, yol = h.t - h.bas;
   var oldu = Math.abs(yol) < 3 || (yol > 0 ? c >= h.t - 2 || c - h.c0 > gecen + 3 : c < h.bas - 2);
