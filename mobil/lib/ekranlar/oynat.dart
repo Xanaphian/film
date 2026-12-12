@@ -57,7 +57,7 @@ class _EnIyiKaynak extends StatefulWidget {
   final Hedef h;
   final Onizleme p;
   final Iptal iptal;
-  const _EnIyiKaynak(this.h, this.iptal);
+  const _EnIyiKaynak(this.h, this.p, this.iptal);
   @override
   State<_EnIyiKaynak> createState() => _EnIyiKaynakState();
 }
