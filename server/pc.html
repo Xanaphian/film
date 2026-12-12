@@ -517,6 +517,7 @@ function evCiz(ic) {
   feedSatiri(ic, 'Çok izlenen filmler', 'Movie', 'Top', tumu('Movie'));
   feedSatiri(ic, 'Çok izlenen diziler', 'Series', 'Top', tumu('Series'));
   feedSatiri(ic, 'Türkçe dublajlı diziler ve çizgi filmler', 'Series', 'Dublaj', function () { gozatCiz2('Series', 'Dublaj'); });
+  feedSatiri(ic, 'Türkçe dublajlı Hint ve Asya dizileri', 'Series', 'DublajAsya', function () { gozatCiz2('Series', 'DublajAsya'); });
   feedSatiri(ic, 'Türkçe dublajlı filmler', 'Movie', 'Dublaj', function () { gozatCiz2('Movie', 'Dublaj'); });
   feedSatiri(ic, 'Türk dizileri', 'Series', { Lang: 'tr' });
   feedSatiri(ic, 'Şu an trend animeler', 'Anime', 'Trending', tumu('Anime'));
@@ -551,21 +552,21 @@ var gozat = null;
 function gozatCiz(ic, kind, src) {
   var h = '<div class="sayfaBas"><h1>' + (kind === 'Movie' ? 'Filmler' : kind === 'Series' ? 'Diziler' : 'Anime') + '</h1><div id="cipler">';
   h += '<span class="cip" data-c="top">Çok izlenen</span>';
-  if (kind !== 'Anime') h += '<span class="cip" data-c="Dublaj">Türkçe dublajlı</span><span class="cip" data-c="lang:tr">Türk yapımları</span><span class="cip" data-c="lang:ko">Kore yapımları</span>';
+  if (kind !== 'Anime') h += '<span class="cip" data-c="Dublaj">Türkçe dublajlı</span>' + (kind === 'Series' ? '<span class="cip" data-c="DublajAsya">Hint ve Asya (dublajlı)</span>' : '') + '<span class="cip" data-c="lang:tr">Türk yapımları</span><span class="cip" data-c="lang:ko">Kore yapımları</span>';
   (TURLER[kind] || []).forEach(function (g) { h += '<span class="cip" data-c="' + esc(g[0]) + '">' + esc(g[1]) + '</span>'; });
   h += '</div></div><div class="izgara" id="izgara"></div><div id="izgaraSon" class="yukleniyor"></div>';
   ic.innerHTML = h;
   var c = ic.querySelectorAll('[data-c]');
   for (var i = 0; i < c.length; i++) c[i].onclick = function () {
     var x = this.getAttribute('data-c');
-    gozatSec(x === 'top' ? 'Top' : x === 'Dublaj' ? x : x.indexOf('lang:') === 0 ? { Lang: x.slice(5) } : { Genre: x });
+    gozatSec(x === 'top' ? 'Top' : x.indexOf('Dublaj') === 0 ? x : x.indexOf('lang:') === 0 ? { Lang: x.slice(5) } : { Genre: x });
   };
   gozat = { kind: kind };
   gozatSec(src || 'Top');
 }
 function gozatSec(src) {
   if (!gozat) return;
-  var anahtar = src === 'Top' ? 'top' : src === 'Dublaj' ? src : src.Lang ? 'lang:' + src.Lang : src.Genre;
+  var anahtar = src === 'Top' ? 'top' : typeof src === 'string' ? src : src.Lang ? 'lang:' + src.Lang : src.Genre;
   var c = document.querySelectorAll('#cipler [data-c]');
   for (var i = 0; i < c.length; i++) c[i].className = 'cip' + (c[i].getAttribute('data-c') === anahtar ? ' sec' : '');
   var g = gozat = { kind: gozat.kind, src: src, liste: [], gorulen: {}, bitti: false, yukleniyor: false };

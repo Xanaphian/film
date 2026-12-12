@@ -16,10 +16,11 @@ class Kanal(NamedTuple):
     isaret: bool = False      # dublajlı olmayan videolar da var: başlıkta "Türkçe dublaj" aranır
     kesit: bool = False       # kısa sahneleri ayrı video yapar: "tam bölüm"/numara aranır
     film: bool = False        # yalnız filmleri alınır
+    surum: bool = False       # sahneleri, kısa ve uzun kesimleri de ayrı ayrı yayınlar: bkz. dublaj._surumler
 
 
 # Yalnız yapımcı, yayıncı ve dağıtımcıların kendi kanalları. Hak sahibi olduğu
-# anlaşılamayan film kanalları (Tiwi, MovieBox, Movie Time…) bilerek yok.
+# anlaşılamayan kanallar (Tiwi, MovieBox, Movie Time, Atlantik Medya, Aqua Film…) bilerek yok.
 KANALLAR: dict[str, Kanal] = {
     # çizgi film kanalları
     "UCehmwSZGPod7JFbHJspmxzQ": Kanal("Cartoon Network Türkiye", kesit=True),
@@ -57,12 +58,73 @@ KANALLAR: dict[str, Kanal] = {
     "UCLDUF5JqXn2FAXY3tAAl6TQ": Kanal("Monster High Türkçe", "tt14118188"),
     "UCH4OuJqlsi-O0aqGs75YM_Q": Kanal("Ever After High Türkçe", "tt3312378"),
     "UCjOERgaixgjOni9PNGJK_fA": Kanal("Kuzular Firarda", "tt0983983"),
+    "UCfMzT4GRIQXP2nVG2QsYYSQ": Kanal("Studio100 KIDS Türkiye"),
+    "UC_HzofEL7aSKvspJKHgUchQ": Kanal("Thomas ve Arkadaşları Türkiye", "tt0086815"),
+    "UCUw5UgenZkSk82IVNEQCKyA": Kanal("Johnny Test Türkçe", "tt0454349"),
+    "UCLlrdwqnaRGCUyPuOPa3jtg": Kanal("Küçük Tren Titipo", "tt12987396"),
+    "UCLqQc7ZGWTO3Z9g3t-xNIzg": Kanal("ALVINNN!!! ve Sincaplar", "tt3496230"),
+    "UCDelGnRykb2fCejdPlN_D_A": Kanal("Pororo Küçük Penguen", "tt3968668"),
+    "UCgYnpskp4xCde1wxQUh5Z9g": Kanal("Polly Pocket Türkiye", "tt8673042"),
     # belgesel, yaşam ve dizi
     "UCuEgo07zsZr_FTcNTETRS5Q": Kanal("DMAX Türkiye"),
     "UCFRlf6tcfcWl1R1yQvR1IrA": Kanal("TLC Türkiye"),
     "UC5AeaBZIUZQpVeGMobcPI2Q": Kanal("TLC Suç ve Araştırma"),
     "UCxeNY_SY0risFfZ0igm9DGg": Kanal("Kanal 7 Pakistan Dizileri"),
     "UCGjIhnHpPFg9Vc8FHGpTqTQ": Kanal("Kanal 7 Tayland Dizileri"),
+    # Kanal 7'nin Türkçe dublajlı dizilerinin kendi kanalları
+    "UC7ub75-HLeS3_FqGvWsiOOw": Kanal("Masum", surum=True),
+    "UCdJdoxbSE8gKBXMq6o52o5g": Kanal("Deli Divane", surum=True),
+    "UCT35RmOdeBdEDJ9V3mlkkng": Kanal("Can Yoldaşım", surum=True),
+    "UCWIdaGTvSwA_tfbVC9UsWSQ": Kanal("Güz Masalı", surum=True),
+    "UC5B4R39A21-hVQ1ReTpQf9Q": Kanal("Tatlı Bela", surum=True),
+    "UCB4KBG0m73KJdl7ZNjeeoRw": Kanal("Kaderimsin", surum=True),
+    "UCRlRRyO1rMA1p23UQ5ei6eQ": Kanal("Candan Öte", surum=True),
+    "UCK3s6Dc9ESJ0mi56oMi--wQ": Kanal("Alaaddin", surum=True),
+    "UC_4axu5x5qKjnrfllYcdy1g": Kanal("Düşman Başına", surum=True),
+    "UC0sg-sFm9IekoOEeyU4Ftgg": Kanal("Her Halimle Sev", surum=True),
+    "UCpqiUdxWXEGHPb10UiT-8Dg": Kanal("Zor Sevda", surum=True),
+    "UC_hnVXTZDQL7VZpX1a18QPA": Kanal("Kördüğüm", surum=True),
+    "UCz2IAwVSZI-VHYsRWd8M0DA": Kanal("Benimle Kal", surum=True),
+    "UC_gj6MgB1H0B1unPvYdSpVw": Kanal("Seni Severken", surum=True),
+    "UCSsPXDYfILwuxDQSi9X-ktQ": Kanal("Bahar Yeli", surum=True),
+    "UCSgbGwrP4AsB8zVjZM3uJig": Kanal("Sana Her Baktığımda", surum=True),
+    "UCMWuwKmP20OGJlQ1gM9RkRg": Kanal("Bilmezler ki Kalbimdesin", surum=True),
+    "UCPl9j50XyWY08PYMR82KwAA": Kanal("Saklı Bahar", surum=True),
+    "UCte_o7NybxrWJV0KRJheWkw": Kanal("Benim Masalım", surum=True),
+    "UCmdO7R7Oip6fjOfgA_Q_XPA": Kanal("Savaşçı", surum=True),
+    "UCxqbATz_0RDoLoGkaodvcKg": Kanal("Sensiz Olmaz", surum=True),
+    "UC4gR6nae0VicGIv3NCdWlTQ": Kanal("Sev Yeter", surum=True),
+    "UCQxD8BepcRwR3PeSwEXsIKQ": Kanal("Aşk Bir Rüya", surum=True),
+    "UCgBVeyktOVUmHvex5yZsaww": Kanal("Yaralı Kalbim", surum=True),
+    "UCnep_bR-cOYMOTywUbY5xyQ": Kanal("Benimsin", surum=True),
+    "UCDC9JvYOT1hDOjpRcbbeqpg": Kanal("Yalancı Bahar", surum=True),
+    "UCdF89sU_pT9PmTk9XlQGhKg": Kanal("İki Yabancı", surum=True),
+    "UChJS7X_sAjm9EXiLdkS3iHA": Kanal("Ah Kalbim", surum=True),
+    "UCU2_uN1YQ2suiGjFiCyfYjQ": Kanal("Gir Dünyama", surum=True),
+    "UCytQnPviXh3NvvaCsi7rJyw": Kanal("Bıçak Sırtı", surum=True),
+    "UCVXloUnJRkIE7jJMOikquxQ": Kanal("İkimizin Yerine", surum=True),
+    "UCcptWIvVeqZOxTZLZ57X02g": Kanal("Kara Sevdam", surum=True),
+    "UCLjXU3Iqx16-9uj6Kw-qc2A": Kanal("Gönül Sözüm", surum=True),
+    "UCi0ayiA5ilxY9zc8Vjr6qNg": Kanal("Kafes", surum=True),
+    "UC17KHtpDZw4O8qftr4QOcLA": Kanal("Yazgının Ötesinde", surum=True),
+    "UCkhcJ6Pzzhxf-UNpGy_RYmw": Kanal("Kalbim Sana Emanet", surum=True),
+    "UCp7V7TufN6g76jJtOoZ1LTA": Kanal("Aşk Ağlatır", surum=True),
+    "UCEUeAtK-VWah2zmoZmgwjCg": Kanal("Adına Aşk Diyorlar", surum=True),
+    "UCzpcaCa-_9kwpk992S3Oi6w": Kanal("İntikam Ateşi", surum=True),
+    "UCv4kItv2u5Uzq0RDBH9Xl2w": Kanal("Aşk Çıkmazı", surum=True),
+    "UCOpKuda5Ld_oc0Gdr31knmA": Kanal("Hz. Yusuf", surum=True),
+    "UCtTniVLELBEXegKqPzyKJaA": Kanal("Kanal 7 Hint Dizileri", surum=True),
+    "UCUZ-3tW6yl6uTxgLhuFLgsQ": Kanal("Kanal 7 Dizileri", surum=True),
+    "UCOPmvT9r3BpCFriw8ih7mwQ": Kanal("Chandrakanta", surum=True),
+    "UCyJul-jwCdC5FDwhm2GSlRA": Kanal("Hayalet Sevgilim", surum=True),
+    "UCA1phEjgQA9AJ5SeLAHpiTg": Kanal("Deli Kalp", surum=True),
+    "UCk6T_Nlw_p8A-QDdCrVvEqg": Kanal("Tutku", surum=True),
+    "UCLGnG9rwbhyLSInlBklIzuQ": Kanal("Bambaşka Biri", surum=True),
+    "UC8NrcOmoSOL8e9amK3d-L0g": Kanal("Pinky'nin Aşk Hikâyesi", surum=True),
+    "UCGmjay-v6TfrnKZ8Nv2v5FQ": Kanal("Tesadüfen Aşk", surum=True),
+    "UCgTcWtOn006b1br76DDbOKg": Kanal("Aşkın Cazibesi", surum=True),
+    "UCS16oW9lkVwdgJlU1c9MMcA": Kanal("En İyi Hint Dizileri", surum=True),
+    "UCi275wheNKiJeqx5f2vNrqw": Kanal("Efsane Hint Dizileri", surum=True),
     # film dağıtımcıları
     "UCYCHeTWq8auCOnmnhnQLq-w": Kanal("Bir Film", isaret=True, film=True),
     "UCCrixbm-VmNrQkJ5bkieKsA": Kanal("Sinemood", isaret=True, film=True),
@@ -73,6 +135,7 @@ KANALLAR: dict[str, Kanal] = {
     "UCyU79VQwRCIeFWZTgktWu6Q": Kanal("Aksiyon Filmleri (Weco)", isaret=True, film=True),
     "UCN2-7MQHxM-l0mgi00xsr1Q": Kanal("Özen Film", isaret=True, film=True),
     "UC_RVNHbrV5nsl3of6a4F9Uw": Kanal("Fabula Films", isaret=True, film=True),
+    "UCZcrFBRznrUBGhfZdZ04-Gw": Kanal("FilmMedya", isaret=True, film=True),
 }
 
 
@@ -383,6 +446,86 @@ tt21103602 | Senden Sonra | Habs | 2022 | senden sonra; habs | 55-130
 tt14222454 | Yine de Sen | Pehli Si Muhabbat | 2021 | yine de sen; pehli si muhabbet | 55-130
 tt35854707 | Kader Bizi Yazdı | Mann Mast Malang | 2025 | kader bizi yazdi; mann mast malang | 55-130
 tt7516210 | Cariye | The King's Woman | 2017 | cariye; the king woman | 55-130
+tt4346362 | Heidi | Heidi | 2015 | heidi | 18-30
+tt3072988 | Vikingler Viki | Vic the Viking | 2013 | vikingler viki | 10-30
+tt2203143 | Mia ve Ben | Mia and Me | 2012 | mia ve ben; mia and me; mia me | 18-30
+tt0086815 | Thomas ve Arkadaşları | Thomas & Friends | 1984 | thomas ve arkadaslari; thomas ve arkadaslari turkiye | 4-12
+tt12987396 | Küçük Tren Titipo | Titipo Titipo | 2019 | kucuk tren titipo; titipo turkish; titipo | 10-13
+tt3496230 | ALVINNN!!! ve Sincaplar | Alvinnn!!! and the Chipmunks | 2015 | alvinnn ve sincaplar | 20-46
+tt3968668 | Pororo | Pororo the Little Penguin | 2003 | pororo; pororo turkce; pororo turkish | 4-7
+tt8673042 | Polly Pocket | Polly Pocket | 2018 | polly pocket; polly pocket turkce; polly pocket turkiye | 18-26
+"""
+
+# Yalnız `surum` kanallarında yayınlananlar. Adları ("Masum", "Kafes") başka kanallarda
+# sıradan söz olabildiği için oralarda aranmaz.
+_SURUMLU = """
+tt3911870 | Ah Kalbim | Kumkum Bhagya | 2014 | ah kalbim; kumkum bhagya | 11-140
+tt2300165 | Bir Garip Aşk | Iss Pyaar Ko Kya Naam Doon? | 2011 | bir garip ask | 11-140
+tt3594220 | Sensiz Olmaz | Rangrasiya | 2013 | sensiz olmaz; rangrasiya; rang rasiya | 11-140
+tt6814630 | Kördüğüm | Uttaran | 2008 | kordugum; uttaran | 11-140
+tt2103372 | İkimizin Yerine | Balika Vadhu | 2008 | ikimizin yerine; balika vadhu | 11-140
+tt1863997 | Masum | Saath Nibhaana Saathiya | 2010 | masum; saathiya | 11-140
+tt13364380 | Bilmezler ki Kalbimdesin | Imlie | 2020 | bilmezler ki kalbimdesin; imlie | 11-140
+tt4622278 | Bıçak Sırtı | Swaragini | 2015 | bicak sirti; swaragini | 11-140
+tt5653500 | Benimsin | Beintehaa | 2013 | benimsin; beintehaa | 11-140
+tt8620634 | Aşk Bir Rüya | Thapki Pyar Ki | 2015 | ask bir ruya; thapki pyaar ki; thapki pyar ki | 11-140
+tt2939026 | Yalancı Bahar | Madhubala - Ek Ishq Ek Junoon | 2012 | yalanci bahar; madhubala | 11-140
+tt3911894 | Kara Sevdam | Meri Aashiqui Tum Se Hi | 2014 | kara sevdam; meri aashiqui tum se hi | 11-140
+tt6812456 | Kaderimsin | Kasam Tere Pyaar Ki | 2016 | kaderimsin; kasam tere pyaar ki | 11-140
+tt5323298 | İntikam Ateşi | Naagin | 2015 | intikam atesi; naagin | 11-140
+tt7690340 | Aşk Çıkmazı | Ishq Mein Marjawan | 2017 | ask cikmazi; ishq mein marjawan | 11-140
+tt14878970 | Seni Severken | Bhagya Lakshmi | 2021 | seni severken; bhagya lakshmi | 11-140
+tt18364628 | Gönül Sözüm | Parineetii | 2022 | gonul sozum; parineetii | 11-140
+tt35288568 | Sana Her Baktığımda | Prem Leela | 2024 | sana her baktigimda; prem leela | 11-140
+tt17065486 | Saklı Bahar | Sindoor Ki Keemat | 2021 | sakli bahar; sindoor ki keemat | 11-140
+tt15234990 | Benim Masalım | Nath: Zewar Ya Zanjeer | 2021 | benim masalim; nath zewar ya zanjeer | 11-140
+tt21346570 | Her Halimle Sev | Saavi Ki Savaari | 2022 | her halimle sev; saavi ki savaari | 11-140
+tt13300018 | Benimle Kal | Molkki | 2020 | benimle kal; molkki | 11-140
+tt2500352 | Zor Sevda | Qubool Hai | 2012 | zor sevda; qubool hai | 11-140
+tt2942416 | Bahar Yeli | Punar Vivaah | 2012 | bahar yeli; punar vivah | 11-140
+tt29276069 | Gir Dünyama | Tose Nainaa Milaai Ke | 2023 | gir dunyama; tose naina milaaki ke; tose nainaa milaai ke | 11-140
+tt5328326 | Savaşçı | Suryaputra Karn | 2015 | savasci; suryaputra karn | 11-140
+tt8806456 | Alaaddin | Aladdin: Naam Toh Suna Hoga | 2018 | alaaddin; aladdin; naam toh suna hoga; aladdin naam toh suna hoga | 11-140
+tt3550730 | Sev Yeter | Yeh Hai Mohabbatein | 2013 | sev yeter; yeh hai mohabbatein | 11-140
+tt1876868 | Yaralı Kalbim | Geet | 2010 | yarali kalbim; geet; geet hui sabse parayi | 11-140
+tt2764752 | İki Yabancı | Saraswatichandra | 2013 | iki yabanci; saraswatichandra | 11-140
+tt3892312 | Deli Divane | Sapna Babul Ka... Bidaai | 2007 | deli divane; bidaai | 11-140
+tt2570866 | Can Yoldaşım | Diya Aur Baati Hum | 2011 | can yoldasim; diya aur baati hum | 11-140
+tt5919848 | Güz Masalı | Dil Se Di Dua... Saubhagyavati Bhava? | 2011 | guz masali; dilse dil dua | 11-140
+tt6585100 | Tatlı Bela | Iss Pyaar Ko Kya Naam Doon? Ek Baar Phir | 2013 | tatli bela | 11-140
+tt2366915 | Candan Öte | Ek Hazaaron Mein Meri Behna Hai | 2011 | candan ote; ek hazaaron | 11-140
+tt8747458 | Düşman Başına | Mere Angne Mein | 2015 | dusman basina; mere angne mein | 11-140
+tt7112704 | Adına Aşk Diyorlar | Yeh Rishta Kya Kehlata Hai | 2009 | adina ask diyorlar; yeh rishta kya kehlata hai | 11-140
+tt8531380 | Aşk Ağlatır | Silsila Badalte Rishton Ka | 2018 | ask aglatir; silsila | 11-140
+tt13199422 | Kafes (Esir Gelin) | Pinjara Khubsurti Ka | 2020 | kafes; esir gelin; pinjara khubsurti ka; pinjara | 11-140
+tt3084150 | Hz. Yusuf | Prophet Joseph | 2008 | hz yusuf | 11-140
+tt31861620 | Kalbim Sana Emanet | Aku Mencintaimu karena Allah | 2024 | kalbim sana emanet; aku mencintaimu karena allah | 11-140
+tt7684034 | Yazgının Ötesinde | Baaghi | 2017 | yazginin otesinde; baaghi | 11-140
+tt10461426 | Yeniden Başlasak (Evlatlarım İçin) | Choti Sarrdaarni | 2019 | yeniden baslasak; evlatlarim icin; choti sarrdaarni | 11-140
+tt7915114 | Cesur Yürek | Udaan | 2014 | cesur yurek | 11-140
+tt7731532 | Kalpten Kalbe (Kiralık Anne) | Dil Se Dil Tak | 2017 | kalpten kalbe; kiralik anne | 11-140
+tt7147670 | Alın Yazım | Kundali Bhagya | 2017 | alin yazim | 11-140
+tt2282359 | Baş Tacım | Pavitra Rishta | 2009 | bas tacim; pavitra rishta | 11-140
+tt7060662 | Chandrakanta | Chandrakanta | 2017 | chandrakanta | 11-140
+tt7651284 | Hayalet Sevgilim | Ek Deewaana Tha | 2017 | hayalet sevgilim; ek deewaana tha | 11-140
+tt13855868 | Deli Kalp | Bawara Dil | 2021 | deli kalp; bawara dil | 11-140
+tt6193550 | Tutku | Beyhadh | 2016 | tutku; beyhadh | 11-140
+tt9168160 | Bambaşka Biri | Patiala Babes | 2018 | bambaska biri; patiala babes | 11-140
+tt11591574 | Pinky'nin Aşk Hikâyesi | Naati Pinky Ki Lambi Love Story | 2020 | pinky nin ask hikayesi; naati pinky | 11-140
+tt11079416 | Tesadüfen Aşk | Shubharambh | 2019 | tesadufen ask; shubharambh | 11-140
+tt7275814 | Aşkın Cazibesi | Yeh Moh Moh Ke Dhaage | 2017 | askin cazibesi; yeh moh moh ke dhaage | 11-140
+tt7134830 | Kaybolan Yıllar | Itna Karo Na Mujhe Pyaar | 2014 | kaybolan yillar; itna karo na mujhe pyaar | 11-140
+tt7632824 | Koruyucu Melek | Rishta Likhenge Hum Naya | 2017 | koruyucu melek; rishta likhenge hum naya | 11-140
+tt6114506 | Ölene Dek | Ek Duje Ke Vaaste | 2016 | olene dek; ek duje ke vaaste | 11-140
+tt2429834 | Doktorlar (Hint) | Kuch Toh Log Kahenge | 2011 | doktorlar; kuch toh log kahenge | 11-140
+tt8175958 | Çocukluk Aşkım | Yeh Pyaar Nahi Toh Kya Hai | 2018 | cocukluk askim; yeh pyaar nahi toh kya hai | 11-140
+tt5697728 | Aşkın İki Hali | Kuch Rang Pyar Ke Aise Bhi | 2016 | askin iki hali; kuch rang pyar ke aise bhi | 11-140
+tt7998170 | Yarım Elma | Jaat Ki Jugni | 2017 | yarim elma; jaat ki jugni | 11-140
+tt8832194 | Biz Ayrılamayız | Ek Rishta Saajhedari Ka | 2016 | biz ayrilamayiz | 11-140
+tt16218258 | Acil Durum Aşk | Dhadkan Zindaggi Kii | 2021 | acil durum ask; dhadkan zindagi kii | 11-140
+tt1934806 | Sasural Simar Ka | Sasural Simar Ka | 2011 | sasural simar ka | 11-140
+tt14046022 | Düş Peşinde | Udaariyaan | 2021 | dus pesinde; udaariyaan | 11-140
+tt8805994 | Kız Kardeşler | Shastri Sisters | 2014 | kiz kardesler; shastri sisters | 11-140
 """
 
 # Dizinin kanalında tek video olarak yayınlanan özel bölüm ve filmler
@@ -402,12 +545,20 @@ def _oku(tablo: str, film: bool) -> list[Yapim]:
     return out
 
 
-YAPIMLAR: list[Yapim] = _oku(_TABLO, False) + _oku(_FILMLER, True)
+_surumlu = _oku(_SURUMLU, False)
+YAPIMLAR: list[Yapim] = _oku(_TABLO, False) + _surumlu + _oku(_FILMLER, True)
+SURUMLU = frozenset(y.kimlik for y in _surumlu)
+# "Hint ve Asya dizileri" satırı: bunlara ek olarak Pakistan, Tayland ve Çin dizileri
+ASYA = SURUMLU | frozenset(
+    "tt24854896 tt21982558 tt27618504 tt33543149 tt11609990 tt38627191 tt20102264 tt12718412 tt21103602 tt14222454 tt35854707 tt7516210".split()
+)
 
 # katalogda afişi olmayanlar: kanaldaki ilk videonun kapağı gösterilir
 AFISSIZ = frozenset(
     "tt11237990 tt38349573 tt27618504 tt13499396 tt37522729 tt33543149 tt35660547 tt13066866 tt11372936 tt38627191 tt21103602 tt17374846 "
-    "tt15977598 tt15202752 tt38235853 tt39059936 tt11876492".split()
+    "tt15977598 tt15202752 tt38235853 tt39059936 tt11876492 "
+    "tt6814630 tt8620634 tt2939026 tt35288568 tt17065486 tt15234990 tt29276069 tt1876868 tt2366915 tt8747458 tt31861620 tt13855868 tt7275814 tt2429834 "
+    "tt8832194 tt8805994".split()
 )
 
 # Bölüm kartında ("3. sezon 4. bölüm") yalnız sırası kataloğunkiyle aynı olduğu bakılarak

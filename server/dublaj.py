@@ -24,16 +24,18 @@ import json
 import logging
 import os
 import re
+import statistics
 import threading
 import time
 import unicodedata
 from collections import Counter, defaultdict
+from itertools import zip_longest
 from pathlib import Path
 from typing import Callable
 
 from fastapi import APIRouter, Depends
 
-from dublaj_dizin import AFISSIZ, KANALLAR, OZEL, SIRASI_AYNI, SIRASI_FARKLI, YAPIMLAR, Yapim
+from dublaj_dizin import AFISSIZ, ASYA, KANALLAR, OZEL, SIRASI_AYNI, SIRASI_FARKLI, SURUMLU, YAPIMLAR, Yapim
 
 log = logging.getLogger("naphian.dublaj")
 
@@ -93,8 +95,8 @@ def sezon_bolum(t: str) -> tuple[int | None, int | None]:
     for d in (r"\bs0*(\d{1,2}) ?e0*(\d{1,3})\b", r"\bsezon 0*(\d{1,2}) bolum 0*(\d{1,3})\b", r"\b(\d{1,2}) ?sezon (\d{1,3}) ?bolum\b"):
         if m := re.search(d, t):
             return int(m[1]), int(m[2])
-    sez = re.search(r"\bsezon 0*(\d{1,2})\b", t) or re.search(r"\b(\d{1,2}) ?sezon\b", t)
-    bol = re.search(r"\b(\d{1,3}) ?bolum\b", t) or re.search(r"\bbolum 0*(\d{1,3})\b", t)
+    sez = re.search(r"\b(?:sezon |mevsim |s)0*(\d{1,2})\b", t) or re.search(r"\b(\d{1,2}) ?sezon\b", t)
+    bol = re.search(r"\b(\d{1,3}|1\d{3}) ?bolum\b", t) or re.search(r"\bbolum 0*(\d{1,3})\b", t)
     return (int(sez[1]) if sez else None), (int(bol[1]) if bol else None)
 
 
@@ -108,6 +110,77 @@ _NUMARA = re.compile(r"( (s\d+ ?e\d+|sezon \d+|\d+ ?sezon|bolum \d+|\d+ ?bolum|d
 def _yalin(p: str) -> str:
     """'Beyblade X 42. Bölüm' → 'beyblade x' (başlık parçasından yapım adı)"""
     return _NUMARA.sub("", " " + sade(p)).strip()
+
+
+# ------------------------------------------------------------------ kesimler
+
+# Kanal 7'nin kanalları aynı diziyi televizyon, kısa, uzun… diye birkaç kez ve her birini
+# ayrı numarayla yayınlıyor, araya da binlerce sahne koyuyor. Başlığında dizinin adı ile
+# numarasından başka söz bulunmayan video bölümdür; numaralar ancak aynı kesimin içinde ardışıktır.
+_SURUM_SUS = frozenset(
+    "hint endonezya pakistan dizi dizisi dizileri turkce dublaj bolum sezon sezonu kanal kanal7 kanal7hintdiziler k ultra hd uhd versiyon versiyonu final tek parca full tam yeni "
+    "ocak subat mart nisan mayis haziran temmuz agustos eylul ekim kasim aralik".split()
+)
+_SURUM_TURU = frozenset("kisa uzun tv yeniden izliyoruz ozel ramazan genisletilmis".split())
+_SURUM_EN_KISA = 11 * 60
+
+
+def _surum_bolumu(baslik: str) -> tuple[Yapim, tuple, int, int] | None:
+    """'Masum Hint Dizisi | 405. Bölüm (Uzun Versiyon)' → (yapım, kesim, sezon, bölüm)"""
+    t = re.sub(r"(\d)([a-z])", r"\1 \2", sade(re.sub(r"[#@][^\s#@]+", " ", baslik)))     # "30Haziran"
+    s, b = sezon_bolum(t)
+    if not b:
+        return None
+    t = re.sub(r"\b\d ?sezon\b|\b\d+ ?bolum\b|\bbolum \d+\b", " ", t)
+    soz = t.split()
+    yapim, adlar, i, kalan = None, [], 0, set()
+    while i < len(soz):
+        for n in range(min(len(soz) - i, _UZUN_AD), 0, -1):
+            a = " ".join(soz[i:i + n])
+            y = next((y for y in _AD.get(a, []) if not y.film and (yapim is None or y is yapim)), None)
+            if y:
+                yapim, i = y, i + n
+                adlar.append(a)
+                break
+        else:
+            kalan.add(soz[i])
+            i += 1
+    kalan = {k for k in kalan if k not in _SURUM_SUS and not k.isdigit()}
+    if not yapim or not kalan <= _SURUM_TURU:
+        return None
+    return yapim, (*sorted(set(adlar)), *sorted(kalan)), s or 1, b
+
+
+def _sureye_bol(bolumler: list[tuple]) -> list[list[tuple]]:
+    """Başlığı aynı iki kesimi (20 dk'lık 3. bölüm, 45 dk'lık 3. bölüm) süresi ayırır."""
+    no: dict[tuple, list[int]] = defaultdict(list)
+    for s, b, sure, *_ in bolumler:
+        no[s, b].append(sure)
+    cift = [(min(x), max(x)) for x in no.values() if max(x) > 1.35 * min(x)]
+    if len(cift) < 3 or len(cift) < len(no) * 0.05:
+        return [bolumler]
+    esik = (statistics.median(a for a, _ in cift) * statistics.median(b for _, b in cift)) ** 0.5
+    iki = [x for x in bolumler if x[2] < esik], [x for x in bolumler if x[2] >= esik]
+    return _sureye_bol(iki[0]) + _sureye_bol(iki[1]) if all(iki) else [bolumler]
+
+
+def _surum_sec(surumler: dict[tuple, list[tuple]]) -> list[tuple]:
+    """Hikâyenin en çoğunu eksiksiz veren kesim: toplam süre × numaraların doluluğu."""
+    def puan(x: list[tuple]) -> float:
+        tek = {(s, b): sure for s, b, sure, *_ in x}
+        son: dict[int, int] = {}
+        for s, b in tek:
+            son[s] = max(son.get(s, 0), b)
+        return sum(tek.values()) * (len(tek) / sum(son.values())) ** 2
+
+    secilen, hepsi = max(((y, x) for x in surumler.values() for y in _sureye_bol(x)), key=lambda z: puan(z[0]))
+    # süresi alışılmadık olduğu için öbür kesimden sayılan bölüm eksik kalmasın
+    var, orta = {(s, b) for s, b, *_ in secilen}, statistics.median(x[2] for x in secilen)
+    for x in sorted(hepsi, key=lambda x: abs(x[2] - orta)):
+        if x[:2] not in var:
+            var.add(x[:2])
+            secilen = [*secilen, x]
+    return secilen
 
 
 # ------------------------------------------------------------------ dizin
@@ -154,7 +227,7 @@ def _ayikla(kanal: str, sure: int, baslik: str) -> tuple[Yapim, bool, list[str],
         return None
     parca = _parcala(baslik)
     dk = sure / 60
-    adaylar = [y for a in _yapim_adlari(parca) for y in _AD[a]]
+    adaylar = [y for a in _yapim_adlari(parca) for y in _AD[a] if y.kimlik not in SURUMLU]
     if kanal == "UCOTtx7aofPmgcwMp8cLQKHw" and dk < 15 and _SIRINLER_YENI.search(baslik):
         adaylar = [_KIMLIK["tt14670820"]]
     if not adaylar:
@@ -215,7 +288,7 @@ def _tekle(videolar: list[dict]) -> list[dict]:
         k = (v["sezon"], v["bolum"]) if v["sezon"] and v["bolum"] else (v["uzun"], sade(v["ad"]), v["bolum"])
         if k not in tek or tek[k]["sure"] < v["sure"] * 0.8:
             tek[k] = v
-    sirali = sorted(tek.values(), key=lambda v: (v["uzun"], v["sezon"] or 99, v["bolum"] or 999, sade(v["ad"])))
+    sirali = sorted(tek.values(), key=lambda v: (v["uzun"], v["sezon"] or 99, v["bolum"] or 999, re.sub(r"\d+", lambda m: m[0].zfill(4), sade(v["ad"]))))
     # "Maşa'nın Masalları" on beş kez görünmesin: aynı adlılar numarasıyla ayrılır
     say = Counter(sade(v["ad"]) for v in sirali if not (v["sezon"] and v["bolum"]))
     kacinci: Counter = Counter()
@@ -248,6 +321,7 @@ class Dizin:
     def __init__(self, satirlar, filmler: dict[str, dict] | None = None):
         bilinen: dict[str, list[dict]] = defaultdict(list)
         genel: dict[str, list[tuple]] = defaultdict(list)
+        surumler: dict[str, dict[tuple, list[tuple]]] = defaultdict(lambda: defaultdict(list))
         self.filmler: list[dict] = []       # {ad, adlar, yil, video}
         gorulen = set()
         for kanal, vid, sure, baslik in satirlar:
@@ -259,6 +333,10 @@ class Dizin:
                 self.filmler.append(f)
                 continue
             if k.film:
+                continue
+            if k.surum:
+                if sure >= _SURUM_EN_KISA and (x := _surum_bolumu(baslik)) and x[0].en_az <= sure / 60 <= x[0].en_cok:
+                    surumler[x[0].kimlik][kanal, *x[1]].append((x[2], x[3], sure, vid, k.ad))
                 continue
             if vid in OZEL:     # dizinin sayfasında da (uzun olarak) kalır
                 y = _KIMLIK[OZEL[vid]]
@@ -276,6 +354,12 @@ class Dizin:
                 for a in {_yalin(p) for p in parca}:
                     if len(a) >= 4 and not a.isdigit() and not ONEMSIZ.match(a):
                         genel[a].append((kanal, vid, sure, baslik))
+        for kimlik, x in surumler.items():
+            if kimlik not in bilinen:
+                sec = _surum_sec(x)
+                cok = len({s for s, *_ in sec}) > 1
+                bilinen[kimlik] = [{"id": vid, "ad": f"{b}. bölüm", "kanal": ad, "sure": sure, "sezon": s if cok else None, "bolum": b, "uzun": False}
+                                   for s, b, sure, vid, ad in sec]
         self.bilinen: dict[str, list[dict]] = {k: _tekle(v) for k, v in bilinen.items()}
         for k in self.bilinen:
             if k in SIRASI_AYNI or k in SIRASI_FARKLI:
@@ -297,7 +381,8 @@ class Dizin:
                 adla[a].append(f)
         for f in self.filmler:
             if "katalog" not in f:
-                es = next((g for a in f["adlar"] for g in adla.get(a, []) if abs(g["video"]["sure"] - f["video"]["sure"]) <= 420
+                # ortak söz film adı olmayabilir ("Steven Seagal"): yıl bilinmiyorsa süre de tam tutmalı
+                es = next((g for a in f["adlar"] for g in adla.get(a, []) if abs(g["video"]["sure"] - f["video"]["sure"]) <= (420 if f["yil"] else 90)
                            and (not f["yil"] or abs(f["yil"] - (g["katalog"].get("yil") or 0)) <= 1)), None)
                 if es:
                     f["katalog"] = es["katalog"]
@@ -345,6 +430,11 @@ class Dizin:
             var = [(i, y, self.bilinen.get(y.kimlik) or []) for i, y in enumerate(YAPIMLAR) if not y.film]
             var = [(i, y, v) for i, y, v in var if len(v) >= 3]
             var.sort(key=lambda x: (x[0] if x[0] < 25 else 25, -len(x[2])))
+            # yüzlerce bölümlük Hint dizileri öbürlerini geriye itmesin: biri ondan, biri bundan
+            on, hint, obur = [], [], []
+            for x in var:
+                (on if x[0] < 25 else hint if x[1].kimlik in SURUMLU else obur).append(x)
+            var = on + [x for cift in zip_longest(hint, obur) for x in cift if x]
             return [_onizleme(y.kimlik, y.ad, y.yil, True, len(v), v[0]["id"] if y.kimlik in AFISSIZ else "") for _, y, v in var]
         out = [_onizleme(y.kimlik, y.ad, y.yil, False, 1) for y in YAPIMLAR if y.film and y.kimlik in self.bilinen]
         film = [_onizleme(k, f["ad"], f["katalog"].get("yil") or f["yil"], False, 1) for k, f in self.kimlikli.items()]
@@ -406,8 +496,8 @@ def _onizleme(kimlik: str, ad: str, yil: int, dizi: bool, adet: int, kapak: str 
 # ------------------------------------------------------------------ filmler
 
 _FILM_SUS = re.compile(
-    r"\b(turkce|tr|dublaj\w*|film\w*|izle|4k|uhd|hd|full|tek parca|aksiyon|korku|gerilim|dram|komedi|macera|bilim kurgu|suc|savas|western|fantastik|polisiye|gizem|biyografi|"
-    r"romantik|animasyon|aile|zombi|yabanci|weco|sinemood\w*|simdi|yerli|orijinal|basrolde|ozel|bolum\w*|dizi\w*|sezon)\b"
+    r"\b(turkce|tr|dublaj\w*|film\w*|sinema\w*|izle|4k|uhd|f?hd|full|tek parca|aksiyon|korku|gerilim|dram|komedi|macera|bilim kurgu|suc|savas|western|fantastik|polisiye|gizem|biyografi|"
+    r"romantik|yapim|animasyon|aile|zombi|yabanci|weco|sinemood\w*|simdi|yerli|orijinal|basrolde|ozel|bolum\w*|dizi\w*|sezon)\b"
 )
 
 
@@ -416,6 +506,7 @@ def _film(kanal: str, vid: str, sure: int, baslik: str) -> dict | None:
     k, t = KANALLAR[kanal], sade(baslik)
     if not k.film or sure > 4 * 3600 or not DUBLAJ.search(t) or ASLA.search(t) or re.search(r"\b(derleme\w*|marat\w+|\d+ ?sezon|\d+ ?bolum|bolum \d+|part ?\d)\b", t):
         return None
+    baslik = re.sub(r"#\S+", " ", baslik)
     yil = [int(x) for x in re.findall(r"\b(19[3-9]\d|20[0-3]\d)\b", re.sub(r"^[^|(]*", "", baslik))]
     adlar: list[str] = []
     for p in _parcala(baslik):
@@ -425,7 +516,7 @@ def _film(kanal: str, vid: str, sure: int, baslik: str) -> dict | None:
             for z in re.split(r"\baka\b", x, flags=re.I):
                 z = _temiz(z)
                 y = sade(z)
-                if len(y) >= 2 and "," not in z and not re.fullmatch(r"(19|20)\d\d", y) and (not _FILM_SUS.search(y) or (not adlar and not DUBLAJ.search(y))):
+                if len(y) >= 2 and "," not in z and "&" not in z and not re.fullmatch(r"(19|20)\d\d", y) and (not _FILM_SUS.search(y) or (not adlar and not DUBLAJ.search(y))):
                     adlar.append(z)
     if not adlar:
         return None
@@ -481,6 +572,9 @@ def _kanal_al(kanal: str, en_cok: int | None) -> list[list]:
     with YoutubeDL(ayar) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/channel/{kanal}/videos", download=False) or {}
     en_kisa = 40 * 60 if KANALLAR[kanal].film else EN_KISA
+    if KANALLAR[kanal].surum:       # binlerce sahnesi saklanmaz
+        return [[kanal, e["id"], int(e["duration"]), e["title"]] for e in info.get("entries") or []
+                if e and e.get("id") and (e.get("duration") or 0) >= _SURUM_EN_KISA and _surum_bolumu(e.get("title") or "")]
     return [[kanal, e["id"], int(e.get("duration") or 0), e.get("title") or ""] for e in info.get("entries") or []
             if e and e.get("id") and (e.get("duration") or 0) >= en_kisa]
 
@@ -631,12 +725,15 @@ def katalog(yol: str, govde: dict) -> list | None:
     üretilmiş bölümün kaynağı."""
     if yol == "kaynak/bul":
         return _yedek_kaynak(govde)
-    if yol != "katalog/feed" or govde.get("src") != "Dublaj":
+    if yol != "katalog/feed" or govde.get("src") not in ("Dublaj", "DublajAsya"):
         return None
     if not _liste or govde.get("kind") not in ("Series", "Movie"):
         return []
     n = max(int(govde.get("skip") or 0), 0)
-    return _liste.dizin.liste(govde["kind"] == "Series")[n:n + 50]
+    l = _liste.dizin.liste(govde["kind"] == "Series")
+    if govde["src"] == "DublajAsya":
+        l = [p for p in l if p["id"] in ASYA]
+    return l[n:n + 50]
 
 
 def katalog_ekle(yol: str, govde: dict, sonuc) -> None:
@@ -679,7 +776,7 @@ def make_router(current_account: Callable[..., int], klasor: Path, arka_planda: 
               acc: int = Depends(current_account)):
         v = liste.dizin.bul(id[:20], ad[:200], ad_tr[:200], dizi, yil)
         v = [{**x, "bu": bolum is not None and x.get("kart") == [sezon, bolum]} for x in v]
-        return {"videolar": v[:600], "toplam": len(v)}
+        return {"videolar": v[:1200], "toplam": len(v)}
 
     @r.get("/api/dublaj/yapimlar")
     def yapimlar(dizi: bool = True, acc: int = Depends(current_account)):
