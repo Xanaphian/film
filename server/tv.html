@@ -1518,7 +1518,8 @@ function yolAl(s, taze) {
   return once.then(function () {
     if (!iz || !iz.hafif) return;
     var i0 = iz;
-    return istek('POST', '/api/tv/hafif', { url: s.url }, 30000).then(function (r) { return r.yol; }, function () { i0.hafif = false; i0.hafifYok = Date.now(); });
+    if (!oturum.cihaz) { oturum.cihaz = Date.now().toString(36) + Math.random().toString(36).slice(2, 10); oturumKaydet(); }
+    return istek('POST', '/api/tv/hafif', { url: s.url, cihaz: oturum.cihaz }, 30000).then(function (r) { return r.yol; }, function () { i0.hafif = false; i0.hafifYok = Date.now(); });
   }).then(function (hafifYol) {
     if (hafifYol) return hafifYol;
     if (!iz || !iz.aktar) return s.url;
@@ -1680,6 +1681,7 @@ setInterval(function () {
   if (bekci.yer < 0 || bekci.s !== iz.s || Math.abs(v.currentTime - bekci.yer) > 0.2) {
     if (bekci.s !== iz.s) { bekci.s = iz.s; bekci.n = 0; bekci.acilis = 0; }
     if (bekci.acilis && bekci.yer >= 0 && simdi - bekci.sonAc > 180000) bekci.acilis = 0;
+    if (iz.hafif && bekci.yer >= 0 && !iz.varis && v.currentTime - bekci.yer > (simdi - bekci.an) / 1000 + 5) hafifSurer(bekci.yer);
     bekci.yer = v.currentTime; bekci.an = simdi; bekci.sayildi = false; return;
   }
   if (v.duration - v.currentTime < 5) return;
@@ -1694,6 +1696,21 @@ setInterval(function () {
   }
   if (gecen > (depoMu(iz.s.url) && !iz.hafif && bekci.acilis < 2 ? (iz.aktar ? 15000 : 10000) : bekci.acilis < 4 ? 25000 : 45000)) kurtar('durdu');
 }, 1000);
+// Hafif yayın sunucuda kapanmışsa (sunucu yeniden başladı) bazı cihazlar gelmeyen parçaları atlayıp
+// filmi hızla ileri sarıyor: yayın yoksa kaldığı yerden yenisi açılır
+function hafifSurer(yer) {
+  var i0 = iz, no = iz.acNo, x = new XMLHttpRequest();
+  if (v.src.indexOf('/hafif/') < 0 || iz.yokla === no) return;
+  iz.yokla = no;
+  x.open('GET', v.src);
+  x.onload = function () {
+    if (iz !== i0 || iz.acNo !== no) return;
+    iz.yokla = 0;
+    if (x.status === 404) { sarmaBirak(); kurtar('kapandi', yer); }
+  };
+  x.onerror = function () { i0.yokla = 0; };
+  x.send();
+}
 // oynatma bitince televizyonun videoyu ne kadar akıcı çizdiği kaydedilir (yapım bilgisi gitmez)
 function oynatmaOlcumu() {
   if (!TV || !iz || !iz.s || !v.webkitDecodedFrameCount) return;

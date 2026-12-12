@@ -4,7 +4,7 @@ Film 480p, saniyede en çok ~0,9 Mbit olarak 6 saniyelik parçalar hâlinde (HLS
 Parçalar istendikçe ffmpeg ile hazırlanır, izlenenin yaklaşık iki dakika önünde durur;
 sarınca oradan yeniden başlar. Zaman çizgisi filmin kendisiyle aynıdır (altyazı, kaldığın yer).
 
-  POST /api/tv/hafif {url}                → {"yol": ".../liste.m3u8"}
+  POST /api/tv/hafif {url, cihaz}         → {"yol": ".../liste.m3u8"}
   GET  /api/tv/hafif/<anahtar>/liste.m3u8
   GET  /api/tv/hafif/<anahtar>/<n>.ts
 """
@@ -37,13 +37,15 @@ PARCA = 6               # saniye
 ONDE = 20               # izlenenden bu kadar parça ileride duraklar
 GERIDE = 5              # izlenenden eski parçalar silinir
 YAKIN = 6               # bu kadar ilerideki parça için yeniden başlatılmaz, beklenir
-AYNI_ANDA = 2           # sunucunun işlemcisi bu kadarına rahat yeter
+AYNI_ANDA = 3           # sunucunun işlemcisi bu kadarına yeter (biri ortalama bir çekirdekten az)
+BIRAKILMIS = 25         # yer kalmadıysa bu kadar saniyedir istek gelmeyen yayının ffmpeg'i kapanır
 BOSTA = 90              # istek gelmeyince ffmpeg kapanır (parça istenince yeniden açılır)
 OMUR = 6 * 3600
 
 
 class HafifIn(BaseModel):
     url: str = Field(max_length=2000)
+    cihaz: str = Field(default="", max_length=40)
 
 
 class Oturum:
@@ -130,7 +132,9 @@ class Oturum:
 
 
 _oturumlar: dict[str, Oturum] = {}
-_sahip: dict[int, str] = {}         # hesap → son oturumu (televizyon yeniden açınca eskisi kapanır)
+# (hesap, cihaz) → son oturumu: aynı televizyon yeniden açınca eskisi kapanır. Hesap tek başına
+# yetmez; aynı hesapla ikinci bir cihazda film açılınca ilkindeki kesiliyordu.
+_sahip: dict[tuple[int, str], str] = {}
 _kilit = threading.Lock()
 
 
@@ -181,13 +185,18 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
         if sure < 30:
             raise HTTPException(502, "Video okunamadı")
         with _kilit:
-            if eski := _sahip.pop(acc, None):
+            for k in [k for k, v in _sahip.items() if v not in _oturumlar]:
+                del _sahip[k]
+            if eski := _sahip.pop((acc, b.cihaz), None):
                 _sil(eski)
-            if sum(o.calisiyor() for o in _oturumlar.values()) >= AYNI_ANDA:
+            calisan = sorted((o for o in _oturumlar.values() if o.calisiyor()), key=lambda o: o.son)
+            while len(calisan) >= AYNI_ANDA and time.time() - calisan[0].son > BIRAKILMIS:
+                calisan.pop(0).kapat()      # parça istenirse kaldığı yerden yeniden başlar
+            if len(calisan) >= AYNI_ANDA:
                 raise HTTPException(503, "Sunucu şu an meşgul")
             anahtar = secrets.token_urlsafe(24)
             _oturumlar[anahtar] = Oturum(b.url, sure, sesli)
-            _sahip[acc] = anahtar
+            _sahip[acc, b.cihaz] = anahtar
         return {"yol": f"/api/tv/hafif/{anahtar}/liste.m3u8"}
 
     @r.get("/api/tv/hafif/{anahtar}/liste.m3u8")
