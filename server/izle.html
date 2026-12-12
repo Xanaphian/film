@@ -155,14 +155,15 @@ $('ad').onkeydown = function (e) { if (e.key === 'Enter') $('tarayici').click();
 // ---------------------------------------------------------------- oda
 var oda = null;        // sunucudan gelen son durum
 var sonAn = -1, takili = 0;
+var akis = null;  // çevrilen video: { sb, kes, bitti, son, an }
 var hedef = null;      // { oynuyor, konum, t }: ortak zaman
 var medyaNo = -1, altNo = 0, sonOlay = 0, bitti = false;
 var tur = '', kayma = 0, hls = null, hazir = false, yuklemeNo = 0, hedefPaused = true, sarma = 0;
 
 function ortakKonum() { return !hedef ? 0 : hedef.konum + (hedef.oynuyor ? (performance.now() - hedef.t) / 1000 : 0); }
 function konum() { return kayma + (v.currentTime || 0); }
-// canlıda iki oynatıcının saati aynı değildir: odaya kendi sayımız değil ortak zaman gider
-function an() { return oda && oda.medya && oda.medya.canli ? ortakKonum() : konum(); }
+// canlıda iki oynatıcının saati aynı değildir, yetişirken de geride oluruz: odaya kendi sayımız değil ortak zaman gider
+function an() { return oda && oda.medya && (oda.medya.canli || Math.abs(konum() - ortakKonum()) > 1.5) ? ortakKonum() : konum(); }
 function sure() { var m = oda && oda.medya; return !m || m.canli ? 0 : m.sure || (tur !== 'cevir' && isFinite(v.duration) ? v.duration : 0); }
 
 function dongu() {
@@ -217,7 +218,8 @@ function kapandi(m) {
 // ---------------------------------------------------------------- video
 function birak() {
   yuklemeNo++;
-  hazir = false; kayma = 0;
+  hazir = false; kayma = 0; sarma = 0;
+  if (akis) { akis.bitti = true; akis.kes.abort(); akis = null; }
   if (hls) { hls.destroy(); hls = null; }
   hedefPaused = true;
   v.pause(); a.pause();
@@ -242,6 +244,7 @@ function yukle() {
         hls.loadSource(w.url); hls.attachMedia(v);
       } else v.src = w.url;
     } else {
+      if (w.tur === 'cevir' && akisAc(w.url)) return;
       v.src = w.url;
       if (w.tur === 'cift') a.src = w.ses;
     }
@@ -251,6 +254,93 @@ function yukle() {
     orta(e.message);
     bekle(5000).then(function () { if (no === yuklemeNo && !bitti) yukle(); });
   });
+}
+
+// ---- çevrilen video: akış okunup oynatıcıya parça parça verilir (MediaSource). Adresi
+// doğrudan verince tarayıcı ne kadar yükleyeceğine kendi karar verir, yetişmek mümkün olmaz.
+var ILERI = 60, GERI = 60;  // saniye: oynatılan yerin önünde / arkasında tutulan
+function akisAc(url) {
+  var MS = window.ManagedMediaSource || window.MediaSource;
+  if (!MS || !window.AbortController || !window.ReadableStream) return false;
+  var ms = new MS(), x = akis = { ms: ms, sb: null, kes: new AbortController(), bitti: false, son: false, an: performance.now() };
+  if (window.ManagedMediaSource) v.disableRemotePlayback = true;
+  var adres = URL.createObjectURL(ms);
+  ms.addEventListener('sourceopen', function () { URL.revokeObjectURL(adres); akisOku(x, url, 0); }, { once: true });
+  v.src = adres;
+  return true;
+}
+function bul(u, ad) {
+  var k = [0, 1, 2, 3].map(function (i) { return ad.charCodeAt(i); });
+  for (var i = 0; i + 4 <= u.length; i++) if (u[i] === k[0] && u[i + 1] === k[1] && u[i + 2] === k[2] && u[i + 3] === k[3]) return i;
+  return -1;
+}
+function ekle(x, u) {
+  return new Promise(function (tamam, hata) {
+    (function dene(n) {
+      if (x !== akis) return hata(new Error('eski'));
+      try {
+        x.sb.addEventListener('updateend', function () { tamam(); }, { once: true });
+        if (u) x.sb.appendBuffer(u); else x.sb.remove(0, Math.max(0.1, v.currentTime - GERI));
+      } catch (e) {
+        // bellek doldu: biraz oynatılmasını bekle
+        if (e.name !== 'QuotaExceededError' || n > 120) return hata(e);
+        bekle(500).then(function () { dene(n + 1); });
+      }
+    })(0);
+  });
+}
+function akisUcu() { var b = v.buffered; return b.length ? b.end(b.length - 1) : 0; }
+async function akisOku(x, url, kaydir) {
+  var geldi = 0;
+  try {
+    var r = await fetch(url, { signal: x.kes.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    var oku = r.body.getReader(), bas = new Uint8Array(0), basladi = false;
+    for (;;) {
+      var p = await oku.read();
+      if (x !== akis) return;
+      if (p.done) break;
+      var u = p.value;
+      if (!basladi) {
+        // başlık (moov) tamamlanınca kodek okunur
+        var t = new Uint8Array(bas.length + u.length); t.set(bas); t.set(u, bas.length); bas = t;
+        if (bul(bas, 'moof') < 0) continue;
+        basladi = true; u = bas;
+        if (!x.sb) {
+          var c = bul(bas, 'avcC'), on = function (n) { return ('0' + n.toString(16)).slice(-2); };
+          if (c < 0) throw new Error('kodek');
+          x.sb = x.ms.addSourceBuffer('video/mp4; codecs="avc1.' + on(bas[c + 5]) + on(bas[c + 6]) + on(bas[c + 7]) + (bul(bas, 'mp4a') > 0 ? ',mp4a.40.2' : '') + '"');
+        }
+        x.sb.timestampOffset = kaydir;
+      }
+      await ekle(x, u);
+      geldi += u.length; x.an = performance.now();
+      if (v.buffered.length && v.currentTime - v.buffered.start(0) > GERI + 30) await ekle(x, null);
+      // yeterince önde: bekle (ortak zamanın gerisindeyse bekleme)
+      while (x === akis && akisUcu() - Math.max(v.currentTime, ortakKonum() - kayma) > ILERI) { await bekle(500); x.an = performance.now(); }
+    }
+  } catch (e) {
+    if (x !== akis) return;
+    if (!geldi && !hazir) return tekrar('Bağlantı koptu, yeniden açılıyor…');
+  }
+  if (x !== akis) return;
+  x.bitti = true;
+  // filmin sonuna gelindi mi, yoksa bağlantı mı koptu (uzun duraklatma gibi)
+  x.son = !sure() || kayma + akisUcu() > sure() - 15;
+  if (x.son && x.ms.readyState === 'open' && !x.sb.updating) x.ms.endOfStream();
+}
+// kopan akış, elde kalan bitmeden kaldığı yerden sürdürülür
+function akisSurdur() {
+  var x = akis;
+  if (!x || !x.bitti || x.son || x.istendi || !x.sb || v.paused || akisUcu() - v.currentTime > 30) return;
+  x.istendi = true;
+  istek('/web', { bas: kayma + akisUcu(), medya_no: medyaNo }).then(function (w) {
+    setTimeout(function () { x.istendi = false; }, 5000);  // sürekli kopuyorsa sunucuyu boğma
+    if (x !== akis || w.tur !== 'cevir') return;
+    x.bitti = false; x.an = performance.now(); x.kes = new AbortController();
+    try { if (!x.sb.updating) x.sb.abort(); } catch (e) {}
+    akisOku(x, w.url, w.bas - kayma);
+  }, function () { setTimeout(function () { x.istendi = false; }, 3000); });
 }
 var tekrarSayisi = 0;
 function tekrar(m) {
@@ -290,8 +380,14 @@ function git(t) {
   // sarma bitmeden yeniden sarıp takılmasın
   sarma = performance.now() + 4000;
   if (tur !== 'cevir') { v.currentTime = t; if (tur === 'cift') a.currentTime = t; return; }
-  var y = t - kayma, b = v.buffered;
-  for (var i = 0; i < b.length; i++) if (y >= b.start(i) && y < b.end(i) - 0.5) { v.currentTime = y; return; }
+  var y = t - kayma, b = v.buffered, simdi = performance.now();
+  for (var i = 0; i < b.length; i++) if (y >= b.start(i) && y < b.end(i) - 0.5) { orta(''); v.currentTime = y; return; }
+  // akış bir önceki anahtar kareden başlar; küçük yuvarlama farkı başa denk gelir
+  if (b.length && y < b.start(0) && b.start(0) - y < 3) { v.currentTime = b.start(0); return; }
+  // Çevrilen video hazırlanırken ortak zaman ilerler. Akış filmden hızlı gelir: baştan
+  // istemek yine geride başlatırdı, gelen kısım ortak zamana yetişene kadar beklenir.
+  var uc = b.length ? b.end(b.length - 1) : 0;
+  if (akis && !akis.bitti && y >= uc - 0.5 && y - uc < 45 && simdi - akis.an < 15000) { sarma = simdi + 300; orta('Yetişiliyor…'); return; }
   yukle();
 }
 v.addEventListener('seeked', function () { sarma = Math.min(sarma, performance.now() + 800); if (tur === 'cift') sesEsle(true); });
@@ -303,6 +399,7 @@ function sesEsle(zorla) {
 setInterval(function () {
   if (!hazir || bitti) return;
   if (tur === 'cift') sesEsle(false);
+  if (tur === 'cevir') akisSurdur();
   // canlı yayın sessizce takıldıysa yeniden bağlan
   if (tur !== 'hls' || v.paused || v.currentTime !== sonAn) { sonAn = v.currentTime; takili = 0; }
   else if (++takili > 12) { takili = 0; return tekrar('Yayın takıldı, yeniden bağlanılıyor…'); }
