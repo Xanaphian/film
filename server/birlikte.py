@@ -197,11 +197,13 @@ def _zscale_var() -> bool:
     return " zscale " in r.stdout and " tonemap " in r.stdout
 
 
-def goruntu_suzgeci(hdr: str | None) -> str:
+def goruntu_suzgeci(hdr: str | None, yukseklik: int = 0) -> str:
     """720p'ye küçültür; HDR ise renkleri SDR'ye eşler (yoksa soluk görünür). Önce
-    küçültülür: eşleme kayan noktalı, 4K'da sunucuya ağır gelir."""
-    s = "scale=-2:'min(720,ih)'"
-    if hdr and _zscale_var():
+    küçültülür: eşleme kayan noktalı, 4K'da sunucuya ağır gelir. 4K HDR 540p'ye iner:
+    720p'de sunucu gerçek zamana yetişemedi (0,95x; 540p 1,3x)."""
+    esle = bool(hdr) and _zscale_var()
+    s = f"scale=-2:'min({540 if esle and yukseklik > 1440 else 720},ih)'"
+    if esle:
         # etiketi eksik dosyada zscale "no path between colorspaces" deyip durur: hepsi açıkça yazılır
         s += (f",format=yuv420p10le,setparams=color_primaries=bt2020:color_trc={hdr}:colorspace=bt2020nc:range=tv,"
               "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
@@ -218,7 +220,7 @@ def tarayici_karari(d: dict, ses_iz: int) -> dict:
     goruntu = v.get("codec_name") == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p")
     ses = not sesler or sesler[iz].get("codec_name") in ("aac", "mp3", "opus")
     kap = any(k in d.get("format", {}).get("format_name", "") for k in ("mp4", "matroska", "webm"))
-    return {"dogrudan": goruntu and ses and iz == 0 and kap, "kopya": goruntu, "hdr": HDR.get(v.get("color_transfer")), "ses": iz if sesler else None,
+    return {"dogrudan": goruntu and ses and iz == 0 and kap, "kopya": goruntu, "hdr": HDR.get(v.get("color_transfer")), "yukseklik": int(v.get("height") or 0), "ses": iz if sesler else None,
             "bas": float(d.get("format", {}).get("start_time") or 0), "sure": float(d.get("format", {}).get("duration") or 0)}
 
 
@@ -239,7 +241,7 @@ def komut(url: str, t: float, k: dict) -> list[str]:
     if k["kopya"]:
         c += ["-c:v", "copy"]
     else:
-        c += ["-vf", goruntu_suzgeci(k.get("hdr")), "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-maxrate", "2500k",
+        c += ["-vf", goruntu_suzgeci(k.get("hdr"), k.get("yukseklik") or 0), "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-maxrate", "2500k",
               "-bufsize", "5000k", "-pix_fmt", "yuv420p", "-g", "96", "-threads", "3"]
     return c + ["-sn", "-dn", "-max_muxing_queue_size", "2048", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
                 "-f", "mp4", "pipe:1"]
