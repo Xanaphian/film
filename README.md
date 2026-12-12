@@ -9,8 +9,9 @@ TorBox hesabınızla film, dizi ve anime arayıp **mevcut en yüksek kalitede** 
 3. **Kalite sıralaması**: Önce *anında açılan* (TorBox önbelleğindeki) kaynaklar, sonra kalite puanı: 4K > 1080p > 720p, REMUX > BluRay > WEB-DL, IMAX / Dolby Vision / HDR / Atmos / TrueHD bonusu; CAM/TS kayıtları en alta atılır.
 4. **İzle**: Kaynak TorBox hesabınıza eklenir, hazır olunca doğru dosya (bölüm eşleştirmesiyle) seçilir, TorBox akış linki alınır ve **mpv** ile *uygulama penceresinin içinde* oynatılır (ayrı pencere açılmaz; Ayarlar'dan kapatılabilir). ESC / q ile kapatıp uygulamaya dönersiniz.
 5. **Altyazı**: OpenSubtitles'tan tercih ettiğiniz dillerde (varsayılan Türkçe, sonra İngilizce) altyazı indirilip oynatıcıya eklenir. Bozuk Türkçe karakterler (Ã¼, ÅŸ…) ve eski Windows-1254 kodlamalı dosyalar otomatik düzeltilir. Videonun içindeki gömülü altyazılar da mpv'de seçilebilir. Sunucu videonun sesini baştan sona dinler (Silero VAD) ve altyazıyı **parça parça** konuşmalara oturtur; videonun içinde tam bir metin altyazı varsa (her dilde) ses yerine onun zamanlamasını örnek alır: başka kopyadan gelen altyazılardaki reklam arası/kesim farkları ve kare hızı farkı satır düzeyinde düzeltilir; videoya ait olmayan altyazı tespit edilip aynı dildeki uyan altyazıya geçilir. Sonuç video başına saklanır, sonra açanlara baştan düzgün gelir. Oynatma ne altyazının inmesini ne eşitlemeyi bekler: film hemen açılır, altyazı gelince eklenir, önce izlenen yerin çevresi dinlenir ve düzeltme oynarken uygulanır. Altyazı boyutu ve konumu Ayarlar'dan ve oynatırken altyazı menüsünden (bilgisayar ve telefon) ayarlanır.
-6. **Kaldığın yerden devam et**: İzlediğiniz yer kaydedilir; ana sayfadaki karttan tek tıkla aynı saniyeden devam edersiniz.
-7. **Kütüphane**: TorBox hesabınızdaki mevcut torrentleri listeler ve doğrudan oynatır.
+6. **Türkçe dublaj**: Yabancı yapımın dublajlı kopyası bulunursa sayfasında "Orijinal / Türkçe dublaj" seçimi çıkar. Seçim devam ederken, sonraki bölümde ve indirirken korunur; dublajlı kopya yoksa orijinal sesle açılır.
+7. **Kaldığın yerden devam et**: İzlediğiniz yer kaydedilir; ana sayfadaki karttan tek tıkla aynı saniyeden devam edersiniz.
+8. **Kütüphane**: TorBox hesabınızdaki mevcut torrentleri listeler ve doğrudan oynatır.
 
 ## İndirme (ilk kurulum)
 

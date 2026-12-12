@@ -35,7 +35,8 @@ Future<void> kaynakSec(BuildContext context, Hedef h, Onizleme p) async {
 
 /// Tek dokunuşla izle: kaynaklar bulunur, en iyisi (önbellekte, telefonda
 /// çalan, en yüksek puanlı) kendiliğinden açılır. Kaynak yoksa liste gösterilir.
-Future<void> hizliIzle(BuildContext context, Hedef h, Onizleme p) async {
+/// `onceki`: ses değiştirilip başka kopyayla devam ediliyorsa kaldığı yer.
+Future<void> hizliIzle(BuildContext context, Hedef h, Onizleme p, {GecmisKaydi? onceki}) async {
   final iptal = Iptal();
   final secilen = await showDialog<Kaynakli?>(
     context: context,
@@ -47,7 +48,7 @@ Future<void> hizliIzle(BuildContext context, Hedef h, Onizleme p) async {
   if (secilen == null) {
     await kaynakSec(context, h, p);
   } else {
-    await izle(context, h, secilen, p);
+    await izle(context, h, secilen, p, onceki: onceki);
   }
 }
 
@@ -219,6 +220,7 @@ Future<void> izle(BuildContext context, Hedef h, Kaynakli k, Onizleme? p, {Gecmi
     hash: k.hash,
     kaynakBaslik: k.baslik,
     dosyaAdi: k.dosyaAdi,
+    sesDili: h.sesDili,
     konum: onceki?.konum ?? 0,
     sure: onceki?.sure ?? 0,
   );
@@ -507,7 +509,16 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
 
   Future<void> _ac() async {
     await _ozellik('slang', 'tr,tur,tr-TR,en,eng');
-    await _ozellik('alang', widget.turkce || widget.sesUrl != null ? 'tr,tur,tr-TR' : 'tr,tur,en,eng');
+    final ses = _sesDili;
+    await _ozellik(
+        'alang',
+        widget.turkce || widget.sesUrl != null || ses == 'tr'
+            ? 'tr,tur,tr-TR'
+            : ses != null
+                ? {...sesKodlari(ses), 'en', 'eng'}.join(',')
+                : 'tr,tur,en,eng');
+    // dublajda gömülü Türkçe altyazı kendiliğinden açılmasın
+    if (_dublaj) await _ozellik('subs-with-matching-audio', 'no');
     await _ozellik('demuxer-max-bytes', '${96 * 1024 * 1024}');
     await _ozellik('demuxer-readahead-secs', '30');
     await _ozellik('network-timeout', '60');
@@ -562,6 +573,9 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       _kayitZamani = Timer.periodic(const Duration(seconds: 15), (_) => _kaydet());
     }
   }
+
+  String? get _sesDili => widget.kayit?.sesDili;
+  bool get _dublaj => !widget.turkce && _sesDili == 'tr';
 
   void _esitlemeBaslat() {
     if (widget.sesUrl == null && widget.indirme == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
@@ -691,7 +705,9 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       await indirileniOynat(nav.context, yerel);
       return;
     }
-    final h = b.hedef..turkce = widget.turkce;
+    final h = b.hedef
+      ..turkce = widget.turkce
+      ..sesDili = _sesDili;
     final on = widget.kayit!.onizleme;
     final iptal = Iptal();
     final k = await showDialog<Kaynakli?>(
@@ -799,13 +815,19 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     return false;
   }
 
-  /// Altyazı: Türk yapımında kapalı. Değilse önce videonun içindeki Türkçe
+  /// Altyazı: Türk yapımında ve dublajda kapalı. Değilse önce videonun içindeki Türkçe
   /// (zamanlaması kesin doğru), sonra indirilen Türkçe, o da yoksa İngilizce.
   void _altyaziSec(Tracks t) {
     if (_altyaziKarari || _altyazilar.isEmpty) return;
     if (t.video.length <= 2 && t.audio.length <= 2) return; // izler henüz gelmedi ("auto"/"no")
     _altyaziKarari = true;
     if (widget.turkce) return;
+    if (_dublaj) {
+      // dil etiketi olmayan sesde kopyanın adına güvenilir
+      final sesler = t.audio.where((s) => s.id != 'auto' && s.id != 'no').map((s) => (s.language ?? '').toLowerCase());
+      if (sesler.any((l) => ['', 'und', 'tr', 'tur', 'tr-tr'].contains(l))) return;
+      bildir(context, 'Bu kopyada Türkçe ses yok, orijinal ses çalıyor');
+    }
     SubtitleTrack? gomuluTr;
     final eksik = RegExp('forced|sign|song|zorunlu', caseSensitive: false); // yalnız tabela/yabancı replik
     for (final s in t.subtitle) {

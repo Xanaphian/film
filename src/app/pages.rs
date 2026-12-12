@@ -260,6 +260,7 @@ impl App {
             season: tg.season,
             episode: tg.episode,
             kitsu: tg.kitsu.clone(),
+            ses_dili: self.secilen_ses().or_else(|| self.detail.as_ref().filter(|d| d.dublaj == Some(true)).map(|_| "tr".into())),
             ..Default::default()
         };
         let c = ctx.clone();
@@ -295,12 +296,13 @@ impl App {
             filename: path.file_name().map(|n| n.to_string_lossy().to_string()),
             position: prev.as_ref().map(|p| p.position).unwrap_or(0.0),
             duration: prev.as_ref().map(|p| p.duration).unwrap_or(0.0),
+            ses_dili: it.ses_dili.clone(),
             updated: history::now(),
         };
         let start = (self.cfg.resume && !entry.finished() && entry.position > 0.0).then_some(entry.position);
         let (cfg, title, subs) = (self.cfg.clone(), it.label(), it.subs.clone());
         self.oynat(Playback::new(it.label(), "Açılıyor…", Some(entry)), ctx, move |opts, cancel, emit| {
-            play::play_local(&cfg, &path, &title, &subs, PlayOptions { start, ..opts }, cancel, emit)
+            play::play_local(&cfg, &path, &title, &subs, PlayOptions { start, ses_dili: it.ses_dili.clone(), ..opts }, cancel, emit)
         });
     }
 
@@ -1056,6 +1058,7 @@ impl App {
         let turkish = self.detail_turkish();
         let sources = self.usable_sources();
         let alt_open = d.alt_open;
+        let (dublaj_var, dublaj) = (self.dublaj_var(), self.dublaj_secili());
         let warnings = d.warnings.clone();
         let best = self.en_iyi_kaynak(&sources);
         let alts: Vec<Source> = sources::alternatives(&sources, best.as_ref(), only_cached, 4).into_iter().cloned().collect();
@@ -1105,6 +1108,19 @@ impl App {
         ui.add_space(10.0);
         if self.acik_oda().is_some() {
             self.birlikte_satiri(ui, acts);
+            ui.add_space(8.0);
+        }
+
+        // Yabancı yapım: dublajlı kopya bulunduysa ses seçimi
+        if dublaj_var {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new("Ses").font(t::f(12.5)).color(t::TEXT_FAINT));
+                let mut v = dublaj as usize;
+                if t::segmented(ui, &mut v, &["Orijinal", "Türkçe dublaj"]) {
+                    acts.push(Action::Dublaj(v == 1));
+                }
+            });
             ui.add_space(8.0);
         }
 

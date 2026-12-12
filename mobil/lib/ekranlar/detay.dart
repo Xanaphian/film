@@ -1,5 +1,7 @@
 // Film/dizi detayı: bilgiler, sezon ve bölümler, oyuncular; "İzle" ile kaynak listesi.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../indirmeler.dart';
@@ -27,6 +29,10 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
   int? _sezon;
   Map<String, GecmisKaydi> _gecmis = {};
 
+  /// Yabancı yapımın Türkçe dublajlı kopyası bulundu mu, kullanıcı hangisini seçti
+  bool _dublajVar = false;
+  bool? _dublajSecim;
+
   @override
   void initState() {
     super.initState();
@@ -46,7 +52,8 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
         final e = await ekler(d.tmdbId!, d.onizleme.tur != Tur.movie);
         if (mounted) setState(() => _e = e);
       }
-      _gecmisYukle();
+      await _gecmisYukle();
+      unawaited(_dublajBak());
     } catch (e) {
       if (mounted) setState(() => _hata = e.toString());
     }
@@ -59,6 +66,37 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     } catch (_) {}
   }
 
+  /// Filmin (dizide sıradaki bölümün) kopyalarına bakar: dublajlısı varsa ses seçimi çıkar.
+  Future<void> _dublajBak() async {
+    final d = _d;
+    if (d == null || _turkce) return;
+    try {
+      final (l, _) = await kaynaklar(d.bolumler.isEmpty ? d.filmHedefi : _devamEdilecekBolum(d)!.hedef);
+      if (mounted) setState(() => _dublajVar = l.any((k) => k.dublajli));
+    } catch (_) {}
+  }
+
+  /// Seçilmediyse bu yapımın son izlendiği ses
+  bool get _dublaj {
+    if (_dublajSecim != null) return _dublajSecim!;
+    final d = _d;
+    if (d == null) return false;
+    GecmisKaydi? son;
+    for (final a in [d.filmHedefi.anahtar, for (final b in d.bolumler) b.hedef.anahtar]) {
+      final g = _gecmis[a];
+      if (g != null && (son == null || g.guncellendi > son.guncellendi)) son = g;
+    }
+    return son?.sesDili == 'tr';
+  }
+
+  /// Oynatıcıya verilecek ses: dublajı olan filmde "Orijinal" gerçekten orijinal dili açar.
+  String? get _sesDili {
+    if (_turkce) return null;
+    if (_dublaj) return 'tr';
+    final o = _e?.orijinalDil ?? '';
+    return _dublajVar && o.isNotEmpty ? o : null;
+  }
+
   bool get _turkce => (_e?.orijinalDil == 'tr') || (_d?.turkUlke ?? false);
 
   Onizleme get _p => _d?.onizleme ?? widget.onizleme;
@@ -66,10 +104,24 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
   /// liste: kaynak listesini aç; değilse en iyi kaynak kendiliğinden oynar.
   Future<void> _izle(Hedef h, {bool liste = false}) async {
     h.turkce = h.turkce || _turkce;
+    h.sesDili = _sesDili;
     if (liste) {
       await kaynakSec(context, h, _p);
     } else {
       await hizliIzle(context, h, _p);
+    }
+    _gecmisYukle();
+  }
+
+  /// Kaldığı yerden; ses seçimi değiştiyse aynı yerden ama öteki sesli kopyayla.
+  Future<void> _devam(GecmisKaydi g) async {
+    if (_dublajSecim != null && _dublajSecim != (g.sesDili == 'tr')) {
+      final h = g.hedef
+        ..turkce = _turkce
+        ..sesDili = _sesDili;
+      await hizliIzle(context, h, _p, onceki: g);
+    } else {
+      await kaldigiYerdenIzle(context, g);
     }
     _gecmisYukle();
   }
@@ -82,6 +134,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     if (d == null) return;
     for (final (h, _) in hedefler) {
       h.turkce = h.turkce || _turkce;
+      h.sesDili = _sesDili;
     }
     indirmeOnayi(context, hedefler, _p, _dakika(d));
   }
@@ -172,14 +225,22 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             child: const Text('Türk yapımı · Türkçe sesli kaynaklar', style: TextStyle(color: R.hazirFg, fontSize: 12)),
           ),
         ],
+        if (_dublajVar && !_turkce) ...[
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, children: [
+            for (final (tr, ad) in const [(false, 'Orijinal ses'), (true, 'Türkçe dublaj')])
+              ChoiceChip(
+                label: Text(ad, style: TextStyle(color: _dublaj == tr ? R.bg : R.metin)),
+                selected: _dublaj == tr,
+                onSelected: (_) => setState(() => _dublajSecim = tr),
+              ),
+          ]),
+        ],
         const SizedBox(height: 14),
         Wrap(spacing: 10, runSpacing: 10, children: [
           if (!dizi && filmKaydi != null && !filmKaydi.bitti)
             FilledButton.icon(
-              onPressed: () async {
-                await kaldigiYerdenIzle(context, filmKaydi);
-                _gecmisYukle();
-              },
+              onPressed: () => _devam(filmKaydi),
               icon: const Icon(Icons.play_arrow),
               label: Text('Devam et · ${filmKaydi.kalanEtiket}'),
             ),
@@ -413,10 +474,9 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
           ListTile(
             leading: const Icon(Icons.play_arrow),
             title: const Text('Kaldığın yerden devam et'),
-            onTap: () async {
+            onTap: () {
               Navigator.pop(c);
-              await kaldigiYerdenIzle(context, g);
-              _gecmisYukle();
+              _devam(g);
             },
           ),
           ListTile(

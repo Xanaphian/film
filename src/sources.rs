@@ -137,13 +137,36 @@ pub fn flags(desc: &str) -> Vec<String> {
     out
 }
 
-/// Başlık + açıklamadan Türkçe ses olup olmadığını tahmin eder.
-pub fn audio_turkish(title: &str, desc: &str) -> Option<bool> {
-    let f = flags(desc);
-    let t = format!(" {} ", format!("{title} {desc}").to_uppercase().replace(['.', '_', '[', ']', '(', ')', '-', '/', ','], " "));
+/// Başlık + açıklamadan Türkçe ses olup olmadığını tahmin eder. `yerli`: Türk yapımı.
+///
+/// Torrentio'nun bayrakları altyazı dillerini de sayar: 20-30 bayrağın arasındaki 🇹🇷
+/// yabancı filmde çoğunlukla yalnız altyazıdır, tek başına Türkçe ses sayılmaz.
+pub fn audio_turkish(title: &str, desc: &str, yerli: bool) -> Option<bool> {
+    let duz = |s: &str| {
+        let s = s.to_uppercase().replace(['.', '_', '[', ']', '(', ')', '-', '/', ',', '+', '~', '|'], " ");
+        format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    let mut f = flags(desc);
+    f.sort();
+    f.dedup();
+    let bayrak = f.iter().any(|x| x == "TR");
+    let ad = duz(title);
+    let t = duz(&format!("{title} {desc}"));
     let has = |pats: &[&str]| pats.iter().any(|p| t.contains(p));
-    if f.iter().any(|x| x == "TR") || has(&[" TR ", " TUR ", " TURKISH ", " TÜRKÇE ", " TURKCE ", " DUAL TR ", " TRDUB ", " TR DUBLAJ "]) {
+    // adında altyazıdan söz ediliyorsa yalın "TR" altyazı dili olabilir
+    let altyazi = [" SUB ", " SUBS ", " ESUB ", " ESUBS ", " SUBBED ", " SUBTITLES ", " ALTYAZI ", " ALTYAZILI "].iter().any(|p| ad.contains(p));
+    let cift = has(&[" DUAL ", " MULTI AUDIO "]);
+    let kesin = has(&[
+        " DUBLAJ ", " DUBLAJLI ", " TRDUB ", " TR DUB ", " TURKISH DUB ", " TURKISH DUBBED ", " TURKISH AUDIO ",
+        " TÜRKÇE SES ", " TURKCE SES ", " DUAL TR ", " DUAL TUR ", " DUAL TURKISH ", " TURG ", " TURKO ",
+    ]);
+    let yalin = has(&[" TR ", " TUR ", " TURKISH ", " TÜRKÇE ", " TURKCE "]);
+    let az_dil = f.iter().all(|x| ["TR", "GB", "US"].contains(&x.as_str())) || (cift && f.len() <= 3);
+    if kesin || (yalin && (yerli || !altyazi)) || (bayrak && (yerli || (az_dil && !altyazi))) {
         return Some(true);
+    }
+    if bayrak {
+        return None;
     }
     let foreign_flag = f.iter().any(|x| x != "GB" && x != "US");
     let dub = has(&[
@@ -161,6 +184,17 @@ pub fn audio_turkish(title: &str, desc: &str) -> Option<bool> {
 pub fn turkish_only(list: &[Source]) -> Vec<Source> {
     let mut v: Vec<Source> = list.iter().filter(|s| s.audio_tr != Some(false)).cloned().collect();
     v.sort_by_key(|s| (std::cmp::Reverse(s.audio_tr == Some(true)), std::cmp::Reverse(rank(s))));
+    v
+}
+
+/// Yabancı yapımın Türkçe dublajlı (CAM olmayan) kopyaları, iyiden kötüye.
+pub fn dublajli(list: &[Source], only_cached: bool) -> Vec<Source> {
+    let mut v: Vec<Source> = list
+        .iter()
+        .filter(|s| s.audio_tr == Some(true) && !s.tags.contains(&"CAM") && (!only_cached || s.cached))
+        .cloned()
+        .collect();
+    v.sort_by_key(|s| std::cmp::Reverse(rank(s)));
     v
 }
 
@@ -205,7 +239,7 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
         // Torrentio isim satırında çözünürlüğü verir ("Torrentio\n4k") — puana katılsın
         let full = format!("{title} {}", name.replace('\n', " "));
         let (score, tags) = score_title(&full);
-        let audio_tr = audio_turkish(&title, &format!("{desc} {name}"));
+        let audio_tr = audio_turkish(&title, &format!("{desc} {name}"), target.turkish);
         out.push(Source {
             hash: hash.to_lowercase(),
             title,
@@ -231,7 +265,7 @@ fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
         .map(|t| {
             let title = if t.raw_title.is_empty() { t.title.clone() } else { t.raw_title.clone() };
             let (score, tags) = score_title(&title);
-            let audio_tr = audio_turkish(&title, "");
+            let audio_tr = audio_turkish(&title, "", target.turkish);
             Source {
                 hash: t.hash.to_lowercase(),
                 title,
@@ -278,7 +312,8 @@ pub fn find(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
                             if e.filename.is_none() {
                                 e.filename = s.filename.clone();
                             }
-                            if e.audio_tr.is_none() {
+                            // biri Türkçe ses buldu ise o geçerli (ötekinin açıklaması eksik olabilir)
+                            if e.audio_tr.is_none() || s.audio_tr == Some(true) {
                                 e.audio_tr = s.audio_tr;
                             }
                             if s.score > e.score {
@@ -406,11 +441,40 @@ mod tests {
 
     #[test]
     fn detects_turkish_and_dubbed() {
-        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.1080p.WEB-DL", "👤 5 💾 2 GB ⚙️ RuTracker\n🇷🇺"), Some(false));
-        assert_eq!(audio_turkish("Poyraz Karayel S01E01 720p TR", ""), Some(true));
-        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.720p", "🇹🇷"), Some(true));
-        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.720p", "👤 3"), None);
+        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.1080p.WEB-DL", "👤 5 💾 2 GB ⚙️ RuTracker\n🇷🇺", true), Some(false));
+        assert_eq!(audio_turkish("Poyraz Karayel S01E01 720p TR", "", true), Some(true));
+        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.720p", "🇹🇷", true), Some(true));
+        assert_eq!(audio_turkish("Poyraz.Karayel.S01E01.720p", "👤 3", true), None);
+        assert_eq!(audio_turkish("Kulup.S01E01.1080p.NF.WEB-DL", "🇬🇧 / 🇩🇪 / 🇫🇷 / 🇪🇸 / 🇹🇷", true), Some(true));
         assert_eq!(flags("🇬🇧 / 🇷🇺"), vec!["GB", "RU"]);
+    }
+
+    #[test]
+    fn dublaj_ile_altyaziyi_ayirir() {
+        let ses = |t: &str, d: &str| audio_turkish(t, d, false);
+        // gerçek kopya adları
+        assert_eq!(ses("The Prestige 2006 1080p DUAL NF WEB-DL x264 EAC3 5 1 - HdT", "Dual Audio / 🇬🇧 / 🇹🇷"), Some(true));
+        assert_eq!(ses("Interstellar (2014) 2160p MAX WEB-DL [EN-TR] DDP5.1 H.265-TURG", ""), Some(true));
+        assert_eq!(ses("Home.Alone.1990.Turkish.DVDRiP.x264-WaLMaRT", "🇹🇷"), Some(true));
+        assert_eq!(ses("Resident Evil 2026 1080p DUAL [TUR+ENG] AMZN WEB-DL x264 EAC3 5.1 - HdT", "Dual Audio / 🇬🇧 / 🇹🇷"), Some(true));
+        // çok dilli altyazı
+        assert_eq!(ses("Steps.2026.1080p.10bit.WEBRip.6CH.x265.HEVC-PSA", "🇬🇧 / 🇯🇵 / 🇷🇺 / 🇮🇹 / 🇵🇹 / 🇹🇷 / 🇸🇦"), None);
+        assert_eq!(ses("Toy.Story.5.2026.2160p.MULTi.DDP5.1-BTM", "Multi Audio / 🇬🇧 / 🇵🇹 / 🇪🇸 / 🇫🇷 / 🇹🇷"), None);
+        assert_eq!(ses("Klaus (2019) English 720p HDRip x264 ESubs 800MB - TR", ""), None);
+        assert_eq!(ses("Hope 2026 MUBi 1080p WEB-DL DDP5 1 H 264-MiRA", "🇰🇷 / 🇹🇷"), None);
+    }
+
+    #[test]
+    fn dublajli_kopyalar() {
+        let mut a = src("a", "Movie 1080p WEB-DL DUAL", true, 4);
+        let mut c = src("c", "Movie Turkish Dubbed HDCAM", true, 4);
+        let mut d = src("d", "Movie 2160p DUAL", false, 9);
+        for s in [&mut a, &mut c, &mut d] {
+            s.audio_tr = Some(true);
+        }
+        let l = vec![src("b", "Movie 2160p REMUX", true, 20), d, c, a];
+        assert_eq!(dublajli(&l, false).iter().map(|s| s.hash.as_str()).collect::<Vec<_>>(), ["a", "d"]);
+        assert_eq!(dublajli(&l, true).len(), 1);
     }
 
     #[test]

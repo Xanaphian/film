@@ -36,7 +36,8 @@ Future<Ekler?> ekler(int tmdbId, bool dizi) async {
   }
 }
 
-/// Kaynaklar ve uyarılar. Türk yapımlarında yalnızca Türkçe sesli olanlar.
+/// Kaynaklar ve uyarılar. Türk yapımlarında yalnızca Türkçe sesli olanlar;
+/// dublaj seçiliyse dublajlılar önce.
 Future<(List<Kaynakli>, List<String>)> kaynaklar(Hedef h) async {
   final v = await _api.cekirdek('kaynak/bul', {'target': h.json}, sure: const Duration(seconds: 90));
   final l = v as List;
@@ -50,7 +51,10 @@ Future<(List<Kaynakli>, List<String>)> kaynaklar(Hedef h) async {
       return a.karsilastir(b);
     });
   } else {
-    liste.sort((a, b) => a.karsilastir(b));
+    liste.sort((a, b) {
+      if (h.dublaj && a.dublajli != b.dublajli) return a.dublajli ? -1 : 1;
+      return a.karsilastir(b);
+    });
   }
   return (liste, uyarilar);
 }

@@ -44,6 +44,8 @@ pub struct Item {
     /// Kaynak (yeniden denemede aynı sürüm kullanılır)
     pub hash: String,
     pub source_title: String,
+    /// Seçilen ses dili ("tr" dublaj, başka kod orijinal)
+    pub ses_dili: Option<String>,
     pub path: Option<PathBuf>,
     pub subs: Vec<PathBuf>,
     pub total: u64,
@@ -71,6 +73,7 @@ impl Item {
             episode: self.episode,
             kitsu: self.kitsu.clone(),
             turkish: false,
+            ses_dili: self.ses_dili.clone(),
         }
     }
 
@@ -264,7 +267,12 @@ impl Downloads {
             None => {
                 status("En iyi sürüm aranıyor…".into());
                 let (list, _) = sources::find(tb, &target);
-                sources::best(&list, |s| cfg.quality_ok(&s.tags), false).cloned().ok_or("Uygun kaynak bulunamadı")?
+                let uygun = |s: &Source| cfg.quality_ok(&s.tags);
+                let dublajli = if target.dublaj() { sources::dublajli(&list, false) } else { vec![] };
+                sources::best(&dublajli, uygun, false)
+                    .or_else(|| sources::best(&list, uygun, false))
+                    .cloned()
+                    .ok_or("Uygun kaynak bulunamadı")?
             }
         };
         self.update(&key, |i| {

@@ -211,7 +211,7 @@ mod tests {
         let g: Vec<skip::Segment> = serde_json::from_value(serde_json::to_value(vec![seg.clone()]).unwrap()).unwrap();
         assert_eq!(g[0], seg);
 
-        let t = Target { title: "Ayla".into(), imdb: Some("tt1".into()), season: Some(1), episode: Some(2), kitsu: Some(("kitsu:1".into(), 3)), turkish: true };
+        let t = Target { title: "Ayla".into(), imdb: Some("tt1".into()), season: Some(1), episode: Some(2), kitsu: Some(("kitsu:1".into(), 3)), turkish: true, ses_dili: None };
         let g: Target = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         assert_eq!(g.kitsu, t.kitsu);
 

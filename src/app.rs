@@ -114,6 +114,8 @@ struct Detail {
     extras: Option<tmdb::Extras>,
     /// Diğer sürümler açık mı
     alt_open: bool,
+    /// Yabancı yapımda ses seçimi: Some(true) Türkçe dublaj, Some(false) orijinal, None ayardaki dil
+    dublaj: Option<bool>,
     /// Uzun animelerde bölüm aralığı (ör. 101–200 için 100)
     ep_from: u32,
     /// Türk yapımları için YouTube'daki resmi yayınlar
@@ -179,6 +181,8 @@ enum Action {
     LibTab(LibTab),
     EpRange(u32),
     ToggleAlt,
+    /// Ses: true Türkçe dublaj, false orijinal
+    Dublaj(bool),
     OpenEntry(Entry),
     InstallUpdate,
     /// Birlikte izlemeyi aç / kapat
@@ -525,6 +529,7 @@ impl App {
             autoplay: false,
             extras: None,
             alt_open: false,
+            dublaj: None,
             ep_from: 0,
             yt: vec![],
             yt_key: String::new(),
@@ -540,11 +545,40 @@ impl App {
             || d.meta.as_ref().is_some_and(|m| catalog::is_turkish_country(m.country.as_deref()))
     }
 
-    /// Gösterilecek/oynatılacak kaynaklar: Türk yapımlarında yalnızca Türkçe sesli olanlar.
+    /// Açık yabancı yapımın Türkçe dublajlı kopyası bulundu mu
+    fn dublaj_var(&self) -> bool {
+        !self.detail_turkish() && self.detail.as_ref().is_some_and(|d| !sources::dublajli(&d.sources, self.cfg.only_cached).is_empty())
+    }
+
+    /// Dublaj seçili mi (elle seçilmediyse ayarlardaki ses dili Türkçe ise)
+    fn dublaj_secili(&self) -> bool {
+        self.dublaj_var() && self.detail.as_ref().and_then(|d| d.dublaj).unwrap_or(self.cfg.audio_lang == "tur")
+    }
+
+    /// Oynatıcıya verilecek ses dili. Dublajı olan filmde "Orijinal" gerçekten orijinal dili
+    /// açsın: çift dilli kopyaların ilk sesi çoğu zaman dublajdır.
+    fn secilen_ses(&self) -> Option<String> {
+        if !self.dublaj_var() {
+            return None;
+        }
+        if self.dublaj_secili() {
+            return Some("tr".into());
+        }
+        let d = self.detail.as_ref()?;
+        if d.dublaj.is_none() && !self.cfg.audio_lang.is_empty() {
+            return None;
+        }
+        d.extras.as_ref().map(|x| x.original_language.clone()).filter(|l| !l.is_empty())
+    }
+
+    /// Gösterilecek/oynatılacak kaynaklar: Türk yapımlarında yalnızca Türkçe sesli olanlar,
+    /// dublaj seçiliyse yalnızca dublajlılar.
     fn usable_sources(&self) -> Vec<Source> {
         let Some(d) = self.detail.as_ref() else { return vec![] };
         if self.detail_turkish() {
             sources::turkish_only(&d.sources)
+        } else if self.dublaj_secili() {
+            sources::dublajli(&d.sources, self.cfg.only_cached)
         } else {
             d.sources.clone()
         }
@@ -798,6 +832,7 @@ impl App {
             hash: source.hash.clone(),
             source_title: source.title.clone(),
             filename: source.filename.clone(),
+            ses_dili: target.ses_dili.clone(),
             position: prev.map(|p| p.position).unwrap_or(0.0),
             duration: prev.map(|p| p.duration).unwrap_or(0.0),
             updated: history::now(),
@@ -890,6 +925,7 @@ impl App {
             episode: e.episode,
             kitsu: e.kitsu.clone(),
             turkish: false,
+            ses_dili: e.ses_dili.clone(),
         };
         let source = Source {
             hash: e.hash.clone(),
@@ -1250,7 +1286,11 @@ impl App {
         }
     }
 
-    fn watch_with_history(&mut self, tg: Target, s: Source, ctx: &egui::Context) {
+    fn watch_with_history(&mut self, mut tg: Target, s: Source, ctx: &egui::Context) {
+        tg.ses_dili = self.secilen_ses();
+        if !self.dublaj_var() && !self.detail_turkish() && self.detail.as_ref().is_some_and(|d| d.dublaj == Some(true)) {
+            self.toast(ctx, "Bunun dublajlı kopyası bulunamadı, orijinal sesle açılıyor", false);
+        }
         if let Some(g) = self.detail.as_ref().and_then(|d| d.meta.as_ref()).map(|m| m.genres.clone()) {
             self.local.add_taste(&g);
         }
@@ -1348,7 +1388,14 @@ impl App {
                         d.alt_open = !d.alt_open;
                     }
                 }
+                Action::Dublaj(tr) => {
+                    if let Some(d) = self.detail.as_mut() {
+                        d.dublaj = Some(tr);
+                        d.alt_open = false;
+                    }
+                }
                 Action::OpenEntry(e) => {
+                    let ses = e.ses_dili.as_deref().map(|l| l == "tr");
                     let p = Preview {
                         id: e.meta_id.clone(),
                         kind: Kind::from_key(&e.kind),
@@ -1363,6 +1410,9 @@ impl App {
                     };
                     if !p.id.is_empty() {
                         self.open_detail(p, ctx);
+                        if let Some(d) = self.detail.as_mut() {
+                            d.dublaj = ses;
+                        }
                     }
                 }
                 Action::InstallUpdate => self.install_update(ctx),

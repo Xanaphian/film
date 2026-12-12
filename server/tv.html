@@ -693,7 +693,7 @@ function gecmistenOynat(e) {
   var hedef = { title: e.title, imdb: e.imdb, season: e.season, episode: e.episode, kitsu: e.kitsu, turkish: false };
   var on = { id: e.meta_id, kind: e.kind === 'series' ? 'Series' : e.kind === 'anime' ? 'Anime' : 'Movie', stype: e.stype, name: e.title, poster: e.poster, background: e.background };
   // dizi ise bölüm listesi (sonraki bölüm için) ve orijinal dil arka planda gelir
-  izle({ onizleme: on, hedef: hedef, baslangic: e.position || 0, kaynak: e.hash ? { hash: e.hash, title: e.source_title, filename: e.filename, cached: true } : null });
+  izle({ onizleme: on, hedef: hedef, baslangic: e.position || 0, dublaj: e.ses_dili === 'tr', kaynak: e.hash ? { hash: e.hash, title: e.source_title, filename: e.filename, cached: true } : null });
 }
 
 // ---------------------------------------------------------------- detay
@@ -733,6 +733,36 @@ function detayAc(p) {
 
 function turkUlke(dt) { var c = String(dt.country || '').toLowerCase(); return c.indexOf('turkey') >= 0 || c.indexOf('türkiye') >= 0 || c.indexOf('turkiye') >= 0; }
 
+// ---- ses seçimi: yabancı yapımın Türkçe dublajlı kopyası varsa "Orijinal / Türkçe dublaj"
+// TV ilk sesi çalar; ilk sesi Türkçe çıkmayan kopya oynatırken atlanır.
+function dublajlilar(l) {
+  return l.filter(function (k) { return k.audio_tr === true && (k.tags || []).indexOf('CAM') < 0 && true; });
+}
+function dublajBak(dt, hedef) {
+  sesCiz(dt);
+  var a = hedefAnahtari(hedef);
+  if (turkUlke(dt) || dt._dublajBakilan === a) return;
+  dt._dublajBakilan = a;
+  cekirdek('kaynak/bul', { target: hedef }, 90000).then(function (l) {
+    if (detayVeri !== dt || dt._dublajBakilan !== a) return;
+    dt._dublajVar = dublajlilar(l[0] || []).length > 0;
+    sesCiz(dt);
+  }, function () {});
+}
+function sesCiz(dt) {
+  var y = $('dSes');
+  if (!y) return;
+  if (!dt._dublajVar || (detayEk && detayEk.original_language === 'tr')) { y.innerHTML = ''; return; }
+  var c = function (d, ad) { return '<span class="dug kucuk' + (!!dt._dublaj === d ? ' sec' : '') + '" data-ses="' + (d ? 1 : 0) + '">' + ad + '</span>'; };
+  y.innerHTML = c(false, 'Orijinal ses') + c(true, 'Türkçe dublaj');
+  var l = y.querySelectorAll('[data-ses]');
+  for (var i = 0; i < l.length; i++) l[i].onclick = function () { dt._dublaj = this.getAttribute('data-ses') === '1'; detayDugmeleri(); };
+}
+// Yarım kalan kopya, ses seçimi değişmediyse yeniden kullanılır
+function kalanKopya(dt, g) {
+  return g && g.hash && (g.ses_dili === 'tr') === !!dt._dublaj ? { hash: g.hash, title: g.source_title, filename: g.filename, cached: true } : null;
+}
+
 function detayDugmeleri() {
   var dt = detayVeri, on = dt.preview;
   var bolumler = dt.episodes || [];
@@ -744,11 +774,13 @@ function detayDugmeleri() {
       var hedef = { title: on.name, imdb: dt.imdb_id, season: null, episode: null, kitsu: on.kind === 'Anime' ? [on.id.replace('kitsu:', ''), 1] : null, turkish: turkUlke(dt) };
       var g = bul(hedefAnahtari(hedef));
       var devam = g && !gecmisBitti(g) && g.position > 30;
+      if (dt._dublaj == null && g) dt._dublaj = g.ses_dili === 'tr';
       h += '<span class="dug ana" id="izleBtn" style="font-size:30px;padding:18px 40px">▶ ' + (devam ? 'Devam et (' + sureYaz(g.position) + ')' : 'İzle') + '</span>';
       if (devam) h += '<span class="dug" id="bastanBtn" style="font-size:26px;padding:18px 30px">Baştan izle</span>';
       h += '<span class="dug" id="geriBtn" style="font-size:26px;padding:18px 30px">◀ Geri</span>';
-      $('dDugmeler').innerHTML = h;
-      var oyna = function (bas) { izle({ onizleme: on, hedef: hedef, baslangic: bas, kaynak: bas && g && g.hash ? { hash: g.hash, title: g.source_title, filename: g.filename, cached: true } : null }); };
+      $('dDugmeler').innerHTML = h + '<div id="dSes" style="margin-top:6px"></div>';
+      dublajBak(dt, hedef);
+      var oyna = function (bas) { izle({ onizleme: on, hedef: hedef, baslangic: bas, dublaj: !!dt._dublaj, kaynak: bas ? kalanKopya(dt, g) : null }); };
       $('izleBtn').onclick = function () { oyna(devam ? g.position : 0); };
       tusHaritasi.push($('izleBtn').onclick);
       if (devam) { $('bastanBtn').onclick = function () { oyna(0); }; tusHaritasi.push($('bastanBtn').onclick); }
@@ -761,14 +793,16 @@ function detayDugmeleri() {
     sezonlar.sort(function (a, b) { return (a === 0) - (b === 0) || a - b; });
     var son = null;
     bolumler.forEach(function (b) { var g = bul(hedefAnahtari(b.target)); if (g && (!son || g.updated > son.g.updated)) son = { b: b, g: g }; });
+    if (dt._dublaj == null && son) dt._dublaj = son.g.ses_dili === 'tr';
     if (son && gecmisBitti(son.g)) { var i = bolumler.indexOf(son.b); son = bolumler[i + 1] ? { b: bolumler[i + 1], g: null } : null; }
     var ilk = son || { b: bolumler.filter(function (b) { return b.season > 0; })[0] || bolumler[0], g: null };
     if (!detayVeri._sezonSecildi) sezon = ilk.b.season;
     h += '<span class="dug ana" id="izleBtn" style="font-size:26px;padding:16px 30px">▶ ' + (ilk.g ? 'Devam et' : 'İzle') + ': ' + ilk.b.season + '. sezon ' + ilk.b.episode + '. bölüm</span>';
-    h += '<span class="dug" id="geriBtn" style="font-size:24px;padding:16px 26px">◀ Geri</span><div style="margin-top:6px">';
+    h += '<span class="dug" id="geriBtn" style="font-size:24px;padding:16px 26px">◀ Geri</span><div id="dSes" style="margin-top:6px"></div><div style="margin-top:6px">';
     sezonlar.forEach(function (s) { h += '<span class="dug kucuk' + (s === sezon ? ' sec' : '') + '" data-s="' + s + '">' + (s === 0 ? 'Özel' : s + '. sezon') + '</span>'; });
     h += '</div>';
     $('dDugmeler').innerHTML = h;
+    dublajBak(dt, ilk.b.target);
     $('izleBtn').onclick = function () { bolumOynat(ilk.b, ilk.g); };
     $('geriBtn').onclick = geriGit;
     var sd = $('dDugmeler').querySelectorAll('[data-s]');
@@ -802,8 +836,8 @@ function bolumOynat(b, g) {
   var devam = g && !gecmisBitti(g) && g.position > 30;
   var hedef = JSON.parse(JSON.stringify(b.target));
   if (turkUlke(detayVeri)) hedef.turkish = true;
-  izle({ onizleme: detayVeri.preview, hedef: hedef, baslangic: devam ? g.position : 0, bolumler: detayVeri.episodes, bolum: b,
-    kaynak: devam && g.hash ? { hash: g.hash, title: g.source_title, filename: g.filename, cached: true } : null });
+  izle({ onizleme: detayVeri.preview, hedef: hedef, baslangic: devam ? g.position : 0, bolumler: detayVeri.episodes, bolum: b, dublaj: !!detayVeri._dublaj,
+    kaynak: devam ? kalanKopya(detayVeri, g) : null });
 }
 
 // ---------------------------------------------------------------- kaynak seçimi
@@ -863,10 +897,22 @@ function izle(o) {
   dilSoz.then(function (ek) {
     if (no !== hazirlikNo) return;
     var d = ek && ek.original_language;
-    iz.origDil = d ? (DIL[d] || [d]) : (o.hedef.turkish ? DIL.tr : null);
+    iz.asilDil = d ? (DIL[d] || [d]) : (o.hedef.turkish ? DIL.tr : null);
+    iz.origDil = o.dublaj ? DIL.tr : iz.asilDil;   // beklenen ses dili
     if (o.kaynak) { iz.kaynaklar = [o.kaynak]; return sonrakiKaynak(); }
     kaynaklariBul();
   });
+}
+
+// Dublajlı kopya yok ya da açılmadı: orijinal sesle baştan aranır
+function dublajBirak(not) {
+  iz.o.dublaj = false;
+  iz.o.dublajIstendi = true;   // sonraki bölümde yine denensin
+  iz.o.kaynak = null;
+  iz.origDil = iz.asilDil;
+  iz.enIyi = null; iz.kaynaklar = null; iz.sira = -1; iz.denenen = {}; iz.tumu = false;
+  iz.not = not;
+  kaynaklariBul();
 }
 
 function kaynaklariBul() {
@@ -876,11 +922,15 @@ function kaynaklariBul() {
     if (no !== hazirlikNo) return;
     var liste = l[0] || [];
     if (iz.o.hedef.turkish) liste = liste.filter(function (k) { return k.audio_tr !== false; });
+    if (iz.o.dublaj) {
+      liste = dublajlilar(liste).filter(function (k) { return !iz.denenen[k.hash]; });
+      if (!liste.length) return dublajBirak('Dublajlı kopya bulunamadı, orijinal sesle açılıyor…');
+    }
     liste.sort(function (a, b) { return tvPuani(b, iz.origDil) - tvPuani(a, iz.origDil); });
     var eski = iz.kaynaklar || [];
     iz.kaynaklar = eski.concat(liste.filter(function (k) { return !iz.denenen[k.hash]; }));
     if (!iz.kaynaklar.length || iz.sira >= iz.kaynaklar.length - 1) return hazirHata('Bu içerik için izlenebilir kopya bulunamadı.');
-    sonrakiKaynak();
+    sonrakiKaynak(iz.not);
   }, function (e) { if (no === hazirlikNo) hazirHata(e.message); });
 }
 
@@ -895,6 +945,7 @@ function sonrakiKaynak(not) {
   iz.sira++;
   if (iz.sira >= iz.kaynaklar.length) {
     if (iz.o.kaynak && iz.kaynaklar.length === 1) { iz.o.kaynak = null; return kaynaklariBul(); }
+    if (iz.o.dublaj) return dublajBirak('Dublajlı kopya açılamadı, orijinal sesle açılıyor…');
     if (iz.enIyi) { bildir('Orijinal dilde kopya bulunamadı, en uygun kopya açılıyor'); return oynatHazir(iz.enIyi, true); }
     return hazirHata('Bu televizyonda oynayan bir kopya bulunamadı.');
   }
@@ -989,7 +1040,8 @@ v.addEventListener('loadedmetadata', function () {
       if (!iz.enIyi) iz.enIyi = iz.s;
       var dilAdi = DIL_AD[ilk] || ilk.toUpperCase();
       v.removeAttribute('src'); v.load();
-      if (iz.sira < iz.kaynaklar.length - 1 && iz.sira < 5) return sonrakiKaynak('Bu kopyanın sesi ' + dilAdi + ', orijinal dilde olanı aranıyor…');
+      if (iz.sira < iz.kaynaklar.length - 1 && iz.sira < 5) return sonrakiKaynak('Bu kopyanın sesi ' + dilAdi + (iz.o.dublaj ? ', Türkçe olanı aranıyor…' : ', orijinal dilde olanı aranıyor…'));
+      if (iz.o.dublaj) return dublajBirak('Türkçe sesli kopya açılamadı, orijinal sesle açılıyor…');
       if (iz.sira < 5 && !iz.tumu) { iz.tumu = true; return kaynaklariBul(); }
       bildir('Orijinal dilde kopya bulunamadı (' + dilAdi + ' ses)');
       iz.zorla = true;
@@ -1032,7 +1084,7 @@ function kaydet(hemen) {
   var o = iz.o, h = o.hedef, on = o.onizleme;
   gecmiseYaz({ key: hedefAnahtari(h), meta_id: on.id, kind: on.kind === 'Movie' ? 'movie' : on.kind === 'Anime' ? 'anime' : 'series', stype: on.stype || 'movie',
     title: on.name, poster: on.poster, background: on.background, imdb: h.imdb, season: h.season, episode: h.episode, kitsu: h.kitsu,
-    hash: iz.s.kaynak.hash, source_title: iz.s.kaynak.title || '', filename: temelAd(iz.s.dosya), position: v.currentTime, duration: v.duration });
+    hash: iz.s.kaynak.hash, source_title: iz.s.kaynak.title || '', filename: temelAd(iz.s.dosya), ses_dili: o.dublaj ? 'tr' : null, position: v.currentTime, duration: v.duration });
 }
 
 function oynaticiKapat() {
@@ -1128,7 +1180,7 @@ function sonrakiBolumAc() {
   if (o.hedef.turkish) hedef.turkish = true;
   $('sonraki').textContent = 'Sonraki bölüm ▶';
   v.pause();
-  izle({ onizleme: o.onizleme, hedef: hedef, baslangic: 0, bolumler: o.bolumler, bolum: b, kaynak: null });
+  izle({ onizleme: o.onizleme, hedef: hedef, baslangic: 0, dublaj: !!(o.dublaj || o.dublajIstendi), bolumler: o.bolumler, bolum: b, kaynak: null });
 }
 $('sonraki').onclick = sonrakiBolumAc;
 

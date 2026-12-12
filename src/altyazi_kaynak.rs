@@ -319,7 +319,7 @@ mod tests {
             z.write_all(b"1\n00:00:01,000 --> 00:00:02,000\niki\n").unwrap();
             z.finish().unwrap();
         }
-        let t = Target { title: "Dizi".into(), imdb: None, season: Some(1), episode: Some(2), kitsu: None, turkish: false };
+        let t = Target { title: "Dizi".into(), imdb: None, season: Some(1), episode: Some(2), kitsu: None, turkish: false, ses_dili: None };
         assert!(String::from_utf8(zipten_srt(buf.get_ref(), &t).unwrap()).unwrap().contains("iki"));
         // istenen bölüm zip'te yoksa başka bölüm verilmez
         assert!(zipten_srt(buf.get_ref(), &Target { episode: Some(3), ..t.clone() }).is_none());

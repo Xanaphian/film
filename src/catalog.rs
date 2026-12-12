@@ -98,6 +98,16 @@ pub struct Target {
     pub kitsu: Option<(String, u32)>,
     /// Türk yapımı: yalnızca Türkçe sesli kaynaklar, AI altyazı gerekmez
     pub turkish: bool,
+    /// Elle seçilen ses dili (ISO 639-1): "tr" Türkçe dublaj, başka kod orijinal ses; yoksa ayardaki dil
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ses_dili: Option<String>,
+}
+
+impl Target {
+    /// Yabancı yapım Türkçe dublajla mı izleniyor
+    pub fn dublaj(&self) -> bool {
+        !self.turkish && self.ses_dili.as_deref() == Some("tr")
+    }
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -304,6 +314,7 @@ pub fn meta(p: &Preview) -> Result<Meta> {
                     episode: u(vid, "imdbEpisode").or(Some(episode)),
                     kitsu: Some((kitsu_id, episode)),
                     turkish: false,
+                    ses_dili: None,
                 }
             } else {
                 Target {
@@ -313,6 +324,7 @@ pub fn meta(p: &Preview) -> Result<Meta> {
                     episode: Some(episode),
                     kitsu: None,
                     turkish: is_turkish_country(s(m, "country").as_deref()),
+                    ses_dili: None,
                 }
             };
             let overview = match vid.get("overview").or_else(|| vid.get("description")) {
@@ -413,5 +425,6 @@ pub fn movie_target(m: &Meta) -> Target {
             None
         },
         turkish: is_turkish_country(m.country.as_deref()),
+        ses_dili: None,
     }
 }

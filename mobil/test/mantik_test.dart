@@ -55,6 +55,19 @@ void main() {
     expect(a.json['kitsu'], ['7', 3]);
   });
 
+  test('dublaj seçimi geçmişte saklanır, CAM dublaj sayılmaz', () {
+    final g = GecmisKaydi(
+        anahtar: 'tt1', metaId: 'tt1', tur: 'movie', stype: 'movie', baslik: 'A', hash: 'h', kaynakBaslik: 'k', sesDili: 'tr');
+    expect(GecmisKaydi.oku(g.json).hedef.dublaj, isTrue);
+    g.sesDili = null;
+    expect(g.json.containsKey('ses_dili'), isFalse);
+    expect(Hedef(baslik: 'A', turkce: true, sesDili: 'tr').dublaj, isFalse);
+    expect(Kaynakli.oku({'hash': 'a', 'audio_tr': true, 'tags': <String>[]}).dublajli, isTrue);
+    expect(Kaynakli.oku({'hash': 'a', 'audio_tr': true, 'tags': ['CAM']}).dublajli, isFalse);
+    expect(sesKodlari('ja'), ['ja', 'jpn']);
+    expect(sesKodlari('xx'), ['xx']);
+  });
+
   test('önizleme Rust enum biçiminde', () {
     final p = Onizleme(id: 'tt1', tur: Tur.series, stype: 'series', ad: 'A');
     expect(p.json['kind'], 'Series');

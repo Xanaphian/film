@@ -4,6 +4,33 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// TMDB'nin iki harfli dil kodu → `--alang` listesi (dosyalarda üç harfli kod da olur).
+pub fn ses_dilleri(kod: &str) -> String {
+    let uc = match kod {
+        "tr" => "tur,tr-TR",
+        "en" => "eng,en-US",
+        "de" => "ger,deu",
+        "fr" => "fre,fra",
+        "es" => "spa",
+        "it" => "ita",
+        "ja" => "jpn",
+        "ko" => "kor",
+        "ru" => "rus",
+        "zh" | "cn" => "zh,chi,zho",
+        "pt" => "por",
+        "hi" => "hin",
+        "ar" => "ara",
+        "fa" => "per,fas",
+        "da" => "dan",
+        "sv" => "swe",
+        "no" => "nor,nob",
+        "nl" => "dut,nld",
+        "pl" => "pol",
+        _ => return kod.to_string(),
+    };
+    format!("{kod},{uc}")
+}
+
 /// ISO 639-2 → mpv'nin de anladığı kısa kodlarla birlikte dil listesi.
 pub fn slang(langs: &[String]) -> String {
     let mut v = Vec::new();

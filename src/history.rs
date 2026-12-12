@@ -22,6 +22,9 @@ pub struct Entry {
     pub hash: String,
     pub source_title: String,
     pub filename: Option<String>,
+    /// Seçilen ses dili ("tr" dublaj, başka kod orijinal); devam ederken aynı ses açılsın
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ses_dili: Option<String>,
     pub position: f64,
     pub duration: f64,
     /// UNIX zaman damgası (saniye)

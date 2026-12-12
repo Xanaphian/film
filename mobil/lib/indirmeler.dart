@@ -227,6 +227,7 @@ class Indirmeler extends ChangeNotifier {
       kitsuBolum: h.kitsuBolum,
       hash: '',
       kaynakBaslik: '',
+      sesDili: h.sesDili,
     );
     liste.add(Indirme(id: h.anahtar, kayit: kayit, bolumAdi: bolumAdi, turkce: h.turkce, kalite: kalite ?? this.kalite));
     notifyListeners();
@@ -336,8 +337,10 @@ class Indirmeler extends ChangeNotifier {
     final (kaynakListesi, _) = await kaynaklar(h);
     denetle();
     if (kaynakListesi.isEmpty) throw ApiHata('Kaynak bulunamadı');
-    final hafif = kaynakListesi.where((k) => !_indirmeyeAgir.hasMatch(k.baslik)).toList();
-    final k = (hafif.isNotEmpty ? hafif : kaynakListesi).first;
+    final dublajlilar = h.dublaj ? kaynakListesi.where((k) => k.dublajli).toList() : const <Kaynakli>[];
+    final adaylar = dublajlilar.isNotEmpty ? dublajlilar : kaynakListesi;
+    final hafif = adaylar.where((k) => !_indirmeyeAgir.hasMatch(k.baslik)).toList();
+    final k = (hafif.isNotEmpty ? hafif : adaylar).first;
     final hz = await izlemeyeHazirla(h, k, (m) => _guncelle(d, hata: m), iptal);
     denetle();
     d.kayit
@@ -362,7 +365,11 @@ class Indirmeler extends ChangeNotifier {
           ..body = jsonEncode({
             'url': hz.url,
             'kalite': d.kalite,
-            'diller': d.turkce ? ['tur', 'tr'] : ['tur', 'tr', 'eng', 'en'],
+            'diller': d.turkce
+                ? ['tur', 'tr']
+                : h.sesDili != null && !h.dublaj
+                    ? {...sesKodlari(h.sesDili!), 'eng', 'en'}.toList()
+                    : ['tur', 'tr', 'eng', 'en'],
           });
         final yanit = await istemci.send(r).timeout(const Duration(seconds: 90));
         if (yanit.statusCode == 429) {

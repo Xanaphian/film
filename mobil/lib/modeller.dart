@@ -82,6 +82,34 @@ class Onizleme {
 }
 
 /// "Neyi izliyoruz?" — kaynak ve altyazı aramasının hedefi.
+/// TMDB'nin iki harfli dil kodu → dosyalardaki ses izi kodları
+List<String> sesKodlari(String kod) => [
+      kod,
+      ...const {
+            'tr': ['tur'],
+            'en': ['eng'],
+            'de': ['ger', 'deu'],
+            'fr': ['fre', 'fra'],
+            'es': ['spa'],
+            'it': ['ita'],
+            'ja': ['jpn'],
+            'ko': ['kor'],
+            'ru': ['rus'],
+            'zh': ['chi', 'zho'],
+            'cn': ['chi', 'zho'],
+            'pt': ['por'],
+            'hi': ['hin'],
+            'ar': ['ara'],
+            'fa': ['per', 'fas'],
+            'da': ['dan'],
+            'sv': ['swe'],
+            'no': ['nor', 'nob'],
+            'nl': ['dut', 'nld'],
+            'pl': ['pol'],
+          }[kod] ??
+          const <String>[],
+    ];
+
 class Hedef {
   String baslik;
   String? imdb;
@@ -90,7 +118,11 @@ class Hedef {
   int? kitsuBolum;
   bool turkce;
 
-  Hedef({required this.baslik, this.imdb, this.sezon, this.bolum, this.kitsu, this.kitsuBolum, this.turkce = false});
+  /// Elle seçilen ses dili (ISO 639-1): 'tr' Türkçe dublaj, başka kod orijinal ses
+  String? sesDili;
+  bool get dublaj => !turkce && sesDili == 'tr';
+
+  Hedef({required this.baslik, this.imdb, this.sezon, this.bolum, this.kitsu, this.kitsuBolum, this.turkce = false, this.sesDili});
 
   factory Hedef.oku(Map<String, dynamic> j) {
     final k = j['kitsu'];
@@ -261,6 +293,9 @@ class Kaynakli {
 
   String get magnet => 'magnet:?xt=urn:btih:$hash&dn=${Uri.encodeQueryComponent(baslik)}';
 
+  /// Yabancı yapımın Türkçe dublajlı kopyası (sinema çekimi sayılmaz)
+  bool get dublajli => sesTr == true && !etiketler.contains('CAM');
+
   static final _telefonaAgir = RegExp(r'true[ ._-]?hd|remux', caseSensitive: false);
 
   /// Telefondaki oynatıcının çözemediği ses (Dolby TrueHD; remux'larda olur)
@@ -324,6 +359,9 @@ class GecmisKaydi {
   int? kitsuBolum;
   String hash, kaynakBaslik;
   String? dosyaAdi;
+
+  /// Seçilen ses dili; devam ederken aynı ses açılsın ([Hedef.sesDili])
+  String? sesDili;
   double konum, sure;
   int guncellendi;
 
@@ -343,6 +381,7 @@ class GecmisKaydi {
     required this.hash,
     required this.kaynakBaslik,
     this.dosyaAdi,
+    this.sesDili,
     this.konum = 0,
     this.sure = 0,
     this.guncellendi = 0,
@@ -366,6 +405,7 @@ class GecmisKaydi {
       hash: (j['hash'] ?? '') as String,
       kaynakBaslik: (j['source_title'] ?? '') as String,
       dosyaAdi: _s(j['filename']),
+      sesDili: _s(j['ses_dili']),
       konum: _d(j['position']),
       sure: _d(j['duration']),
       guncellendi: _i(j['updated']) ?? 0,
@@ -387,6 +427,7 @@ class GecmisKaydi {
         'hash': hash,
         'source_title': kaynakBaslik,
         'filename': dosyaAdi,
+        if (sesDili != null) 'ses_dili': sesDili,
         'position': konum,
         'duration': sure,
         'updated': guncellendi,
@@ -404,7 +445,7 @@ class GecmisKaydi {
   }
 
   Hedef get hedef =>
-      Hedef(baslik: baslik, imdb: imdb, sezon: sezon, bolum: bolum, kitsu: kitsu, kitsuBolum: kitsuBolum);
+      Hedef(baslik: baslik, imdb: imdb, sezon: sezon, bolum: bolum, kitsu: kitsu, kitsuBolum: kitsuBolum, sesDili: sesDili);
 
   Kaynakli get kaynak => Kaynakli(hash: hash, baslik: kaynakBaslik, onbellekte: true, koken: '', dosyaAdi: dosyaAdi);
 
