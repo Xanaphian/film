@@ -4,7 +4,9 @@ Film 480p, saniyede en çok ~0,9 Mbit olarak 6 saniyelik parçalar hâlinde (HLS
 Parçalar istendikçe ffmpeg ile hazırlanır, izlenenin yaklaşık iki dakika önünde durur;
 sarınca oradan yeniden başlar. Zaman çizgisi filmin kendisiyle aynıdır (altyazı, kaldığın yer).
 
-  POST /api/tv/hafif {url, cihaz}         → {"yol": ".../liste.m3u8"}
+  POST /api/tv/hafif {url, cihaz, dil?, zorla?} → {"yol": ".../liste.m3u8", "ses": dil bulundu mu}
+      409: bu kopya canlı küçültülemeyecek kadar ağır (4K, 1080p HEVC); sayfa filmin küçük
+      kopyasını bulup onunla yeniden ister. Küçüğü yoksa zorla=true (4K yine kabul edilmez).
   GET  /api/tv/hafif/<anahtar>/liste.m3u8
   GET  /api/tv/hafif/<anahtar>/<n>.ts
 """
@@ -46,11 +48,13 @@ OMUR = 6 * 3600
 class HafifIn(BaseModel):
     url: str = Field(max_length=2000)
     cihaz: str = Field(default="", max_length=40)
+    dil: list[str] = Field(default=[], max_length=6)    # istenen ses (ISO 639-2/1)
+    zorla: bool = False
 
 
 class Oturum:
-    def __init__(self, url: str, sure: float, sesli: bool):
-        self.url, self.sure, self.sesli = url, sure, sesli
+    def __init__(self, url: str, sure: float, ses: int | None):
+        self.url, self.sure, self.ses = url, sure, ses     # ses: kaçıncı ses izi (None: sessiz)
         self.adet = math.ceil(sure / PARCA)
         self.klasor = Path(tempfile.mkdtemp(prefix="naphian-hafif-"))
         self.kilit = threading.RLock()
@@ -92,7 +96,7 @@ class Oturum:
             komut = [
                 "nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-threads", "2",
                 "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "20000000",
-                "-ss", str(n * PARCA), "-i", self.url, "-map", "0:v:0", *(["-map", "0:a:0"] if self.sesli else []), "-sn", "-dn",
+                "-ss", str(n * PARCA), "-i", self.url, "-map", "0:v:0", *(["-map", f"0:a:{self.ses}"] if self.ses is not None else []), "-sn", "-dn",
                 "-vf", "scale=w='min(854,iw)':h=-2:flags=bilinear,format=yuv420p",
                 "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-level", "3.1", "-crf", "25", "-maxrate", "750k", "-bufsize", "1500k", "-threads", "2",
                 "-force_key_frames", f"expr:gte(t,n_forced*{PARCA})", "-sc_threshold", "0",
@@ -163,11 +167,14 @@ def _bekci() -> None:
                 log.warning("tv hafif bekcisi: %s", e)
 
 
-def _bak(url: str) -> tuple[float, bool]:
-    c = subprocess.run(["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries", "format=duration:stream=codec_type", "-of", "json", url],
+def _bak(url: str) -> dict:
+    c = subprocess.run(["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries", "format=duration:stream=codec_type,codec_name,width:stream_tags=language", "-of", "json", url],
                        capture_output=True, text=True, timeout=25)
     j = json.loads(c.stdout or "{}")
-    return float(j.get("format", {}).get("duration") or 0), any(s.get("codec_type") == "audio" for s in j.get("streams", []))
+    izler = j.get("streams", [])
+    v = next((s for s in izler if s.get("codec_type") == "video"), {})
+    return {"sure": float(j.get("format", {}).get("duration") or 0), "en": int(v.get("width") or 0), "kod": v.get("codec_name"),
+            "diller": [str((s.get("tags") or {}).get("language") or "").lower() for s in izler if s.get("codec_type") == "audio"]}
 
 
 def make_router(current_account: Callable[..., int]) -> APIRouter:
@@ -179,11 +186,19 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
         if not izinli(b.url):
             raise HTTPException(400, "Bu adres açılamaz")
         try:
-            sure, sesli = _bak(b.url)
+            bilgi = _bak(b.url)
         except (subprocess.SubprocessError, ValueError):
-            sure, sesli = 0, False
-        if sure < 30:
+            bilgi = {"sure": 0}
+        if bilgi["sure"] < 30:
             raise HTTPException(502, "Video okunamadı")
+        # 4K çözmek tek başına dört çekirdeği doldurup izleme hızının gerisinde kalıyor
+        if bilgi["en"] > 2000 or (bilgi["kod"] in ("hevc", "av1", "vp9") and bilgi["en"] > 1300 and not b.zorla):
+            raise HTTPException(409, "Bu kopya hafifletilemeyecek kadar ağır")
+        diller = bilgi["diller"]
+        ses = next((i for i, d in enumerate(diller) if d and d in b.dil), None)
+        bulundu = ses is not None
+        if ses is None and diller:
+            ses = 0
         with _kilit:
             for k in [k for k, v in _sahip.items() if v not in _oturumlar]:
                 del _sahip[k]
@@ -195,9 +210,9 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
             if len(calisan) >= AYNI_ANDA:
                 raise HTTPException(503, "Sunucu şu an meşgul")
             anahtar = secrets.token_urlsafe(24)
-            _oturumlar[anahtar] = Oturum(b.url, sure, sesli)
+            _oturumlar[anahtar] = Oturum(b.url, bilgi["sure"], ses)
             _sahip[acc, b.cihaz] = anahtar
-        return {"yol": f"/api/tv/hafif/{anahtar}/liste.m3u8"}
+        return {"yol": f"/api/tv/hafif/{anahtar}/liste.m3u8", "ses": bulundu}
 
     @r.get("/api/tv/hafif/{anahtar}/liste.m3u8")
     def liste(anahtar: str):

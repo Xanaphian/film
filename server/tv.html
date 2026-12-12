@@ -1515,15 +1515,101 @@ function yolAl(s, taze) {
   var once = Promise.resolve();
   // depo adresinin ömrü birkaç saat: takılan video yeni adresle açılır
   if (taze && s.id != null) once = cekirdek('torbox/stream_link', { torrent_id: s.id, file_id: s.dosya.id }, 8000).then(function (u) { if (depoMu(u)) s.url = u; }, function () {});
-  return once.then(function () {
-    if (!iz || !iz.hafif) return;
-    var i0 = iz;
+  var i0 = iz, no = iz.acNo;
+  return once.then(function () { return hizaGore(s); }).then(function (degisti) {
+    if (degisti) return 'degisti';
+    if (iz !== i0 || iz.acNo !== no || !iz.hafif) return;
     if (!oturum.cihaz) { oturum.cihaz = Date.now().toString(36) + Math.random().toString(36).slice(2, 10); oturumKaydet(); }
-    return istek('POST', '/api/tv/hafif', { url: s.url, cihaz: oturum.cihaz }, 30000).then(function (r) { return r.yol; }, function () { i0.hafif = false; i0.hafifYok = Date.now(); });
+    var iste = function () {
+      return istek('POST', '/api/tv/hafif', { url: s.url, cihaz: oturum.cihaz, dil: i0.origDil || [], zorla: !!i0.kucukArandi }, 30000).then(function (r) { i0.hafifSes = r.ses ? s : null; return r.yol; }, function (e) {
+        if (e.kod !== 409) { i0.hafif = false; i0.hafifYok = Date.now(); return; }
+        if (i0.kucukArandi) { i0.hafif = false; i0.hafifOlmaz = true; bildir('Bu yapımın hafif kopyası yok, tam kalite açılıyor', 9000); return; }
+        // 4K gibi ağır kopya canlı küçültülemiyor: filmin hazır küçük kopyası bulunur
+        bildir('Küçük kopya aranıyor…', 30000);
+        return kucukKopya(0).then(function (d) { return d ? 'degisti' : iste(); });
+      });
+    };
+    return iste();
   }).then(function (hafifYol) {
     if (hafifYol) return hafifYol;
     if (!iz || !iz.aktar) return s.url;
     return istek('POST', '/api/tv/aktarma', { url: s.url }, 8000).then(function (r) { return r.yol; }, function () { return s.url; });
+  });
+}
+// ---- Netflix gibi: filmin hazır duran küçük kopyaları internet hızına göre seçilir
+function kopyaKbit(boyut) {
+  var m = detayVeri && iz && detayVeri.preview && detayVeri.preview.id === iz.o.onizleme.id && /^(\d+)\s*min/.exec(detayVeri.runtime || '');
+  var sn = iz.sureBilinen || (m ? m[1] * 60 : iz.o.hedef.episode != null ? 2700 : 7200);
+  return (boyut || 0) * 8 / sn / 1000;
+}
+// sinir: 0 → sunucunun küçülteceği kopya (720p H.264 en iyisi), değilse doğrudan oynayacak kopyanın en çok kbit'i.
+// Kopya değişiyorsa true döner; kalınan dakika iz.o.baslangic'te durur.
+function kucukKopya(sinir) {
+  var i0 = iz, no = iz.acNo;
+  iz.kucukArandi = true;
+  return cekirdek('kaynak/bul', { target: iz.o.hedef }, 60000).then(function (l) {
+    if (iz !== i0 || iz.acNo !== no || simdiki !== 'oynat') return true;
+    var sade = function (x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }, adi = sade(iz.o.onizleme.name);
+    var puan = function (k) {
+      var ad = (k.title || '') + ' ' + (k.filename || '');
+      return tvPuani(k, iz.origDil) + (adi && sade(ad).indexOf(adi) >= 0 ? 150 : 0) - (/x265|h\.?265|hevc|10.?bit/i.test(ad) ? 120 : 0) +
+        (/720p/i.test(ad) ? (sinir ? 0 : 80) : 0) - (/\b(480p|360p|xvid)\b/i.test(ad) ? 40 : 0);
+    };
+    var liste = (l[0] || []).filter(function (k) {
+      var kb = kopyaKbit(k.size), ad = (k.title || '') + ' ' + (k.filename || '');
+      return k.cached && !iz.denenen[k.hash] && k.hash !== iz.s.kaynak.hash && !/^yt:/.test(k.hash) && (k.tags || []).indexOf('CAM') < 0 && !AGIR.test(ad) && !/\b(3d|h?-?sbs|pre.?hd|li ?ne|hdts|telesync)\b/i.test(ad) &&
+        (!iz.o.hedef.turkish || k.audio_tr !== false) && kb > 450 && kb < (sinir || 16000);
+    });
+    if (iz.o.dublaj) liste = dublajlilar(liste);
+    liste = liste.map(function (k) { return { k: k, p: puan(k) }; }).filter(function (x) { return x.p > 700; }).sort(function (a, b) { return b.p - a.p; }).slice(0, 4).map(function (x) { return x.k; });
+    if (!liste.length) return false;
+    if (!iz.tam) iz.tam = iz.s;
+    iz.kaynaklar = iz.kaynaklar.slice(0, iz.sira + 1).concat(liste, [iz.tam.kaynak]);
+    iz.arandi = true; iz.zorla = false;
+    v.pause();
+    sonrakiKaynak(sinir ? 'İnternet hızına uygun kopya açılıyor…' : 'Filmin küçük kopyası açılıyor…');
+    return true;
+  }, function () { return iz !== i0; });
+}
+// kbit/sn; 5 saniyeden uzun sürerse o ana kadar gelenle hesaplanır
+function hizBak(url) {
+  return new Promise(function (tamam) {
+    var x = new XMLHttpRequest(), bas = 0, gelen = 0, ilk = 0, bitti = false;
+    var son = function () { if (bitti) return; bitti = true; clearTimeout(saat); try { x.abort(); } catch (e) {} tamam(bas ? Math.round((gelen - ilk) * 8 / Math.max(1, Date.now() - bas)) : 0); };
+    var saat = setTimeout(son, 5000);
+    x.open('GET', url);
+    x.responseType = 'arraybuffer';
+    x.setRequestHeader('Range', 'bytes=4000000-11999999');
+    x.onreadystatechange = function () { if (x.readyState === 2) { if (x.status === 206) bas = Date.now(); else son(); } };
+    // bağlantı baştaki birkaç yüz KB'ta ısınır, o kısım sayılmaz
+    x.onprogress = function (e) { gelen = e.loaded; if (!ilk && gelen > 1500000) { ilk = gelen; bas = Date.now(); } };
+    x.onload = function (e) { gelen = Math.max(gelen, e.loaded || 0); son(); };
+    x.onerror = son;
+    x.send();
+  });
+}
+var hizSon = null;
+// Film başlarken bir kez: bağlantı bu kopyaya yetmiyorsa donmasını beklemeden küçüğüne geçilir
+function hizaGore(s) {
+  var i0 = iz, no = iz.acNo, gerek = kopyaKbit(s.dosya && s.dosya.size) * 1.5;
+  if (iz.hafif || iz.hizBakilan === s || iz.hizAtla || !gerek) return Promise.resolve(false);
+  iz.hizBakilan = s;
+  var olc;
+  if (hizSon && Date.now() - hizSon.an < 1200000) olc = Promise.resolve(hizSon);
+  else olc = (iz.aktar ? Promise.resolve(0) : hizBak(s.url)).then(function (d) {
+    if (d >= gerek) return { dogrudan: d, sunucu: 0 };
+    return istek('POST', '/api/tv/aktarma', { url: s.url }, 8000).then(function (r) { return hizBak(r.yol); }).then(function (a) { return { dogrudan: d, sunucu: a }; }, function () { return { dogrudan: d, sunucu: 0 }; });
+  }).then(function (h) { h.an = Date.now(); if (h.dogrudan || h.sunucu) hizSon = h; return h; });
+  return olc.then(function (h) {
+    if (iz !== i0 || iz.acNo !== no) return false;
+    var en = Math.max(h.dogrudan, h.sunucu);
+    olcumYolla('hiz dogrudan=' + h.dogrudan + ' sunucu=' + h.sunucu + ' gerek=' + Math.round(gerek) + ' kbit');
+    if (!en) return false;                      // ölçülemedi
+    if (h.sunucu > h.dogrudan) iz.aktar = true;
+    if (en >= gerek) return false;
+    var dus = function () { iz.hafif = true; kaliteYaz(); bildir('İnternet yavaş, görüntü ona göre açılıyor…', 20000); return false; };
+    if (en < 4000 || iz.tam) return dus();
+    return kucukKopya(en / 1.5).then(function (d) { if (d || iz !== i0) return d; i0.kucukArandi = false; return dus(); });
   });
 }
 // t: açılacağı saniye (null: iz.o.baslangic ne diyorsa)
@@ -1537,7 +1623,7 @@ function videoAc(t, taze) {
   iz.acAn = 0;
   clearTimeout(iz.bekZaman);
   yolAl(s, taze).then(function (u) {
-    if (iz !== i0 || iz.s !== s || iz.acNo !== no || simdiki !== 'oynat') return;
+    if (u === 'degisti' || iz !== i0 || iz.s !== s || iz.acNo !== no || simdiki !== 'oynat') return;
     v.src = u;
     v.load();
     kaliteYaz();
@@ -1585,6 +1671,13 @@ function kaliteDegis() {
   oturum.hafif = iz.hafif ? Date.now() + HAFIF_SURE : 0; oturumKaydet();
   bildir(iz.hafif ? 'Görüntü hafifletiliyor…' : 'Tam kalite açılıyor…', 20000);
   bekci.yer = -1;
+  iz.hizAtla = true;
+  // hafif için başka (küçük) kopyaya geçilmişti: asıl kopyaya dönülür
+  if (!iz.hafif && iz.tam && iz.tam !== iz.s) {
+    var s = iz.tam;
+    iz.tam = null; iz.kucukArandi = false; iz.o.baslangic = t + 5;
+    return oynatHazir(s, true);
+  }
   videoAc(t, false);
 }
 // Depo yolunun bu evdeki hızı bir kez ölçülür (donmanın nedeni kayıtta görünsün)
@@ -1602,7 +1695,7 @@ v.addEventListener('loadedmetadata', function () {
   // Ses denetimi: altyazılıda yapımın kendi dili, dublajda Türkçe. Dosyanın içinde dil
   // değiştirilemiyor, ilk ses çalar. Tarayıcı izleri göstermezse sunucuya sorulur.
   var t = v.audioTracks;
-  if (!iz.zorla && iz.origDil) {
+  if (!iz.zorla && iz.origDil && !(iz.hafif && iz.hafifSes === iz.s)) {   // hafifte sesi sunucu seçer
     if (t && t.length) { if (yanlisSes(t[0].language)) return; }
     else if (iz.sesBakilan !== iz.s) {
       var s = iz.s, i0 = iz, surdur = function () { if (iz === i0 && iz.s === s) metaTamam(); };
@@ -1768,9 +1861,10 @@ function kaydet(hemen) {
   if (konum < 5) return;
   iz.sonKayit = Date.now();
   var o = iz.o, h = o.hedef, on = o.onizleme, x = iz.resmi && iz.resmi.dt._resmi[iz.resmi.i];
+  var as = iz.tam || iz.s;   // küçük kopya yalnız bu izlemelik, geçmişte asıl kopya durur
   var k = { key: hedefAnahtari(h), meta_id: on.id, kind: on.kind === 'Movie' ? 'movie' : on.kind === 'Anime' ? 'anime' : 'series', stype: on.stype || 'movie',
     title: on.name, poster: on.poster, background: on.background, imdb: h.imdb, season: h.season, episode: h.episode, kitsu: h.kitsu,
-    hash: iz.s.kaynak.hash, source_title: iz.s.kaynak.title || '', filename: temelAd(iz.s.dosya), ses_dili: o.dublaj ? 'tr' : null, position: konum, duration: sure };
+    hash: as.kaynak.hash, source_title: as.kaynak.title || '', filename: temelAd(as.dosya), ses_dili: o.dublaj ? 'tr' : null, position: konum, duration: sure };
   if (x) {
     k.key = resmiAnahtar(iz.resmi.dt, x); k.hash = 'yt:' + x.id; k.resmi = x.id; k.source_title = x.ad; k.filename = null; k.ses_dili = 'tr';
     k.season = x.kart ? x.kart[0] : x.sezon; k.episode = x.kart ? x.kart[1] : x.bolum;
@@ -1981,7 +2075,7 @@ for (var ki = 0; ki < kd.length; ki++) kd[ki].onclick = function () {
   if (o === 'ayar') { $('altAyar').style.display = $('altAyar').style.display === 'block' ? 'none' : 'block'; altYeri(); return kontrolGoster(v.paused); }
   if (/^[bk][-+0]$/.test(o)) { altAyarla(o); return kontrolGoster(v.paused); }
   if (o === 'kalite') return kaliteDegis();
-  if (o === 'kaynak') { kaydet(true); iz.o.baslangic = iz.varis ? iz.varis.t + 5 : sarma ? sarma.t + 5 : v.currentTime; iz.basa = false; iz.zorla = false; v.pause(); while (iz.kaynaklar[iz.sira + 1] && iz.kaynaklar[iz.sira + 1].yt) iz.sira++; return sonrakiKaynak('Başka kopya deneniyor…'); }
+  if (o === 'kaynak') { iz.tam = null; kaydet(true); iz.o.baslangic = iz.varis ? iz.varis.t + 5 : sarma ? sarma.t + 5 : v.currentTime; iz.basa = false; iz.zorla = false; v.pause(); while (iz.kaynaklar[iz.sira + 1] && iz.kaynaklar[iz.sira + 1].yt) iz.sira++; return sonrakiKaynak('Başka kopya deneniyor…'); }
   if (o === 'bolum') return sonrakiBolumAc();
   sar(+o);
 };
