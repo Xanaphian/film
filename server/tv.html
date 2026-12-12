@@ -1524,7 +1524,7 @@ function yolAl(s, taze) {
     if (iz !== i0 || iz.acNo !== no || !iz.hafif) return;
     if (!oturum.cihaz) { oturum.cihaz = Date.now().toString(36) + Math.random().toString(36).slice(2, 10); oturumKaydet(); }
     var iste = function () {
-      return istek('POST', '/api/tv/hafif', { url: s.url, cihaz: oturum.cihaz, boy: i0.hafif === ORTA ? 720 : 480, dil: i0.origDil || [], zorla: !!i0.kucukArandi }, 30000).then(function (r) { i0.hafifSes = r.ses ? s : null; return r.yol; }, function (e) {
+      return istek('POST', '/api/tv/hafif', { url: s.url, cihaz: oturum.cihaz, boy: i0.hafif === ORTA ? 720 : 480, dil: i0.origDil || [], zorla: !!i0.kucukArandi, bas: i0.o.baslangic > 5 ? i0.o.baslangic - 5 : 0 }, 30000).then(function (r) { i0.hafifSes = r.ses ? s : null; return r.yol; }, function (e) {
         if (e.kod !== 409) { i0.hafif = 0; i0.hafifYok = Date.now(); return; }
         if (i0.kucukArandi) { i0.hafif = 0; i0.hafifOlmaz = true; bildir('Bu yapımın küçük kopyası yok, tam kalite açılıyor', 9000); return; }
         // 4K gibi ağır kopya canlı küçültülemiyor: filmin hazır küçük kopyası bulunur
