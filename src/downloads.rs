@@ -263,12 +263,17 @@ impl Downloads {
                 score: 0,
                 tags: vec![],
                 audio_tr: None,
+                sesler: vec![],
             },
             None => {
                 status("En iyi sürüm aranıyor…".into());
                 let (list, _) = sources::find(tb, &target);
                 let uygun = |s: &Source| cfg.quality_ok(&s.tags);
-                let dublajli = if target.dublaj() { sources::dublajli(&list, false) } else { vec![] };
+                let dublajli = match target.ses_dili.as_deref() {
+                    _ if target.dublaj() => sources::dublajli(&list, false),
+                    Some(d) if !target.turkish => sources::orijinal_sesli(&list, d),
+                    _ => vec![],
+                };
                 sources::best(&dublajli, uygun, false)
                     .or_else(|| sources::best(&list, uygun, false))
                     .cloned()
@@ -299,12 +304,24 @@ impl Downloads {
             hint.hash = Some(h);
             hint.size = Some(sz);
         }
-        if let Ok(paths) = crate::subs::download(&target, &cfg.sub_langs, 1, &hint) {
-            for p in paths {
-                let lang = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').rev().nth(2)).unwrap_or("sub").to_string();
-                let to = dest.with_extension(format!("{lang}.srt"));
-                if std::fs::copy(&p, &to).is_ok() {
+        if let Ok(paths) = crate::subs::download(&target, &crate::play::altyazi_dilleri(), 1, &hint) {
+            let (tr, diger): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| crate::play::sub_lang(p) == "tur");
+            let to = dest.with_extension("tur.srt");
+            if let Some(p) = tr.first() {
+                if std::fs::copy(p, &to).is_ok() {
                     subs.push(to);
+                }
+            } else if let Some(p) = diger.first().filter(|_| !target.turkish && !target.dublaj()) {
+                // Türkçesi yok: İngilizcesi çevrilip konur. Çeviri olmazsa İngilizcesi
+                // saklanır (gösterilmez), izlerken yeniden denenir.
+                status("Türkçe altyazı hazırlanıyor…".into());
+                let metin = std::fs::read_to_string(p).unwrap_or_default();
+                let cikti = match crate::subs::cevir_tam(&cfg.backend(), &metin, &target.title) {
+                    Ok(t) => (to, t),
+                    Err(_) => (dest.with_extension("eng.srt"), metin),
+                };
+                if std::fs::write(&cikti.0, cikti.1).is_ok() {
+                    subs.push(cikti.0);
                 }
             }
         }

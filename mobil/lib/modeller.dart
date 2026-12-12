@@ -95,8 +95,8 @@ List<String> sesKodlari(String kod) => [
             'ja': ['jpn'],
             'ko': ['kor'],
             'ru': ['rus'],
-            'zh': ['chi', 'zho'],
-            'cn': ['chi', 'zho'],
+            'zh': ['chi', 'zho', 'yue', 'cmn'],
+            'cn': ['zh', 'chi', 'zho', 'yue', 'cmn'],
             'pt': ['por'],
             'hi': ['hin'],
             'ar': ['ara'],
@@ -106,9 +106,41 @@ List<String> sesKodlari(String kod) => [
             'no': ['nor', 'nob'],
             'nl': ['dut', 'nld'],
             'pl': ['pol'],
+            'uk': ['ukr'],
+            'th': ['tha'],
+            'he': ['heb'],
+            'el': ['gre', 'ell'],
+            'fi': ['fin'],
+            'is': ['ice', 'isl'],
+            'hu': ['hun'],
+            'cs': ['cze', 'ces'],
+            'ro': ['rum', 'ron'],
+            'bg': ['bul'],
+            'sr': ['srp'],
+            'hr': ['hrv'],
+            'id': ['ind'],
+            'vi': ['vie'],
+            'ta': ['tam'],
+            'te': ['tel'],
+            'ml': ['mal'],
+            'bn': ['ben'],
+            'ur': ['urd'],
+            'ka': ['geo', 'kat'],
+            'et': ['est'],
           }[kod] ??
           const <String>[],
     ];
+
+/// Videodaki ses izlerinden beklenen dilde olan var mı? Etiketsiz iz ya da
+/// tanımadığımız dil varsa bilinemez: true.
+bool sesVar(String dil, Iterable<String> izler) {
+  final k = sesKodlari(dil);
+  if (k.length < 2 || izler.isEmpty) return true;
+  return izler.any((i) {
+    final l = i.toLowerCase();
+    return l.isEmpty || l == 'und' || l == 'mul' || k.contains(l) || k.contains(l.split('-').first);
+  });
+}
 
 class Hedef {
   String baslik;
@@ -118,7 +150,7 @@ class Hedef {
   int? kitsuBolum;
   bool turkce;
 
-  /// Elle seçilen ses dili (ISO 639-1): 'tr' Türkçe dublaj, başka kod orijinal ses
+  /// Beklenen ses dili (ISO 639-1): 'tr' Türkçe dublaj, başka kod yapımın kendi dili (altyazılı)
   String? sesDili;
   bool get dublaj => !turkce && sesDili == 'tr';
 
@@ -265,6 +297,9 @@ class Kaynakli {
   final List<String> etiketler;
   final bool? sesTr;
 
+  /// Addan okunan ses dilleri (ISO 639-1); '*' birden çok ses, boş: bilinmiyor
+  final List<String> sesler;
+
   Kaynakli({
     required this.hash,
     required this.baslik,
@@ -276,6 +311,7 @@ class Kaynakli {
     this.puan = 0,
     this.etiketler = const [],
     this.sesTr,
+    this.sesler = const [],
   });
 
   factory Kaynakli.oku(Map<String, dynamic> j) => Kaynakli(
@@ -289,12 +325,20 @@ class Kaynakli {
         puan: _i(j['score']) ?? 0,
         etiketler: _l(j['tags']),
         sesTr: j['audio_tr'] is bool ? j['audio_tr'] as bool : null,
+        sesler: _l(j['sesler']),
       );
 
   String get magnet => 'magnet:?xt=urn:btih:$hash&dn=${Uri.encodeQueryComponent(baslik)}';
 
   /// Yabancı yapımın Türkçe dublajlı kopyası (sinema çekimi sayılmaz)
   bool get dublajli => sesTr == true && !etiketler.contains('CAM');
+
+  /// Yapımın kendi sesi bulunması beklenir mi? Yalnız başka dile dublajlı görünen
+  /// kopya (Alman dizisinin Rusçası) uygun değildir.
+  bool orijinalOlabilir(String? dil) {
+    if (dil == null || sesler.isEmpty) return true;
+    return sesler.contains(dil == 'cn' ? 'zh' : dil) || sesler.contains('*');
+  }
 
   static final _telefonaAgir = RegExp(r'true[ ._-]?hd|remux', caseSensitive: false);
 

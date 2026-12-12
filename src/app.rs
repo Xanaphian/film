@@ -114,7 +114,7 @@ struct Detail {
     extras: Option<tmdb::Extras>,
     /// Diğer sürümler açık mı
     alt_open: bool,
-    /// Yabancı yapımda ses seçimi: Some(true) Türkçe dublaj, Some(false) orijinal, None ayardaki dil
+    /// Yabancı yapımda seçim: Some(true) Türkçe dublaj, yoksa altyazılı (orijinal ses)
     dublaj: Option<bool>,
     /// Uzun animelerde bölüm aralığı (ör. 101–200 için 100)
     ep_from: u32,
@@ -181,7 +181,7 @@ enum Action {
     LibTab(LibTab),
     EpRange(u32),
     ToggleAlt,
-    /// Ses: true Türkçe dublaj, false orijinal
+    /// true Türkçe dublaj, false altyazılı
     Dublaj(bool),
     OpenEntry(Entry),
     InstallUpdate,
@@ -231,7 +231,6 @@ pub struct App {
     hero_changed: f64,
     key_input: String,
     player_input: String,
-    langs_input: String,
     settings_msg: Option<String>,
     update: Option<Release>,
     update_msg: Option<String>,
@@ -450,7 +449,6 @@ impl App {
         Self {
             key_input: cfg.api_key.clone(),
             player_input: cfg.player.clone(),
-            langs_input: cfg.sub_langs.join(", "),
             wid: window_id(cc),
             cfg,
             tx,
@@ -550,35 +548,42 @@ impl App {
         !self.detail_turkish() && self.detail.as_ref().is_some_and(|d| !sources::dublajli(&d.sources, self.cfg.only_cached).is_empty())
     }
 
-    /// Dublaj seçili mi (elle seçilmediyse ayarlardaki ses dili Türkçe ise)
+    /// Dublaj seçili mi (seçilmediyse altyazılı izlenir)
     fn dublaj_secili(&self) -> bool {
-        self.dublaj_var() && self.detail.as_ref().and_then(|d| d.dublaj).unwrap_or(self.cfg.audio_lang == "tur")
+        self.dublaj_var() && self.detail.as_ref().and_then(|d| d.dublaj).unwrap_or(false)
     }
 
-    /// Oynatıcıya verilecek ses dili. Dublajı olan filmde "Orijinal" gerçekten orijinal dili
-    /// açsın: çift dilli kopyaların ilk sesi çoğu zaman dublajdır.
-    fn secilen_ses(&self) -> Option<String> {
-        if !self.dublaj_var() {
-            return None;
-        }
-        if self.dublaj_secili() {
-            return Some("tr".into());
-        }
+    /// Yapımın kendi dili (ISO 639-1); ayrıntılar daha yüklenmediyse `None`
+    fn orijinal_dil(&self) -> Option<String> {
         let d = self.detail.as_ref()?;
-        if d.dublaj.is_none() && !self.cfg.audio_lang.is_empty() {
-            return None;
+        if d.target.as_ref().is_some_and(|t| t.kitsu.is_some()) {
+            return Some("ja".into());
         }
-        d.extras.as_ref().map(|x| x.original_language.clone()).filter(|l| !l.is_empty())
+        d.extras.as_ref().map(|x| x.original_language.clone()).filter(|l| l.len() == 2 && l != "xx")
+    }
+
+    /// Oynatıcıya verilecek ses dili: dublajda Türkçe, altyazılıda hep yapımın kendi dili
+    /// (bilinmiyorsa `None`: oynatırken bulunur).
+    fn secilen_ses(&self) -> Option<String> {
+        if self.detail_turkish() {
+            None
+        } else if self.dublaj_secili() {
+            Some("tr".into())
+        } else {
+            self.orijinal_dil()
+        }
     }
 
     /// Gösterilecek/oynatılacak kaynaklar: Türk yapımlarında yalnızca Türkçe sesli olanlar,
-    /// dublaj seçiliyse yalnızca dublajlılar.
+    /// dublaj seçiliyse yalnızca dublajlılar, altyazılıda başka dile dublajlı olmayanlar.
     fn usable_sources(&self) -> Vec<Source> {
         let Some(d) = self.detail.as_ref() else { return vec![] };
         if self.detail_turkish() {
             sources::turkish_only(&d.sources)
         } else if self.dublaj_secili() {
             sources::dublajli(&d.sources, self.cfg.only_cached)
+        } else if let Some(dil) = self.orijinal_dil() {
+            sources::orijinal_sesli(&d.sources, &dil)
         } else {
             d.sources.clone()
         }
@@ -938,6 +943,7 @@ impl App {
             score: 0,
             tags: vec![],
             audio_tr: None,
+            sesler: vec![],
         };
         let start = (!e.finished()).then_some(e.position);
         self.start_watch(target, source, start, e, ctx);
@@ -1188,6 +1194,13 @@ impl App {
                                 // pencere moduna dön (pencereli tam ekransa öyle kalır)
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on || window_full()));
                             }
+                            Event::Kopya(s) => {
+                                if let Some(e) = p.entry.as_mut() {
+                                    e.hash = s.hash;
+                                    e.source_title = s.title;
+                                    e.filename = s.filename;
+                                }
+                            }
                             Event::SubLook(scale, pos) => {
                                 self.cfg.sub_scale = scale.clamp(crate::config::SUB_SCALE_MIN, crate::config::SUB_SCALE_MAX);
                                 self.cfg.sub_pos = pos;
@@ -1289,7 +1302,7 @@ impl App {
     fn watch_with_history(&mut self, mut tg: Target, s: Source, ctx: &egui::Context) {
         tg.ses_dili = self.secilen_ses();
         if !self.dublaj_var() && !self.detail_turkish() && self.detail.as_ref().is_some_and(|d| d.dublaj == Some(true)) {
-            self.toast(ctx, "Bunun dublajlı kopyası bulunamadı, orijinal sesle açılıyor", false);
+            self.toast(ctx, "Bunun dublajlı kopyası bulunamadı, altyazılı açılıyor", false);
         }
         if let Some(g) = self.detail.as_ref().and_then(|d| d.meta.as_ref()).map(|m| m.genres.clone()) {
             self.local.add_taste(&g);
@@ -1564,18 +1577,6 @@ impl App {
     // ----- ayarlar
 
     fn settings_view(&mut self, ui: &mut Ui) {
-        const LANGS: [(&str, &str); 10] = [
-            ("tur", "Türkçe"),
-            ("eng", "İngilizce"),
-            ("ger", "Almanca"),
-            ("fre", "Fransızca"),
-            ("spa", "İspanyolca"),
-            ("ita", "İtalyanca"),
-            ("ara", "Arapça"),
-            ("rus", "Rusça"),
-            ("jpn", "Japonca"),
-            ("por", "Portekizce"),
-        ];
         let ctx = ui.ctx().clone();
         let mut changed = false;
         let width = (ui.available_width() - PAD * 2.0).min(820.0);
@@ -1629,31 +1630,11 @@ impl App {
 
         // --- Altyazı
         let cfg = &mut self.cfg;
-        card(ui, "Altyazı", "Altyazılar otomatik indirilir. Video oynarken alttaki menüden de değiştirebilirsin.", &mut |ui| {
-            ui.label(RichText::new("Diller").font(t::fm(14.0)));
-            ui.label(RichText::new("Önce 1 numaralı dil aranır. Sırayı değiştirmek için kaldırıp yeniden seç.").font(t::f(12.0)).color(t::TEXT_FAINT));
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                for (code, name) in LANGS {
-                    let order = cfg.sub_langs.iter().position(|l| l == code);
-                    if t::order_chip(ui, name, order).clicked() {
-                        if let Some(i) = order {
-                            if cfg.sub_langs.len() > 1 {
-                                cfg.sub_langs.remove(i);
-                            }
-                        } else {
-                            cfg.sub_langs.push(code.to_string());
-                        }
-                        changed = true;
-                    }
-                }
-            });
-            ui.add_space(16.0);
+        card(ui, "Altyazı", "Yalnız Türkçe altyazı gösterilir; kendiliğinden bulunur ve açılır.", &mut |ui| {
             row(ui, "Altyazıyı otomatik aç", "Kapalıysa altyazı indirilir ama sen açana kadar görünmez.", |ui| {
                 changed |= t::toggle(ui, &mut cfg.sub_auto).changed();
             });
-            row(ui, "Türkçe altyazıyı yapay zekâ hazırlasın", "Yabancı yapımlarda videoya tam uyan İngilizce altyazı Türkçeye çevrilir ve kendiliğinden açılır.", |ui| {
+            row(ui, "Türkçesi yoksa yapay zekâ hazırlasın", "Türkçe altyazı bulunamazsa İngilizcesi Türkçeye çevrilir ve kendiliğinden açılır.", |ui| {
                 changed |= t::toggle(ui, &mut cfg.ai_subs).changed();
             });
             row(ui, "Altyazıyı sese göre eşitle", "Konuşmalar dinlenir, altyazı erken ya da geç geliyorsa kendiliğinden düzeltilir.", |ui| {
@@ -1701,14 +1682,6 @@ impl App {
             row(ui, "Uygulamanın içinde oynat", "Kapalıysa video ayrı bir pencerede açılır.", |ui| {
                 changed |= t::toggle(ui, &mut cfg.embed_player).changed();
             });
-            row(ui, "Ses dili", "Videoda varsa bu dil seçilir.", |ui| {
-                let opts = ["", "tur", "eng"];
-                let mut v = opts.iter().position(|o| *o == cfg.audio_lang).unwrap_or(0);
-                if t::segmented(ui, &mut v, &["Orijinal", "Türkçe", "İngilizce"]) {
-                    cfg.audio_lang = opts[v].to_string();
-                    changed = true;
-                }
-            });
         });
 
         // --- Kalite
@@ -1727,7 +1700,6 @@ impl App {
         });
 
         if changed {
-            self.langs_input = self.cfg.sub_langs.join(", ");
             self.settings_msg = match self.cfg.save() {
                 Ok(_) => None,
                 Err(e) => Some(format!("Kaydedilemedi: {e}")),

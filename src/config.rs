@@ -11,8 +11,6 @@ pub struct Config {
     pub api_key: String,
     /// Oynatıcı komutu (varsayılan: mpv). Tam yol da olabilir.
     pub player: String,
-    /// İndirilecek altyazı dilleri (ISO 639-2), öncelik sırasıyla.
-    pub sub_langs: Vec<String>,
     /// Yalnızca TorBox'ta önbellekte olan (anında açılan) kaynakları göster.
     pub only_cached: bool,
     /// Videoyu ayrı pencere yerine uygulamanın içinde oynat
@@ -29,8 +27,6 @@ pub struct Config {
     pub sub_style: u8,
     /// Altyazı rengi: 0 beyaz, 1 sarı
     pub sub_color: u8,
-    /// Tercih edilen ses dili ("" = orijinal)
-    pub audio_lang: String,
     /// Kaldığın yerden devam et
     pub resume: bool,
     /// En yüksek çözünürlük (0 = sınırsız, 1080, 720)
@@ -58,7 +54,6 @@ impl Default for Config {
         Self {
             api_key: String::new(),
             player: "mpv".into(),
-            sub_langs: vec!["tur".into(), "eng".into()],
             only_cached: false,
             embed_player: true,
             sub_auto: true,
@@ -67,7 +62,6 @@ impl Default for Config {
             sub_pos: 0,
             sub_style: 0,
             sub_color: 0,
-            audio_lang: String::new(),
             resume: true,
             max_quality: 0,
             backend_url: String::new(),
@@ -126,11 +120,6 @@ impl Config {
         }
         if !self.auto_sync {
             v.push("--script-opts-append=torbank-autosync=no".into());
-        }
-        match self.audio_lang.as_str() {
-            "tur" => v.push("--alang=tr,tur,tr-TR".into()),
-            "eng" => v.push("--alang=en,eng,en-US".into()),
-            _ => {}
         }
         v
     }

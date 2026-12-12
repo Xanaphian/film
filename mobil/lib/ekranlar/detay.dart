@@ -30,7 +30,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
   Map<String, GecmisKaydi> _gecmis = {};
 
   /// Yabancı yapımın Türkçe dublajlı kopyası bulundu mu, kullanıcı hangisini seçti
-  bool _dublajVar = false;
+  bool _dublajVar = false, _dublajBakildi = false;
   bool? _dublajSecim;
 
   @override
@@ -66,18 +66,24 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     } catch (_) {}
   }
 
-  /// Filmin (dizide sıradaki bölümün) kopyalarına bakar: dublajlısı varsa ses seçimi çıkar.
+  /// Filmin (dizide sıradaki bölümün) kopyalarına bakar: dublajlısı varsa "Dublaj" seçeneği çıkar.
   Future<void> _dublajBak() async {
     final d = _d;
     if (d == null || _turkce) return;
     try {
       final (l, _) = await kaynaklar(d.bolumler.isEmpty ? d.filmHedefi : _devamEdilecekBolum(d)!.hedef);
-      if (mounted) setState(() => _dublajVar = l.any((k) => k.dublajli));
+      if (mounted) {
+        setState(() {
+          _dublajVar = l.any((k) => k.dublajli);
+          _dublajBakildi = true;
+        });
+      }
     } catch (_) {}
   }
 
   /// Seçilmediyse bu yapımın son izlendiği ses
   bool get _dublaj {
+    if (_dublajBakildi && !_dublajVar) return false;
     if (_dublajSecim != null) return _dublajSecim!;
     final d = _d;
     if (d == null) return false;
@@ -89,12 +95,13 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     return son?.sesDili == 'tr';
   }
 
-  /// Oynatıcıya verilecek ses: dublajı olan filmde "Orijinal" gerçekten orijinal dili açar.
+  /// Oynatıcıya verilecek ses: dublajda Türkçe, altyazılıda hep yapımın kendi dili
+  /// (bilinmiyorsa null: açarken bulunur).
   String? get _sesDili {
     if (_turkce) return null;
     if (_dublaj) return 'tr';
     final o = _e?.orijinalDil ?? '';
-    return _dublajVar && o.isNotEmpty ? o : null;
+    return o.length == 2 && o != 'xx' ? o : null;
   }
 
   bool get _turkce => (_e?.orijinalDil == 'tr') || (_d?.turkUlke ?? false);
@@ -225,15 +232,18 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             child: const Text('Türk yapımı · Türkçe sesli kaynaklar', style: TextStyle(color: R.hazirFg, fontSize: 12)),
           ),
         ],
-        if (_dublajVar && !_turkce) ...[
+        if (!_turkce) ...[
           const SizedBox(height: 12),
-          Wrap(spacing: 8, children: [
-            for (final (tr, ad) in const [(false, 'Orijinal ses'), (true, 'Türkçe dublaj')])
+          Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            for (final (tr, ad) in [(false, 'Altyazılı'), if (_dublajVar || _dublaj) (true, 'Dublaj')])
               ChoiceChip(
                 label: Text(ad, style: TextStyle(color: _dublaj == tr ? R.bg : R.metin)),
                 selected: _dublaj == tr,
                 onSelected: (_) => setState(() => _dublajSecim = tr),
               ),
+            if (!_dublajVar && !_dublaj)
+              Text(_dublajBakildi ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…',
+                  style: const TextStyle(color: R.silik, fontSize: 12.5)),
           ]),
         ],
         const SizedBox(height: 14),

@@ -1,20 +1,10 @@
-// Profil ve ayarlar: profil değiştir, altyazı dilleri ve görünümü, çıkış.
+// Profil ve ayarlar: profil değiştir, altyazı görünümü, çıkış.
 
 import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../ortak.dart';
 import '../tema.dart';
-
-const _diller = [
-  ('tur', 'Türkçe'),
-  ('eng', 'İngilizce'),
-  ('ger', 'Almanca'),
-  ('fre', 'Fransızca'),
-  ('spa', 'İspanyolca'),
-  ('ara', 'Arapça'),
-  ('rus', 'Rusça'),
-];
 
 class ProfilSayfasi extends StatefulWidget {
   final Future<void> Function() profilDegistir;
@@ -48,33 +38,6 @@ class _ProfilSayfasiState extends State<ProfilSayfasi> {
                   title: const Text('Profil değiştir'),
                   onTap: widget.profilDegistir,
                 ),
-              ]),
-              const SizedBox(height: 16),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
-                child: Text('Altyazı dilleri', style: TextStyle(fontWeight: FontWeight.w700)),
-              ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(4, 0, 4, 10),
-                child: Text('İzlerken bu dillerdeki altyazılar indirilir. Türkçe varsa kendiliğinden açılır.',
-                    style: TextStyle(color: R.silik, fontSize: 12.5)),
-              ),
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                for (final (k, ad) in _diller)
-                  FilterChip(
-                    label: Text(ad, style: TextStyle(color: _o.altyaziDilleri.contains(k) ? R.bg : R.metin)),
-                    selected: _o.altyaziDilleri.contains(k),
-                    onSelected: (v) async {
-                      setState(() {
-                        if (v) {
-                          if (_o.altyaziDilleri.length < 6) _o.altyaziDilleri.add(k);
-                        } else if (_o.altyaziDilleri.length > 1) {
-                          _o.altyaziDilleri.remove(k);
-                        }
-                      });
-                      await _o.kaydet();
-                    },
-                  ),
               ]),
               const SizedBox(height: 24),
               const Padding(

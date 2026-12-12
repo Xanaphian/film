@@ -16,7 +16,7 @@ pub fn ses_dilleri(kod: &str) -> String {
         "ja" => "jpn",
         "ko" => "kor",
         "ru" => "rus",
-        "zh" | "cn" => "zh,chi,zho",
+        "zh" | "cn" => "zh,chi,zho,yue,cmn",
         "pt" => "por",
         "hi" => "hin",
         "ar" => "ara",
@@ -26,41 +26,50 @@ pub fn ses_dilleri(kod: &str) -> String {
         "no" => "nor,nob",
         "nl" => "dut,nld",
         "pl" => "pol",
+        "uk" => "ukr",
+        "th" => "tha",
+        "he" => "heb",
+        "el" => "gre,ell",
+        "fi" => "fin",
+        "is" => "ice,isl",
+        "hu" => "hun",
+        "cs" => "cze,ces",
+        "ro" => "rum,ron",
+        "bg" => "bul",
+        "sr" => "srp",
+        "hr" => "hrv",
+        "id" => "ind",
+        "vi" => "vie",
+        "ta" => "tam",
+        "te" => "tel",
+        "ml" => "mal",
+        "bn" => "ben",
+        "ur" => "urd",
+        "ka" => "geo,kat",
+        "et" => "est",
         _ => return kod.to_string(),
     };
     format!("{kod},{uc}")
 }
 
-/// ISO 639-2 → mpv'nin de anladığı kısa kodlarla birlikte dil listesi.
-pub fn slang(langs: &[String]) -> String {
-    let mut v = Vec::new();
-    for l in langs {
-        let l = l.to_lowercase();
-        let short = match l.as_str() {
-            "tur" => "tr",
-            "eng" => "en",
-            "ger" | "deu" => "de",
-            "fre" | "fra" => "fr",
-            "spa" => "es",
-            "ita" => "it",
-            "jpn" => "ja",
-            "rus" => "ru",
-            "ara" => "ar",
-            _ => "",
-        };
-        if !short.is_empty() {
-            v.push(short.to_string());
-        }
-        v.push(l);
+/// Dosyadaki ses izlerinden (dil etiketleri) beklenen dilde olan var mı? Etiketsiz iz
+/// ya da tanımadığımız dil varsa bilinemez: `true`.
+pub fn ses_var(kod: &str, izler: &[String]) -> bool {
+    let k = ses_dilleri(kod);
+    if !k.contains(',') {
+        return true;
     }
-    v.join(",")
+    izler.is_empty()
+        || izler.iter().any(|i| {
+            let i = i.to_lowercase();
+            i.is_empty() || i == "und" || i == "mul" || k.split(',').any(|x| i == x || i.split('-').next() == Some(x))
+        })
 }
 
 pub struct PlayRequest<'a> {
     pub url: &'a str,
     pub title: &'a str,
     pub subs: &'a [PathBuf],
-    pub langs: &'a [String],
     /// Kaldığı yerden devam (saniye)
     pub start: Option<f64>,
     /// Uygulama penceresinin kimliği: verilirse video uygulamanın içinde oynar
@@ -117,7 +126,7 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
         let mut c = Command::new(bin);
         c.arg(req.url)
             .arg(format!("--force-media-title={}", req.title))
-            .arg(format!("--slang={}", slang(req.langs)))
+            .arg("--slang=tr,tur,tr-TR")
             .arg("--sub-auto=fuzzy")
             .arg("--sub-codepage=utf8")
             .arg("--cache=yes")
@@ -353,7 +362,7 @@ mod tests {
     fn mpv_ipc_reports_position() {
         let video = std::env::var("TORBANK_TEST_VIDEO").expect("TORBANK_TEST_VIDEO");
         let wid = std::env::var("TORBANK_TEST_WID").ok().and_then(|w| w.parse().ok());
-        let req = PlayRequest { url: &video, title: "test", subs: &[], langs: &["tur".into()], start: Some(8.0), wid, extra: vec![] };
+        let req = PlayRequest { url: &video, title: "test", subs: &[], start: Some(8.0), wid, extra: vec![] };
         let mut run = play("mpv", &req).expect("mpv");
         std::thread::sleep(std::time::Duration::from_secs(4));
         let v = query(run.ipc.as_deref().unwrap(), &["time-pos", "duration"]).expect("ipc");
@@ -611,4 +620,18 @@ pub fn command(ipc: &str, cmd: serde_json::Value) -> bool {
     let stream = std::os::unix::net::UnixStream::connect(ipc);
     let Ok(mut s) = stream else { return false };
     s.write_all(cmd_line(cmd).as_bytes()).is_ok() && s.flush().is_ok()
+}
+
+#[cfg(test)]
+mod ses_testleri {
+    #[test]
+    fn beklenen_ses_var_mi() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::ses_var("de", &v(&["rus", "ger"])));
+        assert!(super::ses_var("de", &v(&["de-DE"])));
+        assert!(!super::ses_var("de", &v(&["rus", "eng"])));
+        assert!(super::ses_var("de", &v(&["rus", ""]))); // etiketsiz iz: bilinemez
+        assert!(super::ses_var("de", &[]));
+        assert!(super::ses_var("xq", &v(&["rus"]))); // tanınmayan dil
+    }
 }

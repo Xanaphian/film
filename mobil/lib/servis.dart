@@ -37,7 +37,7 @@ Future<Ekler?> ekler(int tmdbId, bool dizi) async {
 }
 
 /// Kaynaklar ve uyarılar. Türk yapımlarında yalnızca Türkçe sesli olanlar;
-/// dublaj seçiliyse dublajlılar önce.
+/// dublaj seçiliyse dublajlılar, altyazılıda başka dile dublajlı olmayanlar önce.
 Future<(List<Kaynakli>, List<String>)> kaynaklar(Hedef h) async {
   final v = await _api.cekirdek('kaynak/bul', {'target': h.json}, sure: const Duration(seconds: 90));
   final l = v as List;
@@ -52,11 +52,73 @@ Future<(List<Kaynakli>, List<String>)> kaynaklar(Hedef h) async {
     });
   } else {
     liste.sort((a, b) {
-      if (h.dublaj && a.dublajli != b.dublajli) return a.dublajli ? -1 : 1;
+      if (h.dublaj) {
+        if (a.dublajli != b.dublajli) return a.dublajli ? -1 : 1;
+      } else if (a.onbellekte == b.onbellekte) {
+        final ao = a.orijinalOlabilir(h.sesDili), bo = b.orijinalOlabilir(h.sesDili);
+        if (ao != bo) return ao ? -1 : 1;
+      }
       return a.karsilastir(b);
     });
   }
   return (liste, uyarilar);
+}
+
+/// Ses dili belli değilse yapımın kendi dilini bulup yazar: altyazılı izlemede hep o çalar.
+Future<void> sesDiliniBelirle(Hedef h) async {
+  if (h.turkce || h.sesDili != null) return;
+  if (h.kitsu != null) {
+    h.sesDili = 'ja';
+    return;
+  }
+  final imdb = h.imdb;
+  if (imdb == null) return;
+  try {
+    final dizi = h.sezon != null;
+    final id = await _api.cekirdek('tmdb/find_imdb', {'imdb': imdb, 'tv': dizi});
+    if (id is! int) return;
+    final d = (await ekler(id, dizi))?.orijinalDil ?? '';
+    if (d == 'tr') {
+      h.turkce = true;
+    } else if (d.length == 2 && d != 'xx') {
+      h.sesDili = d;
+    }
+  } catch (_) {}
+}
+
+/// Videoda beklenen dilde ses var mı (sunucu dosyanın başını okur)? Öğrenilemezse true.
+Future<bool> sesUygun(String url, Hedef h) async {
+  final dil = h.sesDili;
+  if (h.turkce || dil == null) return true;
+  try {
+    final r = await _api.post('/api/ses/izler', {'url': url}, sure: const Duration(seconds: 8));
+    return sesVar(dil, ((r as Map)['diller'] as List).map((e) => '$e'));
+  } catch (_) {
+    return true;
+  }
+}
+
+/// Kaynağı izlemeye hazırlar; kopyada beklenen ses yoksa sıradaki uygun kopyayı dener.
+/// Hiçbirinde yoksa ilk seçilen kopya döner ve `uygun` false olur.
+Future<({Hazirlik hz, Kaynakli kaynak, bool uygun})> uygunKopyaHazirla(
+    Hedef h, Kaynakli ilk, void Function(String) durum, Iptal iptal,
+    {bool altyaziBekle = true}) async {
+  await sesDiliniBelirle(h);
+  final ilkHz = await izlemeyeHazirla(h, ilk, durum, iptal, altyaziBekle: altyaziBekle);
+  if (await sesUygun(ilkHz.url, h)) return (hz: ilkHz, kaynak: ilk, uygun: true);
+  durum(h.dublaj ? 'Bu kopyada Türkçe ses yok, başkası aranıyor…' : 'Bu kopyada yapımın kendi sesi yok, başkası aranıyor…');
+  try {
+    final (l, _) = await kaynaklar(h);
+    final adaylar = l.where((k) => k.onbellekte && k.hash != ilk.hash && (h.dublaj ? k.dublajli : k.orijinalOlabilir(h.sesDili)));
+    for (final k in adaylar.take(3)) {
+      if (iptal.iptal) break;
+      try {
+        final hz = await izlemeyeHazirla(h, k, durum, iptal, altyaziBekle: altyaziBekle);
+        if (await sesUygun(hz.url, h)) return (hz: hz, kaynak: k, uygun: true);
+      } catch (_) {}
+    }
+  } catch (_) {}
+  return (hz: ilkHz, kaynak: ilk, uygun: false);
 }
 
 // ------------------------------------------------------ TorBox izleme akışı
@@ -204,13 +266,13 @@ Future<(List<(String, String)>, String)> altyazilar(Hedef h, String url, String 
   final hash = await filmHash(url);
   final ad = dosyaAdi.toLowerCase();
   final video = hash != null ? 'h:${hash.$1}' : 'f:${ad.length > 200 ? ad.substring(0, 200) : ad}';
-  final diller = [..._api.oturum.altyaziDilleri];
   try {
     final v = await _api.cekirdek(
         'altyazi/indir',
         {
           'target': h.json,
-          'langs': diller,
+          // yalnız Türkçe gösterilir; İngilizcesi çeviri ve zamanlama için iner
+          'langs': const ['tur', 'eng'],
           'per_lang': 2,
           'hint': {'hash': hash?.$1, 'size': hash?.$2, 'filename': dosyaAdi},
         },
@@ -244,18 +306,116 @@ String altyaziDili(String dosya) => altyaziParcalari(dosya).dil;
 
 /// "dosya.tur.0.srt" → "Türkçe 1"
 String altyaziAdi(String dosya) {
+  if (dosya == yapayAltyazi) return 'Türkçe (yapay zekâ)';
   final a = altyaziParcalari(dosya);
-  final ad = const {
-        'tur': 'Türkçe',
-        'eng': 'İngilizce',
-        'ger': 'Almanca',
-        'fre': 'Fransızca',
-        'spa': 'İspanyolca',
-        'ara': 'Arapça',
-        'rus': 'Rusça',
-      }[a.dil] ??
-      a.dil.toUpperCase();
-  return '$ad ${a.sira + 1}';
+  return '${a.dil == 'tur' ? 'Türkçe' : a.dil.toUpperCase()} ${a.sira + 1}';
+}
+
+// ------------------------------------------------------- yapay zekâ çevirisi
+
+/// Yapay zekânın hazırladığı Türkçe altyazının adı
+const yapayAltyazi = 'yapay.tur.0.srt';
+
+class SrtSatir {
+  final String zaman; // "00:00:01,000 --> 00:00:02,000"
+  final double bas, son;
+  final String metin;
+  const SrtSatir(this.zaman, this.bas, this.son, this.metin);
+}
+
+final _srtZaman = RegExp(r'(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)');
+
+/// Metni olan satırlar, dosyadaki sırayla
+List<SrtSatir> srtSatirlari(String srt) {
+  final l = <SrtSatir>[];
+  for (final blok in srt.replaceAll('\r', '').split(RegExp(r'\n\s*\n'))) {
+    final s = blok.split('\n');
+    final i = s.take(3).toList().indexWhere(_srtZaman.hasMatch);
+    if (i < 0) continue;
+    final metin = s.skip(i + 1).join('\n').trim();
+    if (metin.isEmpty) continue;
+    final m = _srtZaman.firstMatch(s[i])!;
+    double sn(int g) =>
+        int.parse(m[g]!) * 3600 + int.parse(m[g + 1]!) * 60 + int.parse(m[g + 2]!) + double.parse('0.${m[g + 3]}');
+    l.add(SrtSatir(m[0]!, sn(1), sn(5), metin));
+  }
+  return l;
+}
+
+/// Çevrilmiş satırlarla altyazı dosyası. Çevrilmemiş satır yazılmaz (yabancı dilde gösterilmez).
+String srtYaz(List<SrtSatir> satirlar, List<String?> metinler) {
+  final b = StringBuffer();
+  var n = 0;
+  for (var i = 0; i < satirlar.length; i++) {
+    final m = (metinler[i] ?? '').trim();
+    if (m.isNotEmpty) b.write('${++n}\n${satirlar[i].zaman}\n$m\n\n');
+  }
+  // boş dosya oynatıcıda hata verir
+  return n == 0 ? '1\n00:00:00,000 --> 00:00:00,001\n \n\n' : b.toString();
+}
+
+/// Beklemekle geçmeyecek çeviri hatası (giriş, günlük sınır, aylık bütçe)
+bool _ceviriKaliciHata(Object e) => (e is ApiHata && e.kod == 401) || RegExp('giriş|sınır|bütçe').hasMatch('$e');
+
+/// Satırları parça parça Türkçeye çevirir. Sıradaki parça hep izlenen yerden seçilir:
+/// sarınca çeviri de oraya atlar. Geçici hatada (kesinti, yoğunluk) yeniden denenir.
+Future<void> altyaziCevir({
+  required List<SrtSatir> satirlar,
+  required double Function() konum,
+  required bool Function() surer,
+  required void Function(List<String?> metinler, bool bitti) guncelle,
+  required Future<List<String>> Function(List<String> satirlar) cevir,
+  Duration ara = const Duration(seconds: 1),
+}) async {
+  const boy = 40;
+  final bekleyen = [for (var i = 0; i < satirlar.length; i += boy) i];
+  final toplam = bekleyen.length;
+  final metinler = List<String?>.filled(satirlar.length, null);
+  var biten = 0;
+  Object? hata;
+  int sonu(int b) => b + boy < satirlar.length ? b + boy : satirlar.length;
+
+  Future<void> isci() async {
+    while (bekleyen.isNotEmpty && hata == null && surer()) {
+      final t = konum() - 5;
+      final i = bekleyen.indexWhere((b) => satirlar[sonu(b) - 1].son >= t);
+      final b = bekleyen.removeAt(i < 0 ? bekleyen.length - 1 : i);
+      final parca = [for (final s in satirlar.sublist(b, sonu(b))) s.metin];
+      for (var d = 0;; d++) {
+        try {
+          final r = await cevir(parca);
+          if (r.length != parca.length) throw ApiHata('Çeviri eksik geldi');
+          metinler.setAll(b, r);
+          break;
+        } catch (e) {
+          if (!surer()) return;
+          if (d >= 5 || _ceviriKaliciHata(e)) {
+            hata ??= e;
+            return;
+          }
+          await Future<void>.delayed(ara * (1 << d).clamp(1, 10));
+        }
+      }
+      if (!surer()) return;
+      biten++;
+      final k = konum();
+      final simdi = satirlar[b].bas - 60 <= k && k <= satirlar[sonu(b) - 1].son + 5;
+      if (biten == 1 || simdi || biten % 8 == 0 || biten == toplam) guncelle(metinler, biten == toplam);
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < 3; i++) isci()]);
+  final h = hata;
+  if (h != null) {
+    if (biten > 0 && surer()) guncelle(metinler, true);
+    throw h;
+  }
+}
+
+Future<List<String>> satirlariCevir(List<String> satirlar, String baslik) async {
+  final ad = baslik.length > 200 ? baslik.substring(0, 200) : baslik;
+  final r = await _api.post('/api/ai/translate', {'lines': satirlar, 'title': ad}, sure: const Duration(minutes: 3));
+  return ((r as Map)['lines'] as List).map((e) => '$e').toList();
 }
 
 /// Kullanıcı altyazıyı elle kaydırdıysa sunucuya bildirir; aynı videoyu açan

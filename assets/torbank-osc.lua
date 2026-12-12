@@ -157,6 +157,7 @@ local LANGS = {
 
 local function track_label(t)
     if t.title and t.title:find("Türkçe (AI)", 1, true) then return "Türkçe (AI)" end
+    if t.external and t.title and t.title:find("^Türkçe") then return t.title end
     local parts = {}
     local lang_code = t.lang
     local title = t.title
@@ -186,10 +187,25 @@ local function track_label(t)
     return table.concat(parts, " · ")
 end
 
+local function is_tr(l)
+    l = (l or ""):lower()
+    return l == "tr" or l == "tur" or l:sub(1, 3) == "tr-"
+end
+
+-- Yalnız Türkçe altyazı gösterilir: öteki diller menüde de yer almaz, açılmaz da
+local function turkce_alt(t)
+    if is_tr(t.lang) then return true end
+    if t.lang and t.lang ~= "" and t.lang ~= "und" then return false end
+    local ad = (t.title or ""):lower()
+    if ad:find("türk", 1, true) or ad:find("turk", 1, true) then return true end
+    local dosya = t.external and (t["external-filename"] or ""):lower() or ""
+    return dosya:find("%.tur?%.") ~= nil
+end
+
 local function tracks(kind)
     local list = {}
     for _, t in ipairs(mp.get_property_native("track-list") or {}) do
-        if t.type == kind then list[#list + 1] = t end
+        if t.type == kind and (kind ~= "sub" or turkce_alt(t)) then list[#list + 1] = t end
     end
     return list
 end
@@ -999,10 +1015,13 @@ end)
 -- Dosyanın içinde Türkçe altyazı varsa onu seç: videoyla birlikte gelir,
 -- zamanlaması kesin doğrudur (dışarıdan bulunan altyazı başka kopyadan olabilir).
 local function prefer_embedded_tr()
-    local slang = (mp.get_property("options/slang") or ""):lower()
-    local first = slang:match("^%s*([^,]+)") or ""
-    if first ~= "tr" and first ~= "tur" then return end
-    local is_tr = function(l) l = (l or ""):lower() return l == "tr" or l == "tur" or l:sub(1, 3) == "tr-" end
+    local kapali = mp.get_property("options/sid") == "no" -- altyazı ayarlardan kapalı
+    local cur = mp.get_property_native("current-tracks/sub")
+    if cur and not turkce_alt(cur) then
+        mp.set_property("sid", "no")
+        cur = nil
+    end
+    if kapali then return end
     -- Türkçe dublajla izleniyor: Türkçe ses gerçekten çalıyorsa altyazı açılmaz
     if mp.get_opt("torbank-dublaj") == "1" and is_tr(mp.get_property("current-tracks/audio/lang")) then return end
     -- yalnız tabela/yabancı replik taşıyan iz (her dosyada "forced" işaretli olmuyor)
@@ -1010,7 +1029,6 @@ local function prefer_embedded_tr()
         local ad = (t.title or ""):lower()
         return t.forced or ad:find("forced") or ad:find("sign") or ad:find("song") or ad:find("zorunlu")
     end
-    local cur = mp.get_property_native("current-tracks/sub")
     if cur and not cur.external and is_tr(cur.lang) and not eksik(cur) then return end
     for _, t in ipairs(mp.get_property_native("track-list") or {}) do
         if t.type == "sub" and not t.external and not eksik(t) and is_tr(t.lang) then

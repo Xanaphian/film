@@ -643,7 +643,7 @@ function detayCiz(on, dt) {
   $('dGeri').onclick = geriYap;
 }
 
-// ---- ses seçimi: yabancı yapımın Türkçe dublajlı kopyası varsa "Orijinal / Türkçe dublaj"
+// ---- ses seçimi: yabancı yapımın Türkçe dublajlı kopyası varsa "Altyazılı / Dublaj"
 // Tarayıcının çalamadığı sesli (AC3, DTS…) dublaj kopyaları sayılmaz: sessiz açılırdı.
 function dublajlilar(l) {
   return l.filter(function (k) { return k.audio_tr === true && (k.tags || []).indexOf('CAM') < 0 && !SES_KOTU.test((k.title || '') + ' ' + (k.filename || '')); });
@@ -657,14 +657,18 @@ function dublajBak(dt, hedef) {
     if (detayVeri !== dt || dt._dublajBakilan !== a) return;
     dt._dublajVar = dublajlilar(l[0] || []).length > 0;
     sesCiz(dt);
-  }, function () {});
+  }, function () { if (detayVeri === dt) { dt._dublajVar = false; sesCiz(dt); } });
 }
 function sesCiz(dt) {
   var y = $('dSes');
   if (!y) return;
-  if (!dt._dublajVar || (detayEk && detayEk.original_language === 'tr')) { y.innerHTML = ''; return; }
+  if (turkUlke(dt) || (detayEk && detayEk.original_language === 'tr')) { y.innerHTML = ''; return; }
   var c = function (d, ad) { return '<span class="cip' + (!!dt._dublaj === d ? ' sec' : '') + '" data-ses="' + (d ? 1 : 0) + '">' + ad + '</span>'; };
-  y.innerHTML = c(false, 'Orijinal ses') + c(true, 'Türkçe dublaj');
+  // dublajlı kopya yoksa tek seçenek altyazılı
+  if (dt._dublajVar === false) dt._dublaj = false;
+  var dublajVar = dt._dublajVar || dt._dublaj;   // daha önce dublajla izlendiyse aramayı bekleme
+  y.innerHTML = c(false, 'Altyazılı') + (dublajVar ? c(true, 'Dublaj')
+    : '<span style="opacity:.55;font-size:13px;margin-left:6px">' + (dt._dublajVar === false ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…') + '</span>');
   var l = y.querySelectorAll('[data-ses]');
   for (var i = 0; i < l.length; i++) l[i].onclick = function () { dt._dublaj = this.getAttribute('data-ses') === '1'; detayDugmeleri(); };
 }
@@ -803,7 +807,14 @@ var SES_IYI = /\baac|\bopus|\bmp3\b/i;
 function tvPuani(k, orig) {
   var ad = (k.title || '') + ' ' + (k.filename || '');
   var p = 0;
-  if (orig && orig[0] === 'eng' && YEREL.test(ad)) p -= 80;
+  // Dosyanın ilk sesi çalar. Yalnız başka dile dublajlı görünen kopya (Alman dizisinin
+  // Rusçası) en sona, çok dilliler biraz geriye: onların ilk sesi genelde dublajdır.
+  if (orig && orig[0] !== 'tur') {
+    var sl = k.sesler || [], kod = orig[orig.length - 1];
+    if (sl.length && sl.indexOf(kod) < 0 && sl.indexOf('*') < 0) p -= 700;
+    else if (sl.length === 1 && sl[0] === kod) p += 30;
+    else if (sl.length || (orig[0] === 'eng' && YEREL.test(ad))) p -= 80;
+  }
   if (k.cached) p += 1000;
   if (AGIR.test(ad)) p -= 500;
   if (SES_IYI.test(ad)) p += 150; else if (SES_KOTU.test(ad)) p -= 150;
@@ -878,7 +889,7 @@ function kaynaklariBul() {
     if (iz.o.hedef.turkish) liste = liste.filter(function (k) { return k.audio_tr !== false; });
     if (iz.o.dublaj) {
       liste = dublajlilar(liste).filter(function (k) { return !iz.denenen[k.hash]; });
-      if (!liste.length) return dublajBirak('Dublajlı kopya bulunamadı, orijinal sesle açılıyor…');
+      if (!liste.length) return dublajBirak('Dublajlı kopya bulunamadı, altyazılı açılıyor…');
     }
     liste.sort(function (a, b) { return tvPuani(b, iz.origDil) - tvPuani(a, iz.origDil); });
     var eski = iz.kaynaklar || [];
@@ -899,8 +910,8 @@ function sonrakiKaynak(not) {
   iz.sira++;
   if (iz.sira >= iz.kaynaklar.length) {
     if (iz.o.kaynak && iz.kaynaklar.length === 1) { iz.o.kaynak = null; return kaynaklariBul(); }
-    if (iz.o.dublaj) return dublajBirak('Dublajlı kopya açılamadı, orijinal sesle açılıyor…');
-    if (iz.enIyi) { bildir('Orijinal dilde kopya bulunamadı, en uygun kopya açılıyor'); return oynatHazir(iz.enIyi, true); }
+    if (iz.o.dublaj) return dublajBirak('Dublajlı kopya açılamadı, altyazılı açılıyor…');
+    if (iz.enIyi) { bildir('Yapımın kendi dilinde kopya bulunamadı, en uygun kopya açılıyor'); return oynatHazir(iz.enIyi, true); }
     return hazirHata('Tarayıcıda oynayan bir kopya bulunamadı. Masaüstü uygulamasıyla izleyebilirsin.');
   }
   var k = iz.kaynaklar[iz.sira];
@@ -979,32 +990,49 @@ function oynatHazir(s, zorla) {
   iz.bek = { meta: false, bas: false };
   clearTimeout(iz.bekZaman);
   iz.bekZaman = setTimeout(function () { if (iz && iz.bek) { iz.bek.meta = true; baslamaDene(); } }, 20000);
-  if (iz.altKopya !== s.kaynak.hash) { iz.altKopya = s.kaynak.hash; iz.altyazilar = []; iz.altSecim = -1; iz.altElle = false; iz.gecikme = 0; altyazilariAl(); }
+  if (iz.altKopya !== s.kaynak.hash) { iz.altKopya = s.kaynak.hash; iz.altyazilar = []; iz.altSecim = -1; iz.altElle = false; iz.altCeviriyor = false; iz.gecikme = 0; altyazilariAl(); }
   bolumDugmesi();
 }
 
 v.addEventListener('loadedmetadata', function () {
   if (!iz || simdiki !== 'oynat') return;
-  // orijinal dil kontrolü: TV dosyanın içinde dil değiştiremiyor, ilk ses çalar
+  // Ses denetimi: altyazılıda yapımın kendi dili, dublajda Türkçe. Dosyanın içinde dil
+  // değiştirilemiyor, ilk ses çalar. Tarayıcı izleri göstermezse sunucuya sorulur.
   var t = v.audioTracks;
-  if (!iz.zorla && iz.origDil && t && t.length) {
-    var ilk = String(t[0].language || '').toLowerCase();
-    var uyar = ilk && ilk !== 'und' && iz.origDil.indexOf(ilk) < 0;
-    if (uyar) {
-      if (!iz.enIyi) iz.enIyi = iz.s;
-      var dilAdi = DIL_AD[ilk] || ilk.toUpperCase();
-      v.removeAttribute('src'); v.load();
-      if (iz.sira < iz.kaynaklar.length - 1 && iz.sira < 5) return sonrakiKaynak('Bu kopyanın sesi ' + dilAdi + (iz.o.dublaj ? ', Türkçe olanı aranıyor…' : ', orijinal dilde olanı aranıyor…'));
-      if (iz.o.dublaj) return dublajBirak('Türkçe sesli kopya açılamadı, orijinal sesle açılıyor…');
-      if (iz.sira < 5 && !iz.tumu) { iz.tumu = true; return kaynaklariBul(); }
-      bildir('Orijinal dilde kopya bulunamadı (' + dilAdi + ' ses)');
-      iz.zorla = true;
-      return oynatHazir(iz.enIyi, true);
+  if (!iz.zorla && iz.origDil) {
+    if (t && t.length) { if (yanlisSes(t[0].language)) return; }
+    else if (iz.sesBakilan !== iz.s) {
+      var s = iz.s, i0 = iz, surdur = function () { if (iz === i0 && iz.s === s) metaTamam(); };
+      iz.sesBakilan = s;
+      istek('POST', '/api/ses/izler', { url: s.url }, 10000).then(function (r) {
+        if (iz !== i0 || iz.s !== s || simdiki !== 'oynat') return;
+        if (!(iz.bek && iz.bek.bas) && r && r.diller && r.diller.length && yanlisSes(r.diller[0])) return;
+        surdur();
+      }, surdur);
+      return;
     }
   }
+  metaTamam();
+});
+// Çalacak ses beklenen dilde değilse başka kopyaya geçer (true döner)
+function yanlisSes(dil) {
+  var ilk = String(dil || '').toLowerCase().split('-')[0];
+  if (!ilk || ilk === 'und' || ilk === 'mul' || iz.origDil.indexOf(ilk) >= 0) return false;
+  if (!iz.enIyi) iz.enIyi = iz.s;
+  var dilAdi = DIL_AD[ilk] || ilk.toUpperCase();
+  v.removeAttribute('src'); v.load();
+  if (iz.sira < iz.kaynaklar.length - 1 && iz.sira < 5) { sonrakiKaynak('Bu kopyanın sesi ' + dilAdi + (iz.o.dublaj ? ', Türkçe olanı aranıyor…' : ', yapımın kendi dilinde olanı aranıyor…')); return true; }
+  if (iz.o.dublaj) { dublajBirak('Türkçe sesli kopya açılamadı, altyazılı açılıyor…'); return true; }
+  if (iz.sira < 5 && !iz.tumu) { iz.tumu = true; kaynaklariBul(); return true; }
+  bildir('Yapımın kendi dilinde kopya bulunamadı (' + dilAdi + ' ses)');
+  iz.zorla = true;
+  oynatHazir(iz.enIyi, true);
+  return true;
+}
+function metaTamam() {
   if (iz.o.baslangic > 5 && !iz.basa) { iz.basa = true; v.currentTime = Math.max(0, iz.o.baslangic - 5); }
   if (iz.bek) { iz.bek.meta = true; baslamaDene(); }
-});
+}
 function baslamaDene() {
   var b = iz && iz.bek;
   if (!b || b.bas) return;
@@ -1142,8 +1170,11 @@ $('sonraki').onclick = sonrakiBolumAc;
 // Altyazıyı bu sayfa çizer. Bilgisayardaki gibi: önce videonun
 // parmak izi (moviehash) çıkarılır, sunucu o sürüme uyan altyazıyı ve daha önce
 // bulunmuş kaymayı verir; sonra sunucu videonun sesini dinleyip altyazıyı sese
-// oturtur (parça parça), sonuç geldikçe uygulanır. Türkçe yoksa İngilizce
-// gösterilirken yapay zekâ çevirir; çeviri İngilizcenin zamanlamasını izler.
+// oturtur (parça parça), sonuç geldikçe uygulanır. Yalnız Türkçe gösterilir:
+// Türkçesi yoksa yapay zekâ İngilizcesini çevirir, çeviri onun zamanlamasını izler.
+function yaziTemiz(yazi) {
+  return esc(yazi.replace(/\{\\[^}]*\}/g, '')).replace(/&lt;(\/?)(i|b)&gt;/gi, '<$1$2>').replace(/&lt;[^&]*&gt;/g, '').replace(/\n/g, '<br>');
+}
 function srtOku(metin) {
   var l = [], bloklar = String(metin).replace(/\r/g, '').replace(/^\uFEFF/, '').split(/\n\s*\n/);
   var re = /(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)/;
@@ -1156,8 +1187,7 @@ function srtOku(metin) {
     var son = (+m[5]) * 3600 + (+m[6]) * 60 + (+m[7]) + (+('0.' + m[8]));
     var yazi = b.slice(z + 1).join('\n').trim();
     if (!yazi) continue;
-    yazi = esc(yazi.replace(/\{\\[^}]*\}/g, '')).replace(/&lt;(\/?)(i|b)&gt;/gi, '<$1$2>').replace(/&lt;[^&]*&gt;/g, '').replace(/\n/g, '<br>');
-    l.push([bas, son, yazi]);
+    l.push([bas, son, yaziTemiz(yazi), yazi]);
   }
   l.sort(function (a, b) { return a[0] - b[0]; });
   return l;
@@ -1210,14 +1240,14 @@ function altyazilariAl() {
   var gecerli = function () { return iz && iz.no === no && iz.altKopya === kopya; };
   var dosyaAdi = temelAd(s.dosya);
   filmHash(s.url).catch(function () { return null; }).then(function (fh) {
-    if (!iz || iz.no !== no) return;
+    if (!gecerli()) return;
     var ad = dosyaAdi.toLowerCase();
     iz.video = fh ? 'h:' + fh.hash : 'f:' + ad.slice(0, 200);
     // altyazılar inerken sunucu sesi dinlemeye başlasın
     istek('POST', '/api/altyazi/esitle2', { url: s.url, video: iz.video, baslangic: o.baslangic || 0, diller: ['tur', 'eng'], altyazilar: [] }, 30000).catch(function () {});
     return cekirdek('altyazi/indir', { target: o.hedef, langs: ['tur', 'eng'], per_lang: 2, hint: { hash: fh ? fh.hash : null, size: fh ? fh.boyut : null, filename: dosyaAdi } }, 70000);
   }).then(function (l) {
-    if (!iz || iz.no !== no || !l) return;
+    if (!gecerli() || !l) return;
     var sayac = {};
     l.forEach(function (x) {
       var pr = altParca(x[0]);
@@ -1229,10 +1259,10 @@ function altyazilariAl() {
     iz.altyazilar.sort(function (a, b) { return (a.dil === 'tur' ? 0 : 1) - (b.dil === 'tur' ? 0 : 1); });
     var turkceSes = iz.origDil && iz.origDil[0] === 'tur';
     var tur = altBul('tur'), eng = altBul('eng');
-    iz.altSecim = turkceSes ? -1 : iz.altyazilar.indexOf(tur || eng);
+    iz.altSecim = turkceSes ? -1 : iz.altyazilar.indexOf(tur);
     altDugmesi();
     if (!tur && eng && !turkceSes) yapayZekaCevir(eng, no);
-    else if (!tur && !eng && !turkceSes) bildir('Bu içerik için altyazı bulunamadı', 4000);
+    else if (!tur && !eng && !turkceSes) bildir('Türkçe altyazı bulunamadı', 4000);
     esitlemeDongusu(gecerli);
   }, function () { if (gecerli()) { bildir('Altyazılar alınamadı', 3000); } });
 }
@@ -1241,23 +1271,56 @@ function altBul(dil) {
   return null;
 }
 
+// Türkçe altyazı yoksa yapay zekâ İngilizcesini çevirir (İngilizcesi hiç gösterilmez).
+// Parça parça çevrilir, hep izlenen yerin parçası önce: sarınca çeviri de oraya atlar.
 function yapayZekaCevir(kaynak, no) {
-  bildir('Türkçe altyazı yapay zekâyla hazırlanıyor, o zamana kadar İngilizce', 6000);
+  if (iz.altCeviriyor || iz.altElle) return;
+  var secili = iz.altyazilar[iz.altSecim];
+  var tr = { ad: 'Türkçe (yapay zekâ)', dil: 'tur', yapay: true, kaynak: kaynak, l: kaynak.l.map(function (x) { return [x[0], x[1], '', x[3]]; }) };
+  var PARCA = 40, bekleyen = [], acik = 0, biten = 0, durdu = false, s = iz.s;
+  for (var i = 0; i < tr.l.length; i += PARCA) bekleyen.push(i);
+  if (!bekleyen.length) return;
+  iz.altyazilar = iz.altyazilar.filter(function (a) { return !a.yapay; });
+  iz.altyazilar.push(tr);
+  iz.altSecim = iz.altyazilar.indexOf(secili && secili.gomulu ? secili : tr);
   iz.altCeviriyor = true;
   altDugmesi();
-  istek('POST', '/v1/subs/translate', { srt: kaynak.ham, target: 'tr', title: iz.o.onizleme.name }, 290000).then(function (r) {
-    if (!iz || iz.no !== no) return;
+  bildir('Türkçe altyazı hazırlanıyor…', 5000);
+  function gecerli() { return !durdu && iz && iz.no === no && iz.s === s && iz.altyazilar.indexOf(tr) >= 0; }
+  function bitir(hata) {
+    if (!gecerli()) return;
+    durdu = true;
     iz.altCeviriyor = false;
-    var tr = { ad: 'Türkçe (yapay zekâ)', dil: 'tur', yapay: true, kaynak: kaynak, l: srtOku(r.srt) };
-    // çeviri satır sayısını korur: İngilizce sesle eşitlendiyse aynı zamanlamayı al
-    if (kaynak.esitli) zamaniAktar(kaynak, tr);
-    var eski = iz.altyazilar[iz.altSecim];
-    iz.altyazilar.unshift(tr);
-    // videonun içindeki Türkçe açıldıysa o kalsın
-    if (eski) iz.altSecim = eski.gomulu ? iz.altyazilar.indexOf(eski) : 0;
+    if (hata && !biten) { var a = iz.altyazilar[iz.altSecim]; iz.altyazilar.splice(iz.altyazilar.indexOf(tr), 1); iz.altSecim = iz.altyazilar.indexOf(a); }
     altDugmesi();
-    bildir('Türkçe altyazı hazır', 3000);
-  }, function (e) { if (iz && iz.no === no) { iz.altCeviriyor = false; altDugmesi(); bildir('Türkçe çeviri yapılamadı: ' + e.message, 5000); } });
+    if (hata) bildir('Türkçe altyazı hazırlanamadı: ' + hata, 5000);
+  }
+  function siradaki() {
+    var t = Math.max(v.currentTime || 0, iz.basa ? 0 : iz.o.baslangic || 0) - iz.gecikme - 5;
+    for (var i = 0; i < bekleyen.length; i++) if (tr.l[Math.min(bekleyen[i] + PARCA, tr.l.length) - 1][1] >= t) return bekleyen.splice(i, 1)[0];
+    return bekleyen.pop();
+  }
+  function calis() {
+    if (!gecerli()) return;
+    if (!bekleyen.length) { if (!acik) bitir(); return; }
+    var bas = siradaki(), parca = tr.l.slice(bas, bas + PARCA), deneme = 0;
+    acik++;
+    (function sor() {
+      istek('POST', '/api/ai/translate', { lines: parca.map(function (x) { return x[3]; }), title: iz.o.onizleme.name }, 180000).then(function (r) {
+        if (!gecerli()) return;
+        if (!r || !r.lines || r.lines.length !== parca.length) throw new Error('eksik yanıt');
+        parca.forEach(function (x, i) { x[2] = yaziTemiz(r.lines[i] || ''); });
+        acik--; biten++; sonAlt = null;
+        calis();
+      }).catch(function (e) {
+        if (!gecerli()) return;
+        // giriş ya da günlük sınır beklemekle geçmez; kesinti ve yoğunlukta yeniden denenir
+        if (e.kod === 401 || /sınır|bütçe/.test(e.message) || ++deneme >= 6) return bitir(e.message);
+        setTimeout(function () { if (gecerli()) sor(); }, Math.min(10, Math.pow(2, deneme - 1)) * 1000);
+      });
+    })();
+  }
+  for (var w = 0; w < 3; w++) calis();
 }
 function zamaniAktar(kaynak, hedef) {
   var a = kaynak.l, b = hedef.l;
@@ -1270,6 +1333,7 @@ function zamaniAktar(kaynak, hedef) {
 function esitlemeDongusu(gecerli) {
   // önce seçili altyazı, sonra aynı dildeki yedekler
   var secili = iz.altyazilar[iz.altSecim];
+  if (secili && secili.yapay) secili = secili.kaynak;
   var liste = iz.altyazilar.filter(function (a) { return a.kimlik && !a.yapay; });
   liste.sort(function (a, b) { return (b === secili) - (a === secili); });
   liste = liste.slice(0, 12);
@@ -1313,28 +1377,39 @@ function gomuluEkle(g) {
   iz.altyazilar.forEach(function (a) { if (a.gomulu) t = a; });
   if (!t) { t = { ad: 'Türkçe (videodan)', dil: 'tur', gomulu: true, kimlik: null, l: [] }; iz.altyazilar.push(t); }
   t.l = srtOku(g.srt);
+  // videonun kendi Türkçesi tam: çeviriye gerek kalmadı
+  if (g.tam && iz.altCeviriyor) {
+    iz.altyazilar = iz.altyazilar.filter(function (a) { return !a.yapay; });
+    iz.altSecim = iz.altyazilar.indexOf(secili);
+    iz.altCeviriyor = false;
+    altDugmesi();
+  }
   var turkceSes = iz.origDil && iz.origDil[0] === 'tur';
   if (iz.altElle || turkceSes || secili === t) return;
-  if (g.tam || !secili || secili.dil !== 'tur' || secili.yapay) { iz.altSecim = iz.altyazilar.indexOf(t); altDugmesi(); }
+  if (g.tam || !secili || secili.yapay) { iz.altSecim = iz.altyazilar.indexOf(t); altDugmesi(); }
 }
 function uymayaniDegistir() {
   var a = iz.altSecim >= 0 && iz.altyazilar[iz.altSecim];
   if (!a || !a.uymuyor) return;
   for (var i = 0; i < iz.altyazilar.length; i++) {
     var b = iz.altyazilar[i];
-    if (b !== a && b.dil === a.dil && !b.uymuyor) { iz.altSecim = i; altDugmesi(); bildir('Altyazı bu videoya uymuyordu, ' + b.ad + ' açıldı', 4000); return; }
+    if (b !== a && b.dil === 'tur' && !b.uymuyor) { iz.altSecim = i; altDugmesi(); bildir('Altyazı bu videoya uymuyordu, ' + b.ad + ' açıldı', 4000); return; }
   }
+  // hiçbir Türkçe uymadı: uyan İngilizcesi çevrilir
+  var eng = altBul('eng');
+  if (eng) yapayZekaCevir(eng, iz.no);
 }
 
 function altDugmesi() {
   var a = iz.altSecim >= 0 && iz.altyazilar[iz.altSecim];
-  $('altBtn').textContent = 'Altyazı: ' + (a ? a.ad : 'Kapalı') + (iz.altCeviriyor ? ' (Türkçe geliyor…)' : '');
+  $('altBtn').textContent = 'Altyazı: ' + (a ? a.ad : 'Kapalı') + (iz.altCeviriyor && a && a.yapay ? ' · hazırlanıyor' : '');
   $('alt').innerHTML = ''; sonAlt = null;
 }
 function altyaziDegis() {
   if (!iz) return;
-  var n = iz.altyazilar.length;
-  iz.altSecim = iz.altSecim + 1 >= n ? -1 : iz.altSecim + 1;
+  // yalnız Türkçeler; sondan sonra kapalı
+  do { iz.altSecim++; } while (iz.altSecim < iz.altyazilar.length && iz.altyazilar[iz.altSecim].dil !== 'tur');
+  if (iz.altSecim >= iz.altyazilar.length) iz.altSecim = -1;
   iz.altElle = true;
   altDugmesi();
   var a = iz.altSecim >= 0 && iz.altyazilar[iz.altSecim];
@@ -1351,7 +1426,7 @@ function altyaziCiz() {
     var lo = 0, hi = l.length - 1, k = -1;
     while (lo <= hi) { var mid = (lo + hi) >> 1; if (l[mid][0] <= t) { k = mid; lo = mid + 1; } else hi = mid - 1; }
     var satirlar = [];
-    for (var i = k; i >= 0 && i > k - 4; i--) if (t >= l[i][0] && t < l[i][1]) satirlar.unshift(l[i][2]);
+    for (var i = k; i >= 0 && i > k - 4; i--) if (l[i][2] && t >= l[i][0] && t < l[i][1]) satirlar.unshift(l[i][2]);
     m = satirlar.join('<br>');
   }
   if (m !== sonAlt) { sonAlt = m; $('alt').innerHTML = m ? '<span>' + m + '</span>' : ''; }
@@ -1403,7 +1478,7 @@ function kopyaDegistir(not) {
 v.addEventListener('loadedmetadata', function () {
   if (!iz || simdiki !== 'oynat') return;
   // görüntüsü çözülemeyen dosya (ör. tarayıcının desteklemediği HEVC)
-  if (!v.videoWidth) kopyaDegistir('Bu kopyanın görüntüsü tarayıcıda açılmıyor, başka kopya deneniyor…');
+  if (v.getAttribute('src') && !v.videoWidth) kopyaDegistir('Bu kopyanın görüntüsü tarayıcıda açılmıyor, başka kopya deneniyor…');
 });
 v.addEventListener('playing', function () {
   if (!iz || iz.sesDenetimi === iz.s) return;

@@ -1111,14 +1111,21 @@ impl App {
             ui.add_space(8.0);
         }
 
-        // Yabancı yapım: dublajlı kopya bulunduysa ses seçimi
-        if dublaj_var {
+        // Yabancı yapım: altyazılı mı dublajlı mı. Dublajlı kopya yoksa tek seçenek altyazılı.
+        if !turkish {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                ui.label(RichText::new("Ses").font(t::f(12.5)).color(t::TEXT_FAINT));
                 let mut v = dublaj as usize;
-                if t::segmented(ui, &mut v, &["Orijinal", "Türkçe dublaj"]) {
-                    acts.push(Action::Dublaj(v == 1));
+                if dublaj_var {
+                    if t::segmented(ui, &mut v, &["Altyazılı", "Dublaj"]) {
+                        acts.push(Action::Dublaj(v == 1));
+                    }
+                } else {
+                    t::segmented(ui, &mut v, &["Altyazılı"]);
+                    let not = if loading { "Türkçe dublaj aranıyor…" } else { "Türkçe dublajı yok" };
+                    if loading || best.is_some() {
+                        ui.label(RichText::new(not).font(t::f(12.5)).color(t::TEXT_FAINT));
+                    }
                 }
             });
             ui.add_space(8.0);

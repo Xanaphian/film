@@ -311,32 +311,6 @@ pub fn download(target: &Target, langs: &[String], per_lang: usize, hint: &Video
     Ok(out)
 }
 
-/// İngilizce altyazıyı sunucudaki yapay zekâ ile Türkçeye çevirir.
-/// (Claude anahtarı yalnızca sunucuda durur; uygulamada yoktur.)
-pub fn translate_srt(backend: &str, srt: &str, title: &str) -> Result<String> {
-    let url = format!("{backend}/v1/subs/translate");
-    let mut req = CLIENT
-        .post(&url)
-        .timeout(std::time::Duration::from_secs(180))
-        .json(&serde_json::json!({ "srt": srt, "target": "tr", "title": title }));
-    let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::uzak::jeton());
-    if !tok.is_empty() {
-        req = req.bearer_auth(tok);
-    }
-    let resp = req.send().map_err(|e| format!("sunucuya ulaşılamadı ({e})"))?;
-    let status = resp.status();
-    let v: Value = resp.json().map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        let msg = v.get("error").and_then(Value::as_str).unwrap_or("bilinmeyen hata").to_string();
-        return Err(match status.as_u16() {
-            401 => "giriş yapmalısın".into(),
-            429 => "günlük çeviri sınırı doldu".into(),
-            _ => msg,
-        });
-    }
-    v.get("srt").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "boş cevap".into())
-}
-
 /// SRT satırı: zaman satırı, başlangıç saniyesi, metin.
 #[derive(Debug, Clone)]
 pub struct Cue {
@@ -404,11 +378,7 @@ fn translate_lines(backend: &str, lines: &[String], title: &str) -> Result<Vec<S
     let v: Value = resp.json().map_err(|e| e.to_string())?;
     if !status.is_success() {
         let msg = v.get("error").and_then(Value::as_str).unwrap_or("bilinmeyen hata").to_string();
-        return Err(match status.as_u16() {
-            401 => "giriş yapmalısın".into(),
-            429 => "günlük çeviri sınırı doldu".into(),
-            _ => msg,
-        });
+        return Err(if status.as_u16() == 401 { "giriş yapmalısın".into() } else { msg });
     }
     let out: Vec<String> = v
         .get("lines")
@@ -421,77 +391,119 @@ fn translate_lines(backend: &str, lines: &[String], title: &str) -> Result<Vec<S
     Ok(out)
 }
 
-/// Altyazıyı parça parça çevirir: önce izlenen yerin (`from` saniye) çevresi, sonra
-/// devamı, en son başı. Her ilerlemede o ana kadarki dosya `update` ile verilir
-/// (henüz çevrilmeyen satırlar İngilizce kalır). `done` = hepsi bitti mi.
+/// Beklemekle geçmeyecek çeviri hatası (giriş, günlük sınır, aylık bütçe)
+fn ceviri_kalici_hata(e: &str) -> bool {
+    ["giriş", "sınır", "bütçe"].iter().any(|k| e.contains(k))
+}
+
+/// Altyazıyı parça parça Türkçeye çevirir. Sıradaki parça hep izlenen yerden (`konum`,
+/// saniye) seçilir: kullanıcı sararsa çeviri de oraya atlar; en son baş taraf gelir.
+/// Her ilerlemede o ana kadarki dosya `update` ile verilir. Çevrilmemiş satır boş
+/// bırakılır, yabancı dilde satır hiç gösterilmez. `done` = hepsi bitti mi.
+/// Geçici hatada (sunucu yeniden başlıyor, yoğunluk) parça birkaç kez yeniden denenir.
 pub fn translate_progressive(
     backend: &str,
     srt: &str,
     title: &str,
-    from: f64,
+    konum: impl Fn() -> f64 + Sync,
     update: impl Fn(String, bool) + Sync,
 ) -> Result<()> {
+    parca_cevir(srt, konum, update, |l| translate_lines(backend, l, title), std::time::Duration::from_secs(1))
+}
+
+fn parca_cevir(
+    srt: &str,
+    konum: impl Fn() -> f64 + Sync,
+    update: impl Fn(String, bool) + Sync,
+    cevir: impl Fn(&[String]) -> Result<Vec<String>> + Sync,
+    ara: std::time::Duration,
+) -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     const CHUNK: usize = 40;
+    const DENEME: u32 = 6;
     let cues = parse_srt(srt);
     if cues.is_empty() {
         return Err("altyazı okunamadı".into());
     }
     let chunks: Vec<std::ops::Range<usize>> =
         (0..cues.len()).step_by(CHUNK).map(|i| i..(i + CHUNK).min(cues.len())).collect();
-    let first = chunks.iter().position(|r| cues[r.end - 1].start >= from - 5.0).unwrap_or(0);
-    let mut order: Vec<usize> = (first..chunks.len()).collect();
-    order.extend((0..first).rev());
-
+    let total = chunks.len();
+    let bekleyen = std::sync::Mutex::new((0..total).collect::<Vec<usize>>());
+    let sec = || {
+        let t = konum() - 5.0;
+        let mut b = bekleyen.lock().unwrap();
+        // izlenen yer ve sonrası; kalmadıysa geriye doğru
+        let i = b.iter().position(|&c| cues[chunks[c].end - 1].start >= t).or(b.len().checked_sub(1))?;
+        Some(b.remove(i))
+    };
     let texts = std::sync::Mutex::new(vec![None::<String>; cues.len()]);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let finished = std::sync::atomic::AtomicUsize::new(0);
+    let dosya = |t: &[Option<String>]| {
+        let t: Vec<Option<String>> = t.iter().map(|x| Some(x.clone().unwrap_or_default())).collect();
+        write_srt(&cues, &t)
+    };
+    let yayin = std::sync::Mutex::new(());
+    let finished = AtomicUsize::new(0);
     let error = std::sync::Mutex::new(None::<String>);
-    let total = order.len();
+    let dur = || error.lock().unwrap().as_deref().is_some_and(ceviri_kalici_hata);
     std::thread::scope(|sc| {
         for _ in 0..4 {
-            sc.spawn(|| loop {
-                if error.lock().unwrap().is_some() {
-                    return;
-                }
-                let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let Some(&ci) = order.get(k) else { return };
-                let r = chunks[ci].clone();
-                let idx: Vec<usize> = r.clone().filter(|&i| !cues[i].text.trim().is_empty()).collect();
-                let lines: Vec<String> = idx.iter().map(|&i| cues[i].text.clone()).collect();
-                let res = if lines.is_empty() { Ok(vec![]) } else { translate_lines(backend, &lines, title) };
-                match res {
-                    Ok(tr) => {
-                        let snapshot = {
+            sc.spawn(|| {
+                while let (false, Some(ci)) = (dur(), sec()) {
+                    let r = chunks[ci].clone();
+                    let idx: Vec<usize> = r.clone().filter(|&i| !cues[i].text.trim().is_empty()).collect();
+                    let lines: Vec<String> = idx.iter().map(|&i| cues[i].text.clone()).collect();
+                    let mut res = if lines.is_empty() { Ok(vec![]) } else { cevir(&lines) };
+                    for d in 0..DENEME - 1 {
+                        if !res.as_ref().is_err_and(|e| !ceviri_kalici_hata(e)) || dur() {
+                            break;
+                        }
+                        std::thread::sleep(ara * (1 << d).min(10));
+                        res = cevir(&lines);
+                    }
+                    match res {
+                        Ok(tr) => {
+                            let t0 = konum();
+                            // tek tek yayınlanır: geç kalan eski hâl yenisinin üstüne yazılmasın
+                            let _y = yayin.lock().unwrap();
                             let mut t = texts.lock().unwrap();
                             for (&i, s) in idx.iter().zip(tr) {
                                 t[i] = Some(s);
                             }
-                            let n = finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                            // İlk parça hemen, sonra her 4 parçada bir ve sonunda dosyayı yenile
-                            (n == 1 || n % 4 == 0 || n == total).then(|| (write_srt(&cues, &t), n == total))
-                        };
-                        if let Some((s, done)) = snapshot {
-                            update(s, done);
+                            let n = finished.fetch_add(1, Ordering::SeqCst) + 1;
+                            // ilk parça ve izlenen yerin parçası hemen, ötekiler 4'te bir
+                            let simdi = cues[r.start].start - 60.0 <= t0 && t0 <= cues[r.end - 1].start + 5.0;
+                            if n == 1 || simdi || n % 4 == 0 || n == total {
+                                let s = dosya(&t);
+                                drop(t);
+                                update(s, n == total);
+                            }
                         }
-                    }
-                    Err(e) => {
-                        *error.lock().unwrap() = Some(e);
-                        return;
+                        Err(e) => *error.lock().unwrap() = Some(e),
                     }
                 }
             });
         }
     });
     match error.into_inner().unwrap() {
-        Some(e) if finished.load(std::sync::atomic::Ordering::SeqCst) == 0 => Err(e),
         Some(e) => {
-            // Bir kısmı çevrildi: elde olanla devam
-            let t = texts.into_inner().unwrap();
-            update(write_srt(&cues, &t), true);
+            if finished.load(Ordering::SeqCst) > 0 {
+                update(dosya(&texts.into_inner().unwrap()), true); // bir kısmı çevrildi
+            }
             Err(e)
         }
         None => Ok(()),
     }
+}
+
+/// Tüm altyazıyı çevirip döndürür (indirilen filmin yanına konur). Eksik kalırsa hata.
+pub fn cevir_tam(backend: &str, srt: &str, title: &str) -> Result<String> {
+    let son = std::sync::Mutex::new(String::new());
+    translate_progressive(backend, srt, title, || 0.0, |s, done| {
+        if done {
+            *son.lock().unwrap() = s;
+        }
+    })?;
+    Ok(son.into_inner().unwrap())
 }
 
 /// Bozuk karakter işaretleri: UTF-8 baytları cp1252 sanılıp tekrar UTF-8'e
@@ -559,6 +571,45 @@ mod tests {
         assert!(!t.to_lowercase().contains("subtitles.org") && !t.contains("www."), "{t}");
         assert!(t.starts_with("1\n00:00:10,000 --> 00:00:11,000\nMerhaba"), "{t}");
         assert_eq!(parse_srt(&t).len(), 4);
+    }
+
+    fn uzun_srt(n: usize) -> String {
+        (0..n).map(|i| format!("{}\n00:{:02}:{:02},000 --> 00:{:02}:{:02},900\nline {i}\n\n", i + 1, i / 60, i % 60, i / 60, i % 60)).collect()
+    }
+
+    #[test]
+    fn ceviri_yabanci_satir_gostermez_ve_izlenen_yerden_baslar() {
+        let cikan = std::sync::Mutex::new(Vec::<(String, bool)>::new());
+        let sira = std::sync::Mutex::new(Vec::<String>::new());
+        let cevir = |l: &[String]| {
+            sira.lock().unwrap().push(l[0].clone());
+            Ok(l.iter().map(|x| x.replace("line", "satır")).collect())
+        };
+        super::parca_cevir(&uzun_srt(400), || 250.0, |s, d| cikan.lock().unwrap().push((s, d)), cevir, std::time::Duration::ZERO).unwrap();
+        assert!(sira.lock().unwrap()[..4].contains(&"line 240".to_string()), "{:?}", sira.lock().unwrap());
+        let c = cikan.lock().unwrap();
+        assert!(c.iter().all(|(s, _)| !s.contains("line") && parse_srt(s).len() == 400));
+        let (son, _) = c.iter().find(|(_, d)| *d).unwrap();
+        assert_eq!(son.matches("satır").count(), 400);
+    }
+
+    #[test]
+    fn ceviri_gecici_hatada_yeniden_dener_sinirda_durur() {
+        let n = std::sync::Mutex::new(std::collections::HashMap::<String, u32>::new());
+        let cevir = |l: &[String]| {
+            // her parçanın ilk iki denemesi boşa gider
+            let mut n = n.lock().unwrap();
+            let k = n.entry(l[0].clone()).or_default();
+            *k += 1;
+            if *k < 3 { Err("sunucuya ulaşılamadı".to_string()) } else { Ok(l.to_vec()) }
+        };
+        super::parca_cevir(&uzun_srt(200), || 0.0, |_, _| {}, cevir, std::time::Duration::ZERO).unwrap();
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let r = super::parca_cevir(&uzun_srt(2000), || 0.0, |_, _| {}, |_| {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("Bugünlük yapay zekâ sınırına ulaştın".to_string())
+        }, std::time::Duration::ZERO);
+        assert!(r.is_err() && n.load(std::sync::atomic::Ordering::SeqCst) <= 8);
     }
 
     #[test]

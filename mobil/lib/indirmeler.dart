@@ -334,14 +334,15 @@ class Indirmeler extends ChangeNotifier {
 
     _guncelle(d, durum: IndirmeDurumu.hazirlaniyor, hata: 'Kaynak aranıyor…');
     final h = d.hedef;
+    await sesDiliniBelirle(h);
     final (kaynakListesi, _) = await kaynaklar(h);
     denetle();
     if (kaynakListesi.isEmpty) throw ApiHata('Kaynak bulunamadı');
     final dublajlilar = h.dublaj ? kaynakListesi.where((k) => k.dublajli).toList() : const <Kaynakli>[];
     final adaylar = dublajlilar.isNotEmpty ? dublajlilar : kaynakListesi;
     final hafif = adaylar.where((k) => !_indirmeyeAgir.hasMatch(k.baslik)).toList();
-    final k = (hafif.isNotEmpty ? hafif : adaylar).first;
-    final hz = await izlemeyeHazirla(h, k, (m) => _guncelle(d, hata: m), iptal);
+    final (:hz, kaynak: k, uygun: _) =
+        await uygunKopyaHazirla(h, (hafif.isNotEmpty ? hafif : adaylar).first, (m) => _guncelle(d, hata: m), iptal);
     denetle();
     d.kayit
       ..hash = k.hash
@@ -365,11 +366,7 @@ class Indirmeler extends ChangeNotifier {
           ..body = jsonEncode({
             'url': hz.url,
             'kalite': d.kalite,
-            'diller': d.turkce
-                ? ['tur', 'tr']
-                : h.sesDili != null && !h.dublaj
-                    ? {...sesKodlari(h.sesDili!), 'eng', 'en'}.toList()
-                    : ['tur', 'tr', 'eng', 'en'],
+            'diller': d.turkce || h.dublaj ? sesKodlari('tr') : [if (h.sesDili != null) ...sesKodlari(h.sesDili!)],
           });
         final yanit = await istemci.send(r).timeout(const Duration(seconds: 90));
         if (yanit.statusCode == 429) {
@@ -444,6 +441,28 @@ class Indirmeler extends ChangeNotifier {
           }
         }
       } catch (_) {}
+    }
+    // yalnız Türkçe saklanır; yoksa İngilizcesi çevrilir. Çeviri olmazsa İngilizcesi
+    // kalır (gösterilmez), izlerken yeniden denenir.
+    final yabanci = [for (final a in metinler.keys) if (altyaziDili(a) != 'tur') a];
+    if (yabanci.length == metinler.length && yabanci.isNotEmpty && !d.turkce && !h.dublaj) {
+      final satirlar = srtSatirlari(metinler[yabanci.first]!);
+      _guncelle(d, hata: 'Türkçe altyazı hazırlanıyor…');
+      try {
+        await altyaziCevir(
+          satirlar: satirlar,
+          konum: () => 0,
+          surer: () => !_iptal && liste.contains(d),
+          cevir: (l) => satirlariCevir(l, h.baslik),
+          guncelle: (m, bitti) {
+            if (bitti && !m.contains(null)) metinler[yapayAltyazi] = srtYaz(satirlar, m);
+          },
+        );
+      } catch (_) {}
+      denetle();
+      if (metinler.containsKey(yapayAltyazi)) yabanci.forEach(metinler.remove);
+    } else {
+      yabanci.forEach(metinler.remove);
     }
     final alt = <IndirilenAltyazi>[];
     var n = 0;

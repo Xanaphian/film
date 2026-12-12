@@ -200,7 +200,7 @@ mod tests {
         let (k, _) = sources::score_title("Film 2160p REMUX HDR Atmos");
         let s = sources::Source {
             hash: "ab".into(), title: "Film 2160p REMUX".into(), size: Some(5), seeders: None, cached: true,
-            origin: "TorBox".into(), filename: None, score: k, tags: vec!["4K", "REMUX"], audio_tr: Some(true),
+            origin: "TorBox".into(), filename: None, score: k, tags: vec!["4K", "REMUX"], audio_tr: Some(true), sesler: vec![],
         };
         let v = serde_json::to_value((vec![s], vec!["uyarı".to_string()])).unwrap();
         let (geri, uy): (Vec<sources::Source>, Vec<String>) = serde_json::from_value(v).unwrap();

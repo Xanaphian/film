@@ -307,38 +307,6 @@ pub fn segmented(ui: &mut Ui, value: &mut usize, items: &[&str]) -> bool {
     changed
 }
 
-/// Sıralı seçim çipi: seçiliyse yanında öncelik numarası
-pub fn order_chip(ui: &mut Ui, text: &str, order: Option<usize>) -> Response {
-    let selected = order.is_some();
-    let font = fm(13.0);
-    let color = if selected { Color32::from_rgb(12, 12, 14) } else { TEXT_DIM };
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
-    let extra = if selected { 22.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(26.0 + extra, 14.0), Sense::click());
-    let fill = if selected {
-        Color32::from_rgb(240, 240, 242)
-    } else if resp.hovered() {
-        SURFACE_3
-    } else {
-        SURFACE_2
-    };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(255),
-        fill,
-        if selected { Stroke::NONE } else { Stroke::new(1.0, BORDER) },
-        egui::StrokeKind::Inside,
-    );
-    let tx = rect.left() + 13.0;
-    ui.painter().galley(egui::pos2(tx, rect.center().y - galley.size().y / 2.0), galley, color);
-    if let Some(n) = order {
-        let c = egui::pos2(rect.right() - 16.0, rect.center().y);
-        ui.painter().circle_filled(c, 9.0, Color32::from_rgb(14, 14, 16));
-        ui.painter().text(c, egui::Align2::CENTER_CENTER, format!("{}", n + 1), fs(11.0), TEXT);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// Kaydırıcı (sürükle ya da tıkla). Değişince true döner.
 pub fn slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32, width: f32) -> bool {
     let size = Vec2::new(width, 24.0);

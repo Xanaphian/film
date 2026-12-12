@@ -36,6 +36,18 @@ KALITE = {"720": (720, 27, "1300k"), "480": (480, 28, "750k")}
 _isler: dict[str, dict] = {}
 
 
+class IzlerIn(BaseModel):
+    url: str = Field(max_length=2000)
+
+
+def _ses_izleri(url: str) -> list[str]:
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-rw_timeout", "8000000", "-select_streams", "a",
+         "-show_entries", "stream=index:stream_tags=language", "-of", "json", url],
+        capture_output=True, timeout=20, check=True)
+    return [((s.get("tags") or {}).get("language") or "").lower() for s in json.loads(r.stdout).get("streams", [])]
+
+
 class IndirIn(BaseModel):
     url: str = Field(max_length=2000)
     kalite: str = Field(default="720", pattern=r"^(720|480)$")
@@ -90,6 +102,18 @@ def komut(url: str, kalite: str, ses: int | None) -> list[str]:
 
 def make_router(current_account: Callable) -> APIRouter:
     r = APIRouter()
+
+    @r.post("/api/ses/izler")
+    async def ses_izler(body: IzlerIn, acc: int = Depends(current_account)):
+        """Videodaki ses izlerinin dilleri, sırasıyla. Tarayıcı bunu kendisi göremez."""
+        u = urlparse(body.url)
+        if u.scheme != "https" or not (u.hostname or "").endswith(IZINLI):
+            raise HTTPException(400, "Bu adres okunamaz")
+        try:
+            return {"diller": await asyncio.to_thread(_ses_izleri, body.url)}
+        except Exception as e:  # noqa: BLE001
+            log.warning("ses izleri: %s", type(e).__name__)
+            raise HTTPException(502, "Video okunamadı") from None
 
     @r.post("/api/indir/akis")
     async def akis(body: IndirIn, request: Request, acc: int = Depends(current_account)):

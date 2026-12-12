@@ -976,41 +976,61 @@ def suggest(body: SuggestIn, acc: int = Depends(current_account)):
 
 TRANSLATE_SCHEMA = {
     "type": "object",
-    "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+    "properties": {
+        "lines": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"no": {"type": "integer"}, "tr": {"type": "string"}},
+                "required": ["no", "tr"],
+                "additionalProperties": False,
+            },
+        }
+    },
     "required": ["lines"],
     "additionalProperties": False,
 }
 
 TRANSLATE_SYSTEM = (
     "Sen profesyonel bir altyazı çevirmenisin. Sana numaralı altyazı satırları verilir; her birini "
-    "doğal, akıcı, günlük konuşma Türkçesine çevir. Satır sayısını ve sırasını AYNEN koru: çıktıdaki "
-    "lines dizisi girdideki satır sayısı kadar eleman içermeli, her eleman aynı numaralı satırın "
-    "çevirisi olmalı (numarayı yazma). Satır içindeki satır sonlarını \\n olarak koru. Özel isimleri "
+    "doğal, akıcı, günlük konuşma Türkçesine çevir. Her numara için ayrı bir eleman ver: no, girdideki "
+    "numara; tr, yalnız o satırın çevirisi. Cümle birkaç satıra bölünmüşse çevirisini de aynı satırlara "
+    "böl; satır birleştirme, atlama. Satır içindeki satır sonlarını \\n olarak koru. Özel isimleri "
     "çevirme. Küfür ve argoyu yumuşatmadan karşılığıyla çevir. Şarkı sözleri ve efekt notları da çevrilir."
 )
 
 
-def cevir_satirlar(satirlar: list[str], baslik: str | None, derinlik: int = 3) -> tuple[list[str], bool]:
-    """(çeviri, tam mı). Model satır birleştirip sayıyı bozarsa hangi satırın hangisi
-    olduğu bilinemez: parça ikiye bölünüp yeniden çevrilir. Yine tutmazsa o parça
-    orijinal kalır; kaydırılmış altyazı göstermekten iyidir."""
-    numbered = "\n".join(str(i + 1) + ". " + ln.replace("\n", "\\n") for i, ln in enumerate(satirlar))
+def cevir_satirlar(satirlar: list[str], baslik: str | None, deneme: int = 4) -> tuple[list[str], bool]:
+    """(çeviri, tam mı). Satırlar numarasıyla istenir: model birini atlar ya da
+    öncekine katarsa ötekiler kaymaz, yalnız eksik numaralar yeniden sorulur.
+    Yine de gelmeyen satır boş kalır: ekranda yabancı dilde satır görünmez."""
     ctx = f"Yapım: {baslik}\n" if baslik else ""
-    out = ask_json(MODEL_FAST, TRANSLATE_SYSTEM, f"{ctx}{len(satirlar)} satır:\n{numbered}", TRANSLATE_SCHEMA, 8000)
-    lines = [s.replace("\\n", "\n") for s in out.get("lines", [])]
-    if len(lines) == len(satirlar):
-        return lines, True
-    if derinlik <= 0 or len(satirlar) < 2:
-        return list(satirlar), False
-    orta, sonuc, tam = len(satirlar) // 2, [], True
-    for parca in (satirlar[:orta], satirlar[orta:]):
-        try:
-            c, t = cevir_satirlar(parca, baslik, derinlik - 1)
-        except HTTPException:
-            c, t = list(parca), False
-        sonuc += c
-        tam = tam and t
-    return sonuc, tam
+    tr: dict[int, str] = {}
+    for d in range(deneme):
+        kalan = [i for i, s in enumerate(satirlar) if i not in tr and s.strip()]
+        if not kalan:
+            break
+        # ret ve yarım yanıt çoğunlukla tek satırdandır: sonraki denemelerde parça küçülür
+        boy = max(1, len(satirlar) >> (2 * d))
+        for k in range(0, len(kalan), boy):
+            parca = kalan[k : k + boy]
+            metin = "\n".join(str(i + 1) + ". " + satirlar[i].replace("\n", "\\n") for i in parca)
+            try:
+                out = ask_json(MODEL_FAST, TRANSLATE_SYSTEM, f"{ctx}{len(parca)} satır:\n{metin}", TRANSLATE_SCHEMA, 8000)
+            except HTTPException as e:
+                # 422: model reddetti, parça küçülünce yalnız o satır kalır. Ötekiler
+                # (yoğunluk, kesinti): istemci biraz sonra yeniden dener
+                if e.status_code != 422 and not tr:
+                    raise
+                continue
+            for x in out.get("lines", []):
+                i, t = x.get("no", 0) - 1, (x.get("tr") or "").replace("\\n", "\n").strip()
+                if i in parca and t:
+                    tr.setdefault(i, t)
+    tam = all(i in tr or not s.strip() for i, s in enumerate(satirlar))
+    if not tam:
+        log.warning("çevrilemeyen satır: %d/%d", sum(i not in tr and bool(s.strip()) for i, s in enumerate(satirlar)), len(satirlar))
+    return [tr.get(i, "") for i in range(len(satirlar))], tam
 
 
 class TranslateIn(BaseModel):

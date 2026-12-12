@@ -321,10 +321,16 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
         final (video, ses) = await youtubeHazirla(widget.youtubeId!);
         oynatici = OynaticiSayfasi(url: video, sesUrl: ses, baslik: widget.baslik);
       } else {
-        final hz = await izlemeyeHazirla(widget.hedef!, widget.kaynak!, (d) {
+        final h = widget.hedef!;
+        final (:hz, :kaynak, :uygun) = await uygunKopyaHazirla(h, widget.kaynak!, (d) {
           if (mounted) setState(() => _durum = d);
         }, _iptal, altyaziBekle: false);
-        widget.kayit!.dosyaAdi = hz.dosyaAdi;
+        widget.kayit!
+          ..sesDili = h.sesDili
+          ..hash = kaynak.hash
+          ..kaynakBaslik = kaynak.baslik
+          ..dosyaAdi = hz.dosyaAdi;
+        if (!uygun && !h.dublaj && mounted) bildir(context, 'Yapımın kendi dilinde kopya bulunamadı');
         oynatici = OynaticiSayfasi(
           url: hz.url,
           baslik: widget.baslik,
@@ -421,6 +427,14 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   Timer? _kayitZamani;
   bool _basaGidildi = false;
   bool _altyaziKarari = false;
+  late bool _altyazilarGeldi = widget.gecAltyazi == null;
+
+  /// Videonun içindeki Türkçe altyazılar (öteki diller hiç gösterilmez)
+  List<SubtitleTrack>? _gomuluTr;
+
+  /// Yapay zekâ çevirisi: çevrilen altyazının adı ve o ana kadarki satırlar
+  String? _ceviriKaynagi;
+  List<String?> _ceviriSatirlari = const [];
   String? _seciliHarici; // seçili harici altyazının adı
 
   /// Elle ayarlanan altyazı gecikmesi (sn, + ise altyazı geç gelir); harici
@@ -508,15 +522,11 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   }
 
   Future<void> _ac() async {
-    await _ozellik('slang', 'tr,tur,tr-TR,en,eng');
+    await _ozellik('slang', 'tr,tur,tr-TR');
     final ses = _sesDili;
-    await _ozellik(
-        'alang',
-        widget.turkce || widget.sesUrl != null || ses == 'tr'
-            ? 'tr,tur,tr-TR'
-            : ses != null
-                ? {...sesKodlari(ses), 'en', 'eng'}.join(',')
-                : 'tr,tur,en,eng');
+    // altyazılıda hep yapımın kendi dili, dublajda Türkçe
+    await _ozellik('alang',
+        widget.turkce || widget.sesUrl != null || ses == 'tr' ? 'tr,tur,tr-TR' : (ses != null ? sesKodlari(ses).join(',') : ''));
     // dublajda gömülü Türkçe altyazı kendiliğinden açılmasın
     if (_dublaj) await _ozellik('subs-with-matching-audio', 'no');
     await _ozellik('demuxer-max-bytes', '${96 * 1024 * 1024}');
@@ -588,6 +598,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     setState(() {
       _videoAnahtari = anahtar;
       _altyazilar.addAll(liste);
+      _altyazilarGeldi = true;
       _sonKonusmaGecerli = false;
     });
     _altyaziSec(_p.state.tracks);
@@ -805,7 +816,11 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (widget.sesUrl != null) return false;
     final simdiki = _p.state.track.audio.id;
     _denenenSesler.add(simdiki);
-    for (final s in _p.state.tracks.audio) {
+    // önce beklenen dildeki öteki iz
+    final kodlar = sesKodlari(widget.turkce ? 'tr' : _sesDili ?? '');
+    bool bekl(AudioTrack s) => kodlar.contains((s.language ?? '').toLowerCase());
+    final izler = _p.state.tracks.audio;
+    for (final s in [...izler.where(bekl), ...izler.where((s) => !bekl(s))]) {
       if (s.id == 'auto' || s.id == 'no' || _denenenSesler.contains(s.id)) continue;
       _denenenSesler.add(s.id);
       _p.setAudioTrack(s);
@@ -816,48 +831,98 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   }
 
   /// Altyazı: Türk yapımında ve dublajda kapalı. Değilse önce videonun içindeki Türkçe
-  /// (zamanlaması kesin doğru), sonra indirilen Türkçe, o da yoksa İngilizce.
+  /// (zamanlaması kesin doğru), sonra indirilen Türkçe; o da yoksa yapay zekâ çevirir.
+  /// Başka dilde altyazı hiç açılmaz.
   void _altyaziSec(Tracks t) {
-    if (_altyaziKarari || _altyazilar.isEmpty) return;
+    if (_altyaziKarari) return;
     if (t.video.length <= 2 && t.audio.length <= 2) return; // izler henüz gelmedi ("auto"/"no")
-    _altyaziKarari = true;
-    if (widget.turkce) return;
-    if (_dublaj) {
-      // dil etiketi olmayan sesde kopyanın adına güvenilir
-      final sesler = t.audio.where((s) => s.id != 'auto' && s.id != 'no').map((s) => (s.language ?? '').toLowerCase());
-      if (sesler.any((l) => ['', 'und', 'tr', 'tur', 'tr-tr'].contains(l))) return;
-      bildir(context, 'Bu kopyada Türkçe ses yok, orijinal ses çalıyor');
-    }
-    SubtitleTrack? gomuluTr;
-    final eksik = RegExp('forced|sign|song|zorunlu', caseSensitive: false); // yalnız tabela/yabancı replik
-    for (final s in t.subtitle) {
-      if (eksik.hasMatch(s.title ?? '')) continue;
-      if (['tr', 'tur', 'tr-tr'].contains((s.language ?? '').toLowerCase())) {
-        gomuluTr = s;
-        break;
+    if (_gomuluTr == null) {
+      final gomulu = _gomuluTr = [
+        for (final s in t.subtitle)
+          if (['tr', 'tur', 'tr-tr'].contains((s.language ?? '').toLowerCase())) s,
+      ];
+      if (widget.turkce || _turkceSesVar(t)) {
+        _altyaziKarari = true;
+        _p.setSubtitleTrack(SubtitleTrack.no());
+        return;
+      }
+      if (_dublaj) bildir(context, 'Bu kopyada Türkçe ses yok, altyazılı açılıyor');
+      final eksik = RegExp('forced|sign|song|zorunlu', caseSensitive: false); // yalnız tabela/yabancı replik
+      final tam = gomulu.where((s) => !eksik.hasMatch(s.title ?? '')).toList();
+      // oynatıcı "varsayılan" işaretli yabancı altyazıyı kendiliğinden açmasın
+      _p.setSubtitleTrack(tam.isEmpty ? SubtitleTrack.no() : tam.first);
+      if (tam.isNotEmpty) {
+        _altyaziKarari = true;
+        return;
       }
     }
-    if (gomuluTr != null) {
-      _p.setSubtitleTrack(gomuluTr);
+    if (!_altyazilarGeldi) return;
+    _altyaziKarari = true;
+    if (widget.sesUrl != null) return;
+    final tr = _altyazilar.where((a) => altyaziDili(a.$1) == 'tur').toList();
+    if (tr.isNotEmpty) {
+      _hariciAltyazi(tr.first);
+    } else {
+      _ceviriBaslat();
+    }
+  }
+
+  /// Dublajla izleniyor ve videoda gerçekten Türkçe ses var mı
+  bool _turkceSesVar(Tracks t) {
+    if (!_dublaj) return false;
+    // dil etiketi olmayan sesde kopyanın adına güvenilir
+    final sesler = t.audio.where((s) => s.id != 'auto' && s.id != 'no').map((s) => (s.language ?? '').toLowerCase());
+    return sesler.any((l) => ['', 'und', 'tr', 'tur', 'tr-tr'].contains(l));
+  }
+
+  /// Türkçe altyazı yok (ya da hiçbiri uymadı): İngilizcesi sunucuda parça parça çevrilir.
+  Future<void> _ceviriBaslat() async {
+    if (_ceviriKaynagi != null) return;
+    final kaynak = _altyazilar.where((a) => altyaziDili(a.$1) != 'tur' && !_uymuyor.contains(a.$1)).toList();
+    final satirlar = kaynak.isEmpty ? const <SrtSatir>[] : srtSatirlari(kaynak.first.$2);
+    if (satirlar.isEmpty) {
+      if (widget.kayit != null && _seciliHarici == null) bildir(context, 'Türkçe altyazı bulunamadı');
       return;
     }
-    (String, String)? sec;
-    for (final a in _altyazilar) {
-      if (altyaziDili(a.$1) == 'tur') {
-        sec = a;
-        break;
-      }
+    _ceviriKaynagi = kaynak.first.$1;
+    bildir(context, 'Türkçe altyazı hazırlanıyor…');
+    try {
+      await altyaziCevir(
+        satirlar: satirlar,
+        konum: () => _basaGidildi ? _p.state.position.inMilliseconds / 1000 : widget.bas ?? 0,
+        surer: () => mounted,
+        cevir: (l) => satirlariCevir(l, widget.kayit?.baslik ?? widget.baslik),
+        guncelle: (m, _) {
+          final ilk = _ceviriSatirlari.isEmpty;
+          _ceviriSatirlari = m;
+          _ceviriYaz(ilk: ilk);
+        },
+      );
+    } catch (e) {
+      // telefondan internetsiz izlenirken çeviri yapılamaması olağan
+      if (mounted && widget.indirme == null) bildir(context, 'Türkçe altyazı hazırlanamadı: $e', hata: true);
     }
-    if (sec == null) {
-      for (final a in _altyazilar) {
-        if (altyaziDili(a.$1) == 'eng') {
-          sec = a;
-          break;
-        }
-      }
-    }
-    if (sec != null) _hariciAltyazi(sec);
   }
+
+  /// Çeviriyi, kaynağının (sese göre düzeltilmiş) güncel zamanlarıyla oynatıcıya verir.
+  void _ceviriYaz({bool ilk = false}) {
+    final k = _altyazilar.indexWhere((a) => a.$1 == _ceviriKaynagi);
+    if (k < 0 || !mounted) return;
+    final satirlar = srtSatirlari(_altyazilar[k].$2);
+    if (satirlar.length != _ceviriSatirlari.length) return;
+    final d = (yapayAltyazi, srtYaz(satirlar, _ceviriSatirlari));
+    final i = _altyazilar.indexWhere((a) => a.$1 == yapayAltyazi);
+    setState(() => i < 0 ? _altyazilar.add(d) : _altyazilar[i] = d);
+    if (ilk && !_elleSecildi) {
+      _hariciAltyazi(d);
+    } else if (_seciliHarici == yapayAltyazi) {
+      _p.setSubtitleTrack(SubtitleTrack.data(d.$2, title: altyaziAdi(d.$1), language: 'tur'));
+      _gecikmeAyarla(_gecikme);
+    }
+  }
+
+  /// Kullanıcı menüden seçim yaptı (kapattı ya da başka altyazı açtı)
+  bool _elleSecildi = false;
 
   void _hariciAltyazi((String, String) a) {
     _p.setSubtitleTrack(SubtitleTrack.data(a.$2, title: altyaziAdi(a.$1), language: altyaziDili(a.$1)));
@@ -932,21 +997,21 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       _sonKonusmaGecerli = false;
       _sesleEsitlendi.add(s.ad);
       degisti = true;
+      if (s.ad == _ceviriKaynagi && _ceviriSatirlari.isNotEmpty) _ceviriYaz();
       if (_seciliHarici == s.ad) {
         _p.setSubtitleTrack(SubtitleTrack.data(yeni, title: altyaziAdi(s.ad), language: altyaziDili(s.ad)));
         _gecikmeAyarla(_gecikme);
       }
     }
-    // seçili altyazı bu videoya uymuyorsa aynı dilde uyan başka altyazıya geç
+    // seçili altyazı bu videoya uymuyorsa uyan başka Türkçeye geç; o da yoksa çevir
     final sec = _seciliHarici;
     if (sec != null && _uymuyor.contains(sec)) {
-      final dil = altyaziDili(sec);
-      for (final a in _altyazilar) {
-        if (a.$1 != sec && altyaziDili(a.$1) == dil && !_uymuyor.contains(a.$1)) {
-          _hariciAltyazi(a);
-          if (mounted) bildir(context, 'Altyazı bu videoya uymuyordu, ${altyaziAdi(a.$1)} açıldı');
-          break;
-        }
+      final uyan = _altyazilar.where((a) => altyaziDili(a.$1) == 'tur' && !_uymuyor.contains(a.$1)).toList();
+      if (uyan.isNotEmpty) {
+        _hariciAltyazi(uyan.first);
+        if (mounted) bildir(context, 'Altyazı bu videoya uymuyordu, ${altyaziAdi(uyan.first.$1)} açıldı');
+      } else if (!_elleSecildi) {
+        _ceviriBaslat();
       }
     }
     if (degisti && mounted) setState(() {});
@@ -971,7 +1036,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   }
 
   void _gomuluSec(SubtitleTrack s) {
-    _altyaziKarari = true; // sonradan inen altyazı kullanıcının seçimini değiştirmesin
+    _altyaziKarari = _elleSecildi = true; // sonradan inen altyazı kullanıcının seçimini değiştirmesin
     _p.setSubtitleTrack(s);
     setState(() => _seciliHarici = null);
     _gecikmeAyarla(_gecikme);
@@ -1016,7 +1081,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   }
 
   void _altyaziMenusu() {
-    final gomulu = _p.state.tracks.subtitle.where((s) => s.id != 'auto' && s.id != 'no').toList();
+    final gomulu = _gomuluTr ?? const <SubtitleTrack>[];
+    final inen = _altyazilar.where((a) => altyaziDili(a.$1) == 'tur').toList();
     final secili = _p.state.track.subtitle;
     showModalBottomSheet(
       context: context,
@@ -1037,8 +1103,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
             ),
             if (secili.id != 'no' || _seciliHarici != null) _zamanlama(),
             _gorunum(),
-            if (_altyazilar.isNotEmpty) const _AltBaslik('İndirilen altyazılar'),
-            for (final a in _altyazilar)
+            if (inen.isNotEmpty) const _AltBaslik('İndirilen altyazılar'),
+            for (final a in inen)
               ListTile(
                 leading: Icon(_seciliHarici == a.$1 ? Icons.check : null),
                 title: Text(altyaziAdi(a.$1)),
@@ -1048,6 +1114,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
                         ? const Text('Sese göre eşitlendi', style: TextStyle(color: R.silik, fontSize: 12))
                         : null,
                 onTap: () {
+                  _altyaziKarari = _elleSecildi = true;
                   _hariciAltyazi(a);
                   Navigator.pop(c);
                 },

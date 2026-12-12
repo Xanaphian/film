@@ -30,9 +30,19 @@ pub struct Source {
     pub tags: Vec<&'static str>,
     /// Ses dili ipucu: Some(true) Türkçe, Some(false) yalnızca başka dil (dublaj), None bilinmiyor
     pub audio_tr: Option<bool>,
+    /// Addan ve bayraklardan okunan diller (ISO 639-1). "*": birden çok ses var. Boş: bilinmiyor
+    #[serde(default)]
+    pub sesler: Vec<String>,
 }
 
 impl Source {
+    /// Orijinal sesi (`dil`) bulunması beklenir mi? Yalnız başka bir dile dublajlı görünen
+    /// kopya (Alman dizisinin Rusçası) uygun değildir; dil yazmayan kopya orijinal sayılır.
+    pub fn orijinal_olabilir(&self, dil: &str) -> bool {
+        let dil = if dil == "cn" { "zh" } else { dil };
+        self.sesler.is_empty() || self.sesler.iter().any(|s| s == dil || s == "*")
+    }
+
     pub fn magnet(&self) -> String {
         format!(
             "magnet:?xt=urn:btih:{}&dn={}",
@@ -180,6 +190,48 @@ pub fn audio_turkish(title: &str, desc: &str, yerli: bool) -> Option<bool> {
     None
 }
 
+/// Kopyanın adından ve (az sayıdaysa) bayraklarından ses dilleri.
+pub fn sesler(title: &str, desc: &str) -> Vec<String> {
+    const AD: &[(&str, &[&str])] = &[
+        ("en", &["ENG", "ENGLISH"]), ("de", &["GERMAN", "GER", "DEUTSCH"]), ("ru", &["RUS", "RUSSIAN", "LOSTFILM"]),
+        ("fr", &["FRENCH", "TRUEFRENCH", "FRE", "VFF", "VFQ", "VF"]), ("it", &["ITA", "ITALIAN"]),
+        ("es", &["SPANISH", "SPA", "ESP", "CASTELLANO", "LATINO"]), ("pt", &["DUBLADO", "PORTUGUESE", "POR"]),
+        ("tr", &["TURKISH", "TUR", "TÜRKÇE", "TURKCE", "DUBLAJ"]), ("ja", &["JAPANESE", "JPN", "JAP"]),
+        ("ko", &["KOREAN", "KOR"]), ("zh", &["CHINESE", "CHI", "MANDARIN", "CANTONESE"]), ("hi", &["HINDI", "HIN"]),
+        ("uk", &["UKR", "UKRAINIAN"]), ("pl", &["POLISH", "LEKTOR"]), ("fa", &["PERSIAN", "FARSI"]), ("ar", &["ARABIC"]),
+        ("cs", &["CZECH", "CZE"]), ("hu", &["HUNGARIAN", "HUN"]), ("da", &["DANISH"]), ("sv", &["SWEDISH"]),
+        ("no", &["NORWEGIAN"]), ("nl", &["DUTCH"]), ("fi", &["FINNISH"]), ("el", &["GREEK"]), ("he", &["HEBREW"]),
+        ("*", &["DUAL", "MULTI", "ORIGINAL"]),
+    ];
+    const ULKE: &[(&str, &str)] = &[
+        ("GB", "en"), ("US", "en"), ("DE", "de"), ("RU", "ru"), ("FR", "fr"), ("IT", "it"), ("ES", "es"), ("MX", "es"),
+        ("PT", "pt"), ("BR", "pt"), ("TR", "tr"), ("JP", "ja"), ("KR", "ko"), ("CN", "zh"), ("TW", "zh"), ("HK", "zh"),
+        ("IN", "hi"), ("UA", "uk"), ("PL", "pl"), ("CZ", "cs"), ("HU", "hu"), ("DK", "da"), ("SE", "sv"), ("NO", "no"),
+        ("NL", "nl"), ("FI", "fi"), ("GR", "el"), ("IL", "he"), ("SA", "ar"), ("IR", "fa"),
+    ];
+    let buyuk = title.to_uppercase();
+    let mut v: Vec<String> = buyuk
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|k| AD.iter().find(|(_, l)| l.contains(&k)).map(|(d, _)| d.to_string()))
+        .collect();
+    let bayrak = flags(desc);
+    v.extend(bayrak.iter().filter_map(|b| ULKE.iter().find(|(u, _)| u == b).map(|(_, d)| d.to_string())));
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Altyazılı izleme için: orijinal sesi olabilecek kopyalar. Hemen açılan böyle bir
+/// kopya yoksa liste olduğu gibi döner (ad her zaman doğruyu söylemez, açılınca bakılır).
+pub fn orijinal_sesli(list: &[Source], dil: &str) -> Vec<Source> {
+    let v: Vec<Source> = list.iter().filter(|s| s.orijinal_olabilir(dil)).cloned().collect();
+    if v.iter().any(|s| s.cached && !s.tags.contains(&"CAM")) {
+        v
+    } else {
+        list.to_vec()
+    }
+}
+
 /// Türk yapımı için: Türkçe sesli olanlar önce, başka dile dublajlılar hiç.
 pub fn turkish_only(list: &[Source]) -> Vec<Source> {
     let mut v: Vec<Source> = list.iter().filter(|s| s.audio_tr != Some(false)).cloned().collect();
@@ -240,6 +292,7 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
         let full = format!("{title} {}", name.replace('\n', " "));
         let (score, tags) = score_title(&full);
         let audio_tr = audio_turkish(&title, &format!("{desc} {name}"), target.turkish);
+        let sesler = sesler(&title, desc);
         out.push(Source {
             hash: hash.to_lowercase(),
             title,
@@ -251,6 +304,7 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
             score,
             tags,
             audio_tr,
+            sesler,
         });
     }
     Ok(out)
@@ -266,6 +320,7 @@ fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
             let title = if t.raw_title.is_empty() { t.title.clone() } else { t.raw_title.clone() };
             let (score, tags) = score_title(&title);
             let audio_tr = audio_turkish(&title, "", target.turkish);
+            let sesler = sesler(&title, "");
             Source {
                 hash: t.hash.to_lowercase(),
                 title,
@@ -277,6 +332,7 @@ fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
                 score,
                 tags,
                 audio_tr,
+                sesler,
             }
         })
         .collect())
@@ -316,6 +372,9 @@ pub fn find(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
                             if e.audio_tr.is_none() || s.audio_tr == Some(true) {
                                 e.audio_tr = s.audio_tr;
                             }
+                            e.sesler.extend(s.sesler.iter().cloned());
+                            e.sesler.sort();
+                            e.sesler.dedup();
                             if s.score > e.score {
                                 e.score = s.score;
                                 e.tags = s.tags.clone();
@@ -413,6 +472,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn orijinal_ses_secimi() {
+        let s = |ad: &str, aciklama: &str, cached: bool| {
+            let (score, tags) = score_title(ad);
+            Source { hash: ad.into(), title: ad.into(), size: None, seeders: None, cached, origin: String::new(), filename: None, score, tags, audio_tr: None, sesler: sesler(ad, aciklama) }
+        };
+        let rus = s("Dark.S01.2160p.RUS.LostFilm", "", true);
+        let alman = s("Dark.S01.GERMAN.1080p.WEB", "", true);
+        let cift = s("Dark.S01.DUAL.RUS.1080p", "", true);
+        let sade = s("Dark.S01.1080p.NF.WEB-DL", "", true);
+        let bayrakli = s("Dark S01 1080p", "👤 5 🇷🇺 / 🇩🇪", true);
+        assert!(!rus.orijinal_olabilir("de") && rus.orijinal_olabilir("ru"));
+        for k in [&alman, &cift, &sade, &bayrakli] {
+            assert!(k.orijinal_olabilir("de"), "{}", k.title);
+        }
+        let l = [rus.clone(), alman];
+        assert_eq!(orijinal_sesli(&l, "de").len(), 1);
+        // hemen açılan uygun kopya yoksa liste olduğu gibi kalır
+        assert_eq!(orijinal_sesli(&[rus, s("Dark.GERMAN.720p", "", false)], "de").len(), 2);
+    }
+
+    #[test]
     fn remux_4k_beats_1080p() {
         let (a, ta) = score_title("Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.Atmos.7.1-FGT");
         let (b, _) = score_title("Dune.Part.Two.2024.1080p.WEB-DL.x264");
@@ -422,7 +502,7 @@ mod tests {
 
     fn src(hash: &str, title: &str, cached: bool, gb: u64) -> Source {
         let (score, tags) = score_title(title);
-        Source { hash: hash.into(), title: title.into(), size: Some(gb * 1_000_000_000), seeders: Some(10), cached, origin: String::new(), filename: None, score, tags, audio_tr: None }
+        Source { hash: hash.into(), title: title.into(), size: Some(gb * 1_000_000_000), seeders: Some(10), cached, origin: String::new(), filename: None, score, tags, audio_tr: None, sesler: vec![] }
     }
 
     #[test]

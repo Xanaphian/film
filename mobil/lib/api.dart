@@ -25,7 +25,6 @@ class Oturum {
   String jeton = '';
   String kullanici = '';
   int profil = 0;
-  List<String> altyaziDilleri = ['tur', 'eng'];
 
   /// Altyazı boyutu çarpanı (0.5–2.5) ve alttan yüksekliği (ekranın %'si, 0–45)
   double altyaziBoyut = 1.0;
@@ -45,8 +44,6 @@ class Oturum {
         o.jeton = (j['jeton'] ?? '') as String;
         o.kullanici = (j['kullanici'] ?? '') as String;
         o.profil = (j['profil'] ?? 0) as int;
-        final d = j['diller'];
-        if (d is List && d.isNotEmpty) o.altyaziDilleri = d.cast<String>();
         final b = j['altyazi_boyut'];
         if (b is num) o.altyaziBoyut = b.toDouble().clamp(0.5, 2.5);
         final k = j['altyazi_konum'];
@@ -66,7 +63,6 @@ class Oturum {
           'jeton': jeton,
           'kullanici': kullanici,
           'profil': profil,
-          'diller': altyaziDilleri,
           'altyazi_boyut': altyaziBoyut,
           'altyazi_konum': altyaziKonum,
         }));

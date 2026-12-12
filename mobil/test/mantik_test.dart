@@ -1,6 +1,7 @@
 // Sunucu JSON'u ve dosya seçimi (masaüstündeki play.rs testleriyle aynı durumlar).
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:watch_naphian/api.dart';
 import 'package:watch_naphian/modeller.dart';
 import 'package:watch_naphian/servis.dart';
 
@@ -88,5 +89,68 @@ void main() {
     expect(a.kimlik, '0123456789abcdef');
     expect(altyaziAdi('tt1-s1e2.tur.1.0123456789abcdef.srt'), 'Türkçe 2');
     expect(altyaziParcalari('tt1.eng.0.srt').kimlik, isNull);
+  });
+
+  test('altyazılıda yapımın kendi sesi: kopya ve iz seçimi', () {
+    Kaynakli k(List<String> s) => Kaynakli.oku({'hash': 'a', 'sesler': s});
+    expect(k(['ru']).orijinalOlabilir('de'), isFalse);
+    expect(k(['de', 'ru']).orijinalOlabilir('de'), isTrue);
+    expect(k(['*', 'ru']).orijinalOlabilir('de'), isTrue);
+    expect(k([]).orijinalOlabilir('de'), isTrue);
+    expect(Kaynakli.oku({'hash': 'a'}).orijinalOlabilir('de'), isTrue); // eski sunucu
+    expect(sesVar('de', ['rus', 'ger']), isTrue);
+    expect(sesVar('de', ['rus', 'eng']), isFalse);
+    expect(sesVar('de', ['rus', '']), isTrue);
+  });
+
+  group('yapay zekâ çevirisi', () {
+    String iki(int x) => '$x'.padLeft(2, '0');
+    final srt = [
+      for (var i = 0; i < 200; i++)
+        '${i + 1}\r\n00:${iki(i ~/ 60)}:${iki(i % 60)},000 --> 00:${iki(i ~/ 60)}:${iki(i % 60)},900\r\nline $i\r\n\r\n',
+    ].join();
+
+    test('izlenen yerden başlar, geçici hatada yeniden dener, yabancı satır göstermez', () async {
+      final satirlar = srtSatirlari(srt);
+      expect(satirlar.length, 200);
+      final sira = <String>[];
+      final denenen = <String, int>{};
+      final ciktilar = <String>[];
+      await altyaziCevir(
+        satirlar: satirlar,
+        konum: () => 130,
+        surer: () => true,
+        ara: Duration.zero,
+        cevir: (l) async {
+          final n = denenen.update(l.first, (x) => x + 1, ifAbsent: () => 1);
+          if (n == 1) throw ApiHata('Sunucu meşgul', 502);
+          sira.add(l.first);
+          return [for (final x in l) x.replaceAll('line', 'satır')];
+        },
+        guncelle: (m, bitti) => ciktilar.add(srtYaz(satirlar, m)),
+      );
+      expect(sira.take(3), contains('line 120'));
+      expect(ciktilar.any((c) => c.contains('line')), isFalse);
+      expect(srtSatirlari(ciktilar.last).length, 200);
+    });
+
+    test('günlük sınırda durur', () async {
+      var n = 0;
+      await expectLater(
+        altyaziCevir(
+          satirlar: srtSatirlari(srt),
+          konum: () => 0,
+          surer: () => true,
+          ara: Duration.zero,
+          cevir: (l) async {
+            n++;
+            throw ApiHata('Bugünlük yapay zekâ sınırına ulaştın', 429);
+          },
+          guncelle: (_, __) {},
+        ),
+        throwsA(isA<ApiHata>()),
+      );
+      expect(n, lessThanOrEqualTo(3));
+    });
   });
 }
