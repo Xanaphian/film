@@ -1491,7 +1491,7 @@ function yolAl(s, taze) {
   if (taze && s.id != null) once = cekirdek('torbox/stream_link', { torrent_id: s.id, file_id: s.dosya.id }, 8000).then(function (u) { if (depoMu(u)) s.url = u; }, function () {});
   return once.then(function () {
     if (!iz || !iz.aktar) return s.url;
-    return istek('POST', '/api/tv/aktar', { url: s.url }, 8000).then(function (r) { return r.yol; }, function () { return s.url; });
+    return istek('POST', '/api/tv/aktarma', { url: s.url }, 8000).then(function (r) { return r.yol; }, function () { return s.url; });
   });
 }
 // t: açılacağı saniye (null: iz.o.baslangic ne diyorsa)

@@ -3,7 +3,7 @@
 Televizyon filmi normalde doğrudan depodan (TorBox CDN) oynatır. Bazı evlerde o yol
 saatlerce tıkanıyor, bu sunucuya giden yol ise açık kalıyor. O zaman video buradan geçer.
 
-  POST /api/tv/aktar {url}      → {"yol": "/api/tv/aktar/<anahtar>"}
+  POST /api/tv/aktarma {url}    → {"yol": "/api/tv/aktar/<anahtar>"}
   GET  /api/tv/aktar/<anahtar>  → videonun kendisi, Range destekli
 
 Oynatıcı başlık gönderemediği için akış ucu oturum istemez: anahtar tahmin edilemez,
@@ -53,7 +53,8 @@ def izinli(url: str) -> bool:
 def make_router(current_account: Callable[..., int]) -> APIRouter:
     r = APIRouter()
 
-    @r.post("/api/tv/aktar")
+    # nginx sondaki "/" yüzünden /api/tv/aktar isteğini yönlendiriyor: hazırlama ucunun adı ayrı
+    @r.post("/api/tv/aktarma")
     def hazirla(b: AktarIn, acc: int = Depends(current_account)):
         if not izinli(b.url):
             raise HTTPException(400, "Bu adres aktarılamaz")
