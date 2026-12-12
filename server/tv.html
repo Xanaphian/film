@@ -174,6 +174,9 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 /* televizyonun işlemcisi zayıf: gölge, büyüme ve geçiş yok, seçim yine beyaz çerçeve */
 .tv *{transition:none!important;box-shadow:none!important}
 .tv .kart.odak,.tv .bolum.odak,.tv .dug.odak{transform:none}
+/* bir satırdaki değişiklik bütün sayfayı yeniden hesaplatmasın */
+.tv .satir,.tv .kart{contain:layout style}
+.tv .afis{contain:strict}
 .tv #detay h1{text-shadow:none}
 .tv #alt{text-shadow:2px 2px 2px #000}
 .tv #ust{background:#0b0b0f}
@@ -430,7 +433,7 @@ var satirOnbellek = {};
 var satirDurum = [];   // her satırın sonraki sayfası: {bitti, yukleniyor}
 var satirKart = [];    // her satırda sayfada duran kart sayısı
 var satirEski = [];    // boşaltılan satırın kart sayısı ve kaydırma yeri
-var PARCA = TV ? 12 : 1e9;
+var PARCA = TV ? 10 : 1e9;
 var ekSira = 0;        // aşağı inince eklenecek sıradaki satır
 
 // ana sayfanın sonuna eklenecek satırlar (sırayla; bitince "daha fazlası" olarak yeniden)
@@ -653,7 +656,8 @@ function kartlariCiz(i, kadar) {
 function satirBosalt(i) {
   var s = $('sira' + i);
   if (!s || (odak && s.contains(odak))) return;
-  satirEski[i] = { n: satirKart[i], x: s.scrollLeft };
+  // uzağa kaydırılmış satır bütün kartlarıyla geri gelip televizyonu dondurmasın: baştan başlar
+  satirEski[i] = satirKart[i] > 24 ? { n: PARCA, x: 0 } : { n: satirKart[i], x: s.scrollLeft };
   s.style.height = s.offsetHeight + 'px';
   s.innerHTML = '';
   satirKart[i] = 0;
@@ -667,9 +671,27 @@ function satirDoldur(i) {
   s.scrollLeft = e.x;
 }
 function pencere(no) {
+  if (TV) { satirYukle(no); pencereNo = no; if (!pencereZaman) pencereZaman = setTimeout(pencereAdim, 60); return; }
   if (no + 4 >= satirTanim.length) satirlariUzat(6);
-  for (var i = Math.max(0, no - (TV ? 1 : 0)); i <= no + 2; i++) satirYukle(i);
-  if (TV) for (var j = 0; j < satirKart.length; j++) if (satirKart[j] && (j < no - 3 || j > no + 5)) satirBosalt(j);
+  for (var i = no; i <= no + 2; i++) satirYukle(i);
+}
+// Komşu satırların çizilip uzaktakilerin silinmesi tuşu bekletmesin: basış ekrana yansıdıktan
+// sonra, her adımda tek satır. Kart sayısı az kalınca televizyon da yavaşlamıyor.
+var pencereNo = 0, pencereZaman = 0;
+function pencereAdim() {
+  pencereZaman = 0;
+  if (simdiki !== 'ana' || kategori || sekme === 'ara' || !$('satirlar')) return;
+  if (yonSuren || pencereIs(pencereNo)) pencereZaman = setTimeout(pencereAdim, 40);
+}
+function pencereIs(no) {
+  var sira = [no + 1, no + 2, no - 1], i, j;
+  for (i = 0; i < 3; i++) {
+    j = sira[i];
+    if (j >= 0 && j < satirTanim.length && (!satirVeri[j] || satirEski[j])) { satirYukle(j); return true; }
+  }
+  if (no + 4 >= satirTanim.length) { i = satirTanim.length; satirlariUzat(6); if (satirTanim.length > i) return true; }
+  for (j = 0; j < satirKart.length; j++) if (satirKart[j] && (j < no - 2 || j > no + 3)) { satirBosalt(j); if (!satirKart[j]) return true; }
+  return false;
 }
 // izleyip dönünce "İzlemeye devam et" satırı yeniden çizilir (bittiyse gider, sıradaki bölüm gelir)
 function devamTazele() {
@@ -714,7 +736,10 @@ function satirDevam(i) {
   }, function () { d.yukleniyor = false; });
 }
 function satirUzat(i, kart) {
-  if (satirKart[i] && kart >= satirKart[i] - 7) kartlariCiz(i, satirKart[i] + 8);
+  if (satirKart[i] && kart >= satirKart[i] - 7) {
+    var t = satirTanim[i], ciz = function () { if (satirTanim[i] === t && satirKart[i] && kart >= satirKart[i] - 7) kartlariCiz(i, satirKart[i] + 8); };
+    if (TV && kart < satirKart[i] - 2) setTimeout(ciz, 40); else ciz();
+  }
   if (kart >= (satirVeri[i] || []).length - 8) satirDevam(i);
 }
 // kullanıcı gezinmeden önce çerçeve ilk dolu satırın ilk afişinde
@@ -774,7 +799,10 @@ function kategoriOdak(el) {
 }
 
 function resimPenceresi(i) {
-  var k = $('katIzgara').children, a = Math.max(0, i - 40), b = i + 48, r;
+  var g = $('katIzgara'), k = g.children;
+  if (g._n === k.length && Math.abs(g._i - i) < 12) return;   // her tuşta bütün ızgarayı dolaşmasın
+  g._n = k.length; g._i = i;
+  var a = Math.max(0, i - 40), b = i + 48, r;
   for (var n = 0; n < k.length; n++) {
     r = k[n].querySelector('img');
     if (!r) continue;
