@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// ISO 639-2 → mpv'nin de anladığı kısa kodlarla birlikte dil listesi.
-fn slang(langs: &[String]) -> String {
+pub fn slang(langs: &[String]) -> String {
     let mut v = Vec::new();
     for l in langs {
         let l = l.to_lowercase();

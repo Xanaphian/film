@@ -321,25 +321,16 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
       } else {
         final hz = await izlemeyeHazirla(widget.hedef!, widget.kaynak!, (d) {
           if (mounted) setState(() => _durum = d);
-        }, _iptal);
+        }, _iptal, altyaziBekle: false);
         widget.kayit!.dosyaAdi = hz.dosyaAdi;
-        // altyazılar başlangıç yerinde sese oturtulmadan oynatma başlamasın (en çok ~15 sn)
-        List<(String, String)>? duzeltilmis;
-        if (hz.altyazilar.isNotEmpty && !widget.hedef!.turkce && hz.videoAnahtari.isNotEmpty) {
-          if (mounted) setState(() => _durum = 'Altyazı sese göre eşitleniyor…');
-          duzeltilmis = await _onceEsitle(hz.url, hz.videoAnahtari, hz.altyazilar);
-          if (!mounted || _iptal.iptal) return;
-        }
         oynatici = OynaticiSayfasi(
           url: hz.url,
           baslik: widget.baslik,
-          altyazilar: hz.altyazilar,
-          duzeltilmis: duzeltilmis,
+          gecAltyazi: hz.gecAltyazi,
           atlamalar: hz.atlamalar,
           turkce: widget.hedef!.turkce,
           kayit: widget.kayit,
           bas: widget.bas,
-          videoAnahtari: hz.videoAnahtari,
         );
       }
       if (!mounted || _iptal.iptal) return;
@@ -350,29 +341,6 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
     } catch (e) {
       if (mounted && !_iptal.iptal) setState(() => _hata = e.toString());
     }
-  }
-
-  /// Sunucu başlangıç yerinin çevresini dinleyip oradaki kaymayı bulana kadar
-  /// (ya da 15 sn) bekler. Dönen: düzeltilmiş altyazılar (değişen yoksa null).
-  Future<List<(String, String)>?> _onceEsitle(String url, String video, List<(String, String)> altyazilar) async {
-    final son = DateTime.now().add(const Duration(seconds: 15));
-    final liste = [...altyazilar];
-    var degisti = false;
-    while (mounted && !_iptal.iptal) {
-      final r = await altyazilariEsitle(url, video, widget.bas ?? 0, altyazilar);
-      if (r == null) break;
-      final (_, sonuclar, hazir) = r;
-      for (final s in sonuclar) {
-        final i = liste.indexWhere((x) => x.$1 == s.ad);
-        if (s.srt != null && i >= 0) {
-          liste[i] = (s.ad, s.srt!);
-          degisti = true;
-        }
-      }
-      if (hazir || DateTime.now().isAfter(son)) break;
-      await Future.delayed(const Duration(seconds: 2));
-    }
-    return degisti ? liste : null;
   }
 
   @override
@@ -414,8 +382,9 @@ class OynaticiSayfasi extends StatefulWidget {
   final String? sesUrl;
   final String baslik;
   final List<(String, String)> altyazilar;
-  /// Oynatmadan önce başlangıç yerine göre düzeltilmiş hâli (yoksa altyazilar)
-  final List<(String, String)>? duzeltilmis;
+
+  /// Oynatma başlarken hâlâ inen altyazılar ve video kimliği
+  final Future<(List<(String, String)>, String)>? gecAltyazi;
   final List<Segment> atlamalar;
   final bool turkce;
   final GecmisKaydi? kayit;
@@ -430,7 +399,7 @@ class OynaticiSayfasi extends StatefulWidget {
     required this.baslik,
     this.sesUrl,
     this.altyazilar = const [],
-    this.duzeltilmis,
+    this.gecAltyazi,
     this.atlamalar = const [],
     this.turkce = false,
     this.kayit,
@@ -458,7 +427,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   double get _gecikme => _kaymalar[_seciliHarici ?? ''] ?? 0;
 
   /// İndirilen altyazılar; sesten eşitlenince metni düzeltilmişiyle değişir.
-  late final List<(String, String)> _altyazilar = [...(widget.duzeltilmis ?? widget.altyazilar)];
+  late final List<(String, String)> _altyazilar = [...widget.altyazilar];
+  late String _videoAnahtari = widget.videoAnahtari;
   final Set<String> _esitlemeIstendi = {};
   final Set<String> _sesleEsitlendi = {};
 
@@ -582,10 +552,32 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (widget.sesUrl != null) {
       await _p.setAudioTrack(AudioTrack.uri(widget.sesUrl!, title: 'Ses', language: 'tr'));
     }
-    if (widget.sesUrl == null && widget.indirme == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
+    final gec = widget.gecAltyazi;
+    if (gec != null) {
+      unawaited(_gecAltyazilar(gec));
+    } else {
+      _esitlemeBaslat();
+    }
     if (widget.kayit != null) {
       _kayitZamani = Timer.periodic(const Duration(seconds: 15), (_) => _kaydet());
     }
+  }
+
+  void _esitlemeBaslat() {
+    if (widget.sesUrl == null && widget.indirme == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
+  }
+
+  /// Film altyazıların inmesini beklemez: gelince eklenir ve uygun olanı seçilir.
+  Future<void> _gecAltyazilar(Future<(List<(String, String)>, String)> gelecek) async {
+    final (liste, anahtar) = await gelecek;
+    if (!mounted) return;
+    setState(() {
+      _videoAnahtari = anahtar;
+      _altyazilar.addAll(liste);
+      _sonKonusmaGecerli = false;
+    });
+    _altyaziSec(_p.state.tracks);
+    _esitlemeBaslat();
   }
 
   // ------------------------------------------------ dizi: bölümler ve sonraki bölüm
@@ -815,7 +807,9 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     _altyaziKarari = true;
     if (widget.turkce) return;
     SubtitleTrack? gomuluTr;
+    final eksik = RegExp('forced|sign|song|zorunlu', caseSensitive: false); // yalnız tabela/yabancı replik
     for (final s in t.subtitle) {
+      if (eksik.hasMatch(s.title ?? '')) continue;
       if (['tr', 'tur', 'tr-tr'].contains((s.language ?? '').toLowerCase())) {
         gomuluTr = s;
         break;
@@ -854,21 +848,29 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   /// parça (reklam arası/kesim farkları dahil) oturtulur. Dinleme bitene kadar
   /// birkaç saniyede bir sorulur, her seferinde o ana kadarki en iyi sonuç
   /// uygulanır. Sonuç ortak hafızada kalır: sonra açanlara baştan düzgün gelir.
+  /// Oynatma bunu beklemez; düzeltme oynarken yerine oturur.
   Future<void> _esitlemeDongusu() async {
-    final ilk = [...widget.altyazilar]; // sunucunun verdiği metinler (kimlik bunlara göre)
-    var bekle = const Duration(seconds: 3);
+    final ilk = [..._altyazilar]; // sunucunun verdiği metinler (kimlik bunlara göre)
+    // başlangıç yeri oturana kadar yalnız her dilin ilk altyazısı sorulur (küçük istek, çabuk yanıt)
+    final diller = <String>{};
+    final az = [for (final a in ilk) if (diller.add(altyaziDili(a.$1))) a];
+    final basladi = DateTime.now();
+    var hazir = false;
+    var bekle = const Duration(milliseconds: 300);
     var hata = 0;
     while (mounted) {
       await Future.delayed(bekle);
       if (!mounted) return;
-      final r = await altyazilariEsitle(widget.url, widget.videoAnahtari, widget.bas ?? 0, ilk);
+      final hepsi = hazir || az.length == ilk.length;
+      final konum = _basaGidildi || (widget.bas ?? 0) <= 0 ? _p.state.position.inMilliseconds / 1000 : widget.bas;
+      final r = await altyazilariEsitle(widget.url, _videoAnahtari, widget.bas ?? 0, hepsi ? ilk : az, konum: konum);
       if (!mounted) return;
       if (r == null) {
         if (++hata >= 8) return;
         bekle = const Duration(seconds: 20);
         continue;
       }
-      final (durum, sonuclar, _) = r;
+      final (durum, sonuclar, yeriHazir) = r;
       if (durum == 'eski') {
         // sunucu henüz güncellenmemiş: eski tek seferlik eşitleme
         _eskiSunucu = true;
@@ -878,9 +880,16 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
         return;
       }
       _sonuclariUygula(sonuclar);
-      if (durum != 'dinleniyor') return;
+      if (durum != 'dinleniyor' && hepsi) return;
       hata = 0;
-      bekle = const Duration(seconds: 12);
+      final gecen = DateTime.now().difference(basladi);
+      final once = hazir;
+      hazir = hazir || yeriHazir || gecen > const Duration(seconds: 30);
+      bekle = !hazir
+          ? const Duration(milliseconds: 1500)
+          : !once
+              ? const Duration(milliseconds: 500) // yedek altyazılar hemen sorulsun
+              : Duration(seconds: gecen < const Duration(minutes: 1) ? 4 : 12);
     }
   }
 
@@ -925,7 +934,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   /// Kullanıcı bu arada elle kaydırdıysa onun ayarına dokunulmaz.
   Future<void> _sesleEsitle((String, String) a) async {
     if (widget.sesUrl != null || !_esitlemeIstendi.add(a.$1)) return;
-    final yeni = await altyaziEsitle(widget.url, widget.videoAnahtari, a.$1, a.$2);
+    final yeni = await altyaziEsitle(widget.url, _videoAnahtari, a.$1, a.$2);
     if (yeni == null || !mounted) return;
     final i = _altyazilar.indexWhere((x) => x.$1 == a.$1);
     if (i < 0 || (_kaymalar[a.$1] ?? 0) != 0) return;
@@ -940,6 +949,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   }
 
   void _gomuluSec(SubtitleTrack s) {
+    _altyaziKarari = true; // sonradan inen altyazı kullanıcının seçimini değiştirmesin
     _p.setSubtitleTrack(s);
     setState(() => _seciliHarici = null);
     _gecikmeAyarla(_gecikme);
@@ -967,7 +977,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (widget.indirme != null) Indirmeler.i.izlendiyseSil(widget.indirme!);
     // Elle kaydırılan indirilmiş altyazılar ortak hafızaya bildirilir
     for (final e in _kaymalar.entries) {
-      if (e.key.isNotEmpty) altyaziKaymasiBildir(widget.videoAnahtari, e.key, e.value);
+      if (e.key.isNotEmpty) altyaziKaymasiBildir(_videoAnahtari, e.key, e.value);
     }
     for (final a in _abonelikler) {
       a.cancel();

@@ -6,6 +6,8 @@ uygulaması varsa orada (naphian://izle/<kod>), yoksa tarayıcıda izlenir.
 
 Odadaki herkes durdurur, başlatır ve sarar; son hareket geçerlidir. İstemciler
 değişiklikleri uzun yoklamayla (GET /api/birlikte/<kod>?sonra=<sıra>) hemen alır.
+Birinin videosu yüklenirken takılırsa ("takildi") ortak zaman durur, o "hazir" deyince
+(en çok BEKLET saniye) herkeste kaldığı yerden sürer.
 Odalar yalnız bellektedir; sunucu yeniden başlarsa kapanır.
 
 Video tarayıcının açamadığı biçimdeyse (AC3/DTS ses, HEVC görüntü) misafire ffmpeg
@@ -15,6 +17,7 @@ ile parça parça çevrilerek akıtılır; diske bir şey yazılmaz.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import re
@@ -42,6 +45,8 @@ SAHIPSIZ = 30 * 60          # odayı açan bu kadar süre görünmezse oda kapan
 KISI_SINIR = 10
 KISI_SESSIZ = 25            # bu kadar süre sormayan kişi ayrılmış sayılır
 BEKLE = 8.0
+BEKLET = 20.0               # takılan kişi en çok bu kadar beklenir
+BEKLETME_ARA = 60.0         # beklemekle yetişemeyen kişi bu süre boyunca yeniden bekletemez
 # aynı anda en çok: görüntüyü de çevirme (işlemci ağır) / yalnız sesi çevirme
 AGIR, HAFIF = 2, 8
 
@@ -66,9 +71,44 @@ class Oda:
         self.olustu = self.sahip_son = time.time()
         self.kapandi = False
         self.haber = asyncio.Event()
+        # oynaması istenen (oynuyor) odada ortak zaman, takılan biri varken durur
+        self.takilan: dict[str, dict] = {}      # kişi → {"ad", "son": en geç ne zamana kadar beklenir}
+        self.bekletemez: dict[str, float] = {}  # kişi → bu zamana kadar bekletmesi sayılmaz
+        self.bekletme: dict[str, list[float]] = {}  # kişi → son bekletme zamanları
+
+    def yuruyor(self) -> bool:
+        return self.oynuyor and not self.takilan
 
     def simdi(self) -> float:
-        return self.konum + (time.time() - self.an if self.oynuyor else 0.0)
+        return self.konum + (time.time() - self.an if self.yuruyor() else 0.0)
+
+    def takildi(self, kisi: str, ad: str, konum: float) -> None:
+        t = time.time()
+        if kisi in self.takilan or not self.oynuyor or not self.medya or self.medya["canli"] or t < self.bekletemez.get(kisi, 0):
+            return
+        # bağlantısı sürekli kopan biri filmi herkese kesik kesik izletmesin
+        son = [x for x in self.bekletme.get(kisi, []) if t - x < 120]
+        if len(son) >= 4:
+            self.bekletemez[kisi] = t + BEKLETME_ARA
+            return
+        self.bekletme[kisi] = [*son, t]
+        self.konum, self.an = self.simdi(), t
+        if 0 < self.konum - konum < 5:
+            self.konum = konum  # takıldığı yerden sürsün, arada bir şey kaçırmasın
+        self.takilan[kisi] = {"ad": ad, "son": t + BEKLET}
+        self.duyur()
+
+    def yetisti(self, kisi: str) -> None:
+        if self.takilan.pop(kisi, None):
+            self.an = time.time()
+            self.duyur()
+
+    def bekleme_bitir(self, hepsi: bool = False) -> None:
+        """Süresi dolan (ya da biri "oynat" dediyse bütün) beklemeleri bitirir."""
+        t = time.time()
+        for k in [k for k, x in self.takilan.items() if hepsi or x["son"] <= t]:
+            self.bekletemez[k] = t + BEKLETME_ARA
+            self.yetisti(k)
 
     def ayarla(self, oynuyor: bool, konum: float) -> None:
         sure = (self.medya or {}).get("sure") or 0
@@ -87,6 +127,7 @@ class Oda:
         giden = [k for k, x in self.kisiler.items() if x["son"] < sinir]
         for k in giden:
             x = self.kisiler.pop(k)
+            self.yetisti(k)
             self.duyur(tur="ayrildi", kisi=k, ad=x["ad"])
 
     def ozet(self) -> dict:
@@ -94,7 +135,8 @@ class Oda:
         return {
             "sira": self.sira, "baslik": self.baslik, "sahip": self.sahip_ad, "medya_no": self.medya_no,
             "medya": {k: m[k] for k in ("url", "ses", "ses_iz", "canli", "sure")} if m else None,
-            "alt_no": self.alt_no if self.alt else 0, "oynuyor": self.oynuyor, "konum": round(self.simdi(), 3),
+            "alt_no": self.alt_no if self.alt else 0, "oynuyor": self.yuruyor(), "konum": round(self.simdi(), 3),
+            "bekleyen": [{"kisi": k, "ad": x["ad"]} for k, x in self.takilan.items()],
             "kisiler": [{"kisi": k, "ad": x["ad"]} for k, x in self.kisiler.items()], "olay": self.olay,
         }
 
@@ -141,9 +183,30 @@ def _ad(s: str) -> str:
 def _probe(url: str) -> dict:
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries",
-         "format=duration,start_time,format_name:stream=codec_type,codec_name,pix_fmt,height:stream_disposition=default,attached_pic",
+         "format=duration,start_time,format_name:stream=codec_type,codec_name,pix_fmt,height,color_transfer:stream_disposition=default,attached_pic",
          "-of", "json", url], capture_output=True, timeout=60, check=True)
     return json.loads(r.stdout)
+
+
+HDR = {"smpte2084": "smpte2084", "arib-std-b67": "arib-std-b67"}  # PQ (HDR10) ve HLG
+
+
+@functools.cache
+def _zscale_var() -> bool:
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, timeout=20, text=True)
+    return " zscale " in r.stdout and " tonemap " in r.stdout
+
+
+def goruntu_suzgeci(hdr: str | None) -> str:
+    """720p'ye küçültür; HDR ise renkleri SDR'ye eşler (yoksa soluk görünür). Önce
+    küçültülür: eşleme kayan noktalı, 4K'da sunucuya ağır gelir."""
+    s = "scale=-2:'min(720,ih)'"
+    if hdr and _zscale_var():
+        # etiketi eksik dosyada zscale "no path between colorspaces" deyip durur: hepsi açıkça yazılır
+        s += (f",format=yuv420p10le,setparams=color_primaries=bt2020:color_trc={hdr}:colorspace=bt2020nc:range=tv,"
+              "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+              "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+    return s
 
 
 def tarayici_karari(d: dict, ses_iz: int) -> dict:
@@ -155,7 +218,7 @@ def tarayici_karari(d: dict, ses_iz: int) -> dict:
     goruntu = v.get("codec_name") == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p")
     ses = not sesler or sesler[iz].get("codec_name") in ("aac", "mp3", "opus")
     kap = any(k in d.get("format", {}).get("format_name", "") for k in ("mp4", "matroska", "webm"))
-    return {"dogrudan": goruntu and ses and iz == 0 and kap, "kopya": goruntu, "ses": iz if sesler else None,
+    return {"dogrudan": goruntu and ses and iz == 0 and kap, "kopya": goruntu, "hdr": HDR.get(v.get("color_transfer")), "ses": iz if sesler else None,
             "bas": float(d.get("format", {}).get("start_time") or 0), "sure": float(d.get("format", {}).get("duration") or 0)}
 
 
@@ -176,7 +239,7 @@ def komut(url: str, t: float, k: dict) -> list[str]:
     if k["kopya"]:
         c += ["-c:v", "copy"]
     else:
-        c += ["-vf", "scale=-2:'min(720,ih)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-maxrate", "2500k",
+        c += ["-vf", goruntu_suzgeci(k.get("hdr")), "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-maxrate", "2500k",
               "-bufsize", "5000k", "-pix_fmt", "yuv420p", "-g", "96", "-threads", "3"]
     return c + ["-sn", "-dn", "-max_muxing_queue_size", "2048", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
                 "-f", "mp4", "pipe:1"]
@@ -214,7 +277,7 @@ class AltIn(BaseModel):
 class DurumIn(BaseModel):
     kisi: str = Field(pattern=r"^[\w-]{6,40}$")
     ad: str = Field(default="", max_length=60)
-    tur: str = Field(pattern="^(oynat|durdur|sar|nabiz)$")
+    tur: str = Field(pattern="^(oynat|durdur|sar|nabiz|takildi|hazir)$")
     oynuyor: bool
     konum: float = Field(ge=0, le=86400)
     medya_no: int
@@ -268,6 +331,9 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
         o.medya_no += 1
         o.alt = None
         o.akislar.clear()
+        o.takilan.clear()
+        o.bekletemez.clear()
+        o.bekletme.clear()
         o.ayarla(body.oynuyor and m is not None, body.konum)
         o.duyur(tur="video" if m else "bekle", kisi="", ad=o.sahip_ad)
         return {"medya_no": o.medya_no}
@@ -305,11 +371,22 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
             # açanın oynatıcısı takılırsa ortak zaman ona göre düzelir; taze bir
             # hareketin üstüne yazmasın
             fark = abs(body.konum - o.simdi())
-            if body.oynuyor == o.oynuyor and time.time() - o.an > 3 and fark > 1.0 and not o.medya["canli"]:
+            if not o.takilan and body.oynuyor == o.oynuyor and time.time() - o.an > 3 and fark > 1.0 and not o.medya["canli"]:
                 o.ayarla(o.oynuyor, body.konum)
                 o.duyur()
             return {"sira": o.sira}
-        o.ayarla(body.oynuyor, body.konum)
+        if body.tur == "takildi":
+            o.takildi(body.kisi, _ad(body.ad), body.konum)
+            return {"sira": o.sira}
+        if body.tur == "hazir":
+            o.yetisti(body.kisi)
+            return {"sira": o.sira}
+        if o.takilan and body.tur == "sar":
+            # beklerken herkeste video durur: saran kişi odayı durdurmuş sayılmasın
+            o.ayarla(o.oynuyor, body.konum)
+        else:
+            o.bekleme_bitir(hepsi=True)  # beklemeden sürdürmek ya da gerçekten durdurmak istedi
+            o.ayarla(body.oynuyor, body.konum)
         o.duyur(tur=body.tur, kisi=body.kisi, ad=_ad(body.ad))
         return {"sira": o.sira}
 
@@ -330,13 +407,16 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
             else:
                 x["son"] = time.time()
         o.ayiklama()
+        o.bekleme_bitir()
         son = time.time() + BEKLE
         while o.sira <= sonra and not o.kapandi and time.time() < son:
             haber = o.haber
+            # takılanın süresi dolunca da uyan
+            uyan = min([son, *(x["son"] for x in o.takilan.values())])
             try:
-                await asyncio.wait_for(haber.wait(), max(0.05, son - time.time()))
+                await asyncio.wait_for(haber.wait(), max(0.05, uyan - time.time()))
             except asyncio.TimeoutError:
-                break
+                o.bekleme_bitir()
         if kisi in o.kisiler:
             o.kisiler[kisi]["son"] = time.time()
         if o.kapandi:

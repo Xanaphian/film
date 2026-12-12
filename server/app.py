@@ -990,6 +990,29 @@ TRANSLATE_SYSTEM = (
 )
 
 
+def cevir_satirlar(satirlar: list[str], baslik: str | None, derinlik: int = 3) -> tuple[list[str], bool]:
+    """(çeviri, tam mı). Model satır birleştirip sayıyı bozarsa hangi satırın hangisi
+    olduğu bilinemez: parça ikiye bölünüp yeniden çevrilir. Yine tutmazsa o parça
+    orijinal kalır; kaydırılmış altyazı göstermekten iyidir."""
+    numbered = "\n".join(str(i + 1) + ". " + ln.replace("\n", "\\n") for i, ln in enumerate(satirlar))
+    ctx = f"Yapım: {baslik}\n" if baslik else ""
+    out = ask_json(MODEL_FAST, TRANSLATE_SYSTEM, f"{ctx}{len(satirlar)} satır:\n{numbered}", TRANSLATE_SCHEMA, 8000)
+    lines = [s.replace("\\n", "\n") for s in out.get("lines", [])]
+    if len(lines) == len(satirlar):
+        return lines, True
+    if derinlik <= 0 or len(satirlar) < 2:
+        return list(satirlar), False
+    orta, sonuc, tam = len(satirlar) // 2, [], True
+    for parca in (satirlar[:orta], satirlar[orta:]):
+        try:
+            c, t = cevir_satirlar(parca, baslik, derinlik - 1)
+        except HTTPException:
+            c, t = list(parca), False
+        sonuc += c
+        tam = tam and t
+    return sonuc, tam
+
+
 class TranslateIn(BaseModel):
     lines: list[str] = Field(min_length=1, max_length=60)
     title: str | None = Field(default=None, max_length=200)
@@ -1006,14 +1029,8 @@ def translate(body: TranslateIn, acc: int = Depends(current_account)):
     if hit:
         return {"lines": json.loads(hit["data"]), "cached": True}
     take_quota(acc, "translate")
-    numbered = "\n".join(str(i + 1) + ". " + ln.replace("\n", "\\n") for i, ln in enumerate(body.lines))
-    ctx = f"Yapım: {body.title}\n" if body.title else ""
-    out = ask_json(MODEL_FAST, TRANSLATE_SYSTEM, f"{ctx}{len(body.lines)} satır:\n{numbered}", TRANSLATE_SCHEMA, 8000)
-    lines = [s.replace("\\n", "\n") for s in out.get("lines", [])]
-    if len(lines) != len(body.lines):
-        # Satır sayısı tutmadıysa eksikleri orijinalle doldur, fazlaları at.
-        lines = (lines + body.lines[len(lines):])[: len(body.lines)]
-    else:
+    lines, tam = cevir_satirlar(body.lines, body.title)
+    if tam:
         with db() as c:
             c.execute(
                 "INSERT OR REPLACE INTO translations VALUES (?,?,?)",

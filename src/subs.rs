@@ -374,6 +374,21 @@ pub fn write_srt(cues: &[Cue], texts: &[Option<String>]) -> String {
     s
 }
 
+/// Çevirinin zamanlarını, çevrildiği altyazının (sonradan sese oturtulmuş) hâlinden alır.
+/// Satır sayıları tutmuyorsa `None`.
+pub fn zamani_aktar(kaynak: &str, ceviri: &str) -> Option<String> {
+    let k = parse_srt(kaynak);
+    let mut c = parse_srt(ceviri);
+    if c.is_empty() || k.len() != c.len() {
+        return None;
+    }
+    for (x, y) in c.iter_mut().zip(k) {
+        x.time = y.time;
+    }
+    let bos = vec![None; c.len()];
+    Some(write_srt(&c, &bos))
+}
+
 /// Bir parça satırı sunucuda çevirir (sunucu aynı parçayı önbellekten verir).
 fn translate_lines(backend: &str, lines: &[String], title: &str) -> Result<Vec<String>> {
     let mut req = CLIENT
@@ -544,6 +559,16 @@ mod tests {
         assert!(!t.to_lowercase().contains("subtitles.org") && !t.contains("www."), "{t}");
         assert!(t.starts_with("1\n00:00:10,000 --> 00:00:11,000\nMerhaba"), "{t}");
         assert_eq!(parse_srt(&t).len(), 4);
+    }
+
+    #[test]
+    fn ceviri_duzeltilmis_zamani_alir() {
+        let kaynak = "1\n00:00:06,040 --> 00:00:07,000\nHello\n\n2\n00:00:09,000 --> 00:00:10,000\nBye\n\n";
+        let ceviri = "1\n00:00:01,040 --> 00:00:02,000\nMerhaba\n\n2\n00:00:04,000 --> 00:00:05,000\nGüle güle\n\n";
+        let s = zamani_aktar(kaynak, ceviri).unwrap();
+        assert!(s.contains("00:00:06,040 --> 00:00:07,000\nMerhaba"), "{s}");
+        assert!(s.contains("00:00:09,000 --> 00:00:10,000\nGüle güle"), "{s}");
+        assert!(zamani_aktar("", ceviri).is_none());
     }
 
     #[test]

@@ -1003,10 +1003,15 @@ local function prefer_embedded_tr()
     local first = slang:match("^%s*([^,]+)") or ""
     if first ~= "tr" and first ~= "tur" then return end
     local is_tr = function(l) l = (l or ""):lower() return l == "tr" or l == "tur" or l:sub(1, 3) == "tr-" end
+    -- yalnız tabela/yabancı replik taşıyan iz (her dosyada "forced" işaretli olmuyor)
+    local eksik = function(t)
+        local ad = (t.title or ""):lower()
+        return t.forced or ad:find("forced") or ad:find("sign") or ad:find("song") or ad:find("zorunlu")
+    end
     local cur = mp.get_property_native("current-tracks/sub")
-    if cur and not cur.external and is_tr(cur.lang) then return end
+    if cur and not cur.external and is_tr(cur.lang) and not eksik(cur) then return end
     for _, t in ipairs(mp.get_property_native("track-list") or {}) do
-        if t.type == "sub" and not t.external and not t.forced and is_tr(t.lang) then
+        if t.type == "sub" and not t.external and not eksik(t) and is_tr(t.lang) then
             mp.set_property_number("sid", t.id)
             return
         end

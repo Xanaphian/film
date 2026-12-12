@@ -110,7 +110,10 @@ class Hazirlik {
   /// Altyazı kayması bildirimi için video kimliği: "h:<moviehash>" ya da
   /// "f:<dosya adı küçük harf>" (sunucudaki _video_anahtari ile aynı).
   final String videoAnahtari;
-  Hazirlik(this.url, this.dosyaAdi, this.altyazilar, this.atlamalar, this.videoAnahtari);
+
+  /// Beklenmediyse: hâlâ inen altyazılar ve video kimliği (oynatma başladıktan sonra eklenir)
+  final Future<(List<(String, String)>, String)>? gecAltyazi;
+  Hazirlik(this.url, this.dosyaAdi, this.altyazilar, this.atlamalar, this.videoAnahtari, {this.gecAltyazi});
 }
 
 class Iptal {
@@ -119,7 +122,8 @@ class Iptal {
 
 /// Kaynak → TorBox'a ekle → hazır olmasını bekle → dosya seç → akış linki →
 /// altyazılar. `durum` her adımda arayüze bilgi verir.
-Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) durum, Iptal iptal) async {
+Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) durum, Iptal iptal,
+    {bool altyaziBekle = true}) async {
   durum("TorBox'a ekleniyor…");
   final id = _i(await _api.cekirdek('torbox/add_magnet', {'magnet': k.magnet, 'hash': k.hash}));
   final bas = DateTime.now();
@@ -141,8 +145,13 @@ Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) duru
   durum('Akış linki alınıyor · ${f.temelAd}');
   final url = await _api.cekirdek('torbox/stream_link', {'torrent_id': id, 'file_id': f.id}) as String;
 
-  durum('Altyazılar hazırlanıyor…');
-  final (alt, videoAnahtari) = await altyazilar(h, url, f.temelAd);
+  final gelecek = altyazilar(h, url, f.temelAd);
+  var alt = <(String, String)>[];
+  var videoAnahtari = '';
+  if (altyaziBekle) {
+    durum('Altyazılar hazırlanıyor…');
+    (alt, videoAnahtari) = await gelecek;
+  }
 
   var atlama = <Segment>[];
   if (h.kitsu != null) {
@@ -151,7 +160,7 @@ Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) duru
       atlama = (v as List).map((e) => Segment.oku(e as Map<String, dynamic>)).toList();
     } catch (_) {}
   }
-  return Hazirlik(url, f.temelAd, alt, atlama, videoAnahtari);
+  return Hazirlik(url, f.temelAd, alt, atlama, videoAnahtari, gecAltyazi: altyaziBekle ? null : gelecek);
 }
 
 int _i(dynamic v) => v is int ? v : (v as num).toInt();
@@ -291,7 +300,7 @@ class EsitlemeSonucu {
 /// Dönen: (durum, sonuçlar, hazır). hazır: başlangıç yeri için düzeltme çıktı
 /// (oynatma bunu bekleyerek başlar; eski sunucu bilmez → true).
 Future<(String, List<EsitlemeSonucu>, bool)?> altyazilariEsitle(
-    String url, String video, double baslangic, List<(String, String)> altyazilar) async {
+    String url, String video, double baslangic, List<(String, String)> altyazilar, {double? konum}) async {
   if (video.isEmpty) return null;
   final adlar = <String, String>{};
   final liste = <Map<String, String>>[];
@@ -307,6 +316,7 @@ Future<(String, List<EsitlemeSonucu>, bool)?> altyazilariEsitle(
       'url': url,
       'video': video,
       'baslangic': baslangic,
+      if (konum != null) 'konum': konum, // henüz dinlenmediyse sunucu burayı öne alır
       'diller': ['tur', 'eng'],
       'altyazilar': liste.take(12).toList(),
     }, sure: const Duration(seconds: 90));

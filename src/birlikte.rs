@@ -14,8 +14,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Ortak zamandan bu kadar uzaklaşan misafir sarılır (sn)
-const KAYMA: f64 = 2.0;
+/// Ortak zamandan bu kadar uzaklaşan misafir sarılır (sn). Daha küçük fark, fark
+/// edilmeyecek hız değişimiyle kapanır: sarmak yeniden yüklenme ve takılma demektir.
+const KAYMA: f64 = 3.0;
+/// Video bu kadar süre yüklenirse odaya haber verilir, herkes bekler
+const TAKILMA: Duration = Duration::from_millis(1200);
+
+/// Ortak zamana yetişmek (ya da onu beklemek) için oynatma hızı. `fark`: ortak zaman − buradaki.
+/// `simdiki`: şu an uygulanan hız; düzeltme başladıysa fark iyice kapanana kadar sürer.
+fn yetisme_hizi(fark: f64, simdiki: f64) -> f64 {
+    let esik = if simdiki == 1.0 { 0.4 } else { 0.12 };
+    let miktar = match fark.abs() {
+        f if f < esik => 0.0,
+        f if f < 1.0 => 0.04,
+        _ => 0.1,
+    };
+    1.0 + miktar * fark.signum()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Medya {
@@ -41,6 +56,8 @@ pub struct Durum {
     an: Instant,
     /// Odadaki misafirlerin adları
     pub kisiler: Vec<String>,
+    /// Videosu yüklendiği için beklenenler: (kişi, ad)
+    bekleyen: Vec<(String, String)>,
     olay: Option<Olay>,
 }
 
@@ -80,6 +97,7 @@ impl Durum {
             konum: v.get("konum").and_then(Value::as_f64).unwrap_or(0.0),
             an: Instant::now(),
             kisiler: v.get("kisiler").and_then(Value::as_array).into_iter().flatten().map(|k| s(k, "ad")).collect(),
+            bekleyen: v.get("bekleyen").and_then(Value::as_array).into_iter().flatten().map(|k| (s(k, "kisi"), s(k, "ad"))).collect(),
             olay,
         })
     }
@@ -226,6 +244,11 @@ impl Oda {
         v.get("medya_no").and_then(Value::as_i64).ok_or_else(|| "Sunucu yanıtı okunamadı".into())
     }
 
+    /// Misafir yeni başlayan videoyu yüklüyor: açılana kadar herkes beklesin.
+    pub fn yukleniyor(&self, medya_no: i64) {
+        self.bildir("takildi", true, 0.0, medya_no);
+    }
+
     /// Hareketi herkese bildirir; sunucudaki sırasını döndürür.
     fn bildir(&self, tur: &str, oynuyor: bool, konum: f64, medya_no: i64) -> Option<i64> {
         backend::birlikte_post(
@@ -253,7 +276,8 @@ pub struct Oynatma {
     pub url: String,
     pub ses: Option<String>,
     pub canli: bool,
-    pub altyazilar: Vec<PathBuf>,
+    /// İndirilenler: oynatma başladıktan sonra dolabilir
+    pub altyazilar: Arc<Mutex<Vec<PathBuf>>>,
     /// Misafir: odada oynayan videonun numarası
     pub medya_no: Option<i64>,
 }
@@ -371,7 +395,14 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
     let mut nabiz = Instant::now();
     let mut kayma: Option<Instant> = None;
     let mut alt = Altyazi::default();
-    if !oda.acan() {
+    let mut hiz = 1.0; // bizim verdiğimiz yetişme hızı
+    let mut takilma: Option<Instant> = None;
+    // misafir açılırken odayı bekletmiş olabilir (yukleniyor): ilk görüntüde "hazir" der
+    let mut bekletiyor = !oda.acan();
+    let mut beklenen = false;
+    if oda.acan() {
+        alt.paylas(oda, o);
+    } else {
         // misafir ortak duruma uyar; kendi açılışı hareket sayılmasın
         iz.durdu = None;
     }
@@ -389,6 +420,20 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
         let Some(a) = oku(&o.ipc) else { continue };
         let simdi = Instant::now();
 
+        // 0) video yüklenirken takılınca herkes bekler; açılınca kaldığı yerden sürer
+        if !o.canli {
+            if !a.mesgul {
+                takilma = None;
+                if bekletiyor {
+                    bekletiyor = false;
+                    oda.bildir("hazir", true, a.konum, medya_no);
+                }
+            } else if !bekletiyor && simdi.duration_since(*takilma.get_or_insert(simdi)) > TAKILMA {
+                bekletiyor = true;
+                oda.bildir("takildi", true, a.konum, medya_no);
+            }
+        }
+
         // 1) buradaki hareket herkese gider
         if let Some(tur) = iz.bak(a, simdi) {
             if tur != "sar" || !o.canli {
@@ -405,8 +450,11 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
         // 2) odadaki yeni durum oynatıcıya uygulanır
         if d.sira > islenen {
             islenen = d.sira;
+            // yalnız gerçek hareket sardırır; katılan, ayrılan ya da yenilenen altyazı değil
+            let mut hareket = false;
             if let Some(e) = d.olay.as_ref().filter(|e| e.sira > son_olay) {
                 son_olay = e.sira;
+                hareket = matches!(e.tur.as_str(), "durdur" | "oynat" | "sar");
                 if e.kisi != oda.kisi && !e.kisi.is_empty() {
                     match e.tur.as_str() {
                         "durdur" => yaz(&format!("{} durdurdu", e.ad)),
@@ -417,6 +465,17 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
                         _ => {}
                     }
                 }
+            }
+            if !d.bekleyen.is_empty() {
+                beklenen = true;
+                let adlar: Vec<&str> = d.bekleyen.iter().filter(|(k, _)| *k != oda.kisi).map(|(_, ad)| ad.as_str()).collect();
+                if adlar.is_empty() {
+                    yaz("Video yükleniyor, herkes seni bekliyor");
+                } else {
+                    yaz(&format!("{} bekleniyor…", adlar.join(", ")));
+                }
+            } else if std::mem::take(&mut beklenen) && d.oynuyor {
+                yaz("Devam ediyor");
             }
             if a.durdu == d.oynuyor {
                 // oynatıcı uymadan devam edilirse eski hâli kullanıcının hareketi sanılır
@@ -429,7 +488,11 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
                 }
                 iz.durdu = Some(!d.oynuyor);
             }
-            let sinir = if d.oynuyor { 1.2 } else { 0.4 };
+            let sinir = match (hareket, d.oynuyor) {
+                (true, true) => 1.2,
+                (true, false) => 0.4,
+                _ => KAYMA,
+            };
             if !o.canli && iz.sarma.is_none() && (a.konum - d.simdi()).abs() > sinir {
                 sar(&komut, &mut iz, d.simdi());
             }
@@ -445,6 +508,14 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
                 }
                 _ => {}
             }
+            // küçük fark sarmadan kapanır
+            if !a.mesgul && iz.sarma.is_none() {
+                let yeni = if d.oynuyor && !a.durdu && !uzak { yetisme_hizi(d.simdi() - a.konum, hiz) } else { 1.0 };
+                if yeni != hiz {
+                    hiz = yeni;
+                    komut(json!(["set_property", "speed", hiz]));
+                }
+            }
         }
 
         // 4) açan kişi: ortak zaman onun oynatıcısını izler, altyazısı paylaşılır
@@ -459,6 +530,10 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
         } else {
             alt.al(oda, o, d.alt_no);
         }
+    }
+    // yetişme hızı film odasız sürerken kalmasın
+    if hiz != 1.0 {
+        komut(json!(["set_property", "speed", 1.0]));
     }
     if oda.bitti() && !oda.acan() && !dur.load(Ordering::Relaxed) {
         yaz("Birlikte izleme bitti, tek başına devam edebilirsin");
@@ -499,13 +574,14 @@ struct Altyazi {
 
 impl Altyazi {
     fn paylas(&mut self, oda: &Oda, o: &Oynatma) {
-        let Some(v) = crate::player::query_values(&o.ipc, &["sid", "current-tracks/sub/external-filename", "sub-delay"]) else { return };
+        let Some(v) = crate::player::query_values(&o.ipc, &["sid", "current-tracks/sub/external-filename", "sub-delay", "sub-speed"]) else { return };
         let acik = v[0].as_ref().is_some_and(|x| x.is_i64());
         let secili = v[1].as_ref().and_then(Value::as_str).map(PathBuf::from);
         // videonun içindeki altyazı tarayıcıya gitmez: yerine indirilenlerin ilki
-        let yol = if acik { secili.or_else(|| o.altyazilar.first().cloned()) } else { None };
+        let yol = if acik { secili.or_else(|| o.altyazilar.lock().ok().and_then(|l| l.first().cloned())) } else { None };
         let kayma = v[2].as_ref().and_then(Value::as_f64).unwrap_or(0.0);
-        let metin = yol.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| kaydir(&t, kayma)).unwrap_or_default();
+        let hiz = v[3].as_ref().and_then(Value::as_f64).unwrap_or(1.0);
+        let metin = yol.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| kaydir(&t, kayma, hiz)).unwrap_or_default();
         if metin.len() > 800_000 || self.giden.as_ref() == Some(&metin) || (self.giden.is_none() && metin.is_empty()) {
             return;
         }
@@ -548,9 +624,9 @@ fn iz_no(ipc: &str, p: &Path) -> Option<i64> {
     })
 }
 
-/// SRT zamanlarını kaydırır (kullanıcının altyazı gecikmesi ayarı).
-fn kaydir(srt: &str, sn: f64) -> String {
-    if sn.abs() < 0.01 {
+/// SRT zamanlarını oynatıcıdaki altyazı gecikmesi ve hızına göre yazar.
+fn kaydir(srt: &str, sn: f64, hiz: f64) -> String {
+    if sn.abs() < 0.01 && (hiz - 1.0).abs() < 1e-5 {
         return srt.to_string();
     }
     let bir = |z: &str| -> Option<String> {
@@ -558,7 +634,7 @@ fn kaydir(srt: &str, sn: f64) -> String {
         let p: Vec<f64> = hms.split(':').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
         let [h, m, s] = p[..] else { return None };
         let ms: f64 = ms.split_whitespace().next()?.parse().ok()?;
-        let t = ((h * 3600.0 + m * 60.0 + s + ms / 1000.0 + sn).max(0.0) * 1000.0).round() as u64;
+        let t = (((h * 3600.0 + m * 60.0 + s + ms / 1000.0) * hiz + sn).max(0.0) * 1000.0).round() as u64;
         Some(format!("{:02}:{:02}:{:02},{:03}", t / 3_600_000, t / 60_000 % 60, t / 1000 % 60, t % 1000))
     };
     srt.lines()
@@ -703,9 +779,21 @@ mod tests {
     #[test]
     fn altyazi_kaydirma() {
         let s = "1\n00:00:01,000 --> 00:00:02,500\nMerhaba\n";
-        assert_eq!(kaydir(s, 1.25), "1\n00:00:02,250 --> 00:00:03,750\nMerhaba");
-        assert_eq!(kaydir(s, -5.0), "1\n00:00:00,000 --> 00:00:00,000\nMerhaba");
-        assert_eq!(kaydir(s, 0.0), s);
+        assert_eq!(kaydir(s, 1.25, 1.0), "1\n00:00:02,250 --> 00:00:03,750\nMerhaba");
+        assert_eq!(kaydir(s, -5.0, 1.0), "1\n00:00:00,000 --> 00:00:00,000\nMerhaba");
+        assert_eq!(kaydir(s, 0.0, 1.0), s);
+        assert_eq!(kaydir(s, 1.0, 2.0), "1\n00:00:03,000 --> 00:00:06,000\nMerhaba");
+    }
+
+    #[test]
+    fn kucuk_fark_hizla_kapanir() {
+        assert_eq!(yetisme_hizi(0.3, 1.0), 1.0);
+        assert_eq!(yetisme_hizi(0.5, 1.0), 1.04);
+        // başlayan düzeltme eşiğin hemen altında bırakılmaz
+        assert_eq!(yetisme_hizi(0.3, 1.04), 1.04);
+        assert_eq!(yetisme_hizi(0.1, 1.04), 1.0);
+        assert_eq!(yetisme_hizi(2.0, 1.0), 1.1);
+        assert_eq!(yetisme_hizi(-2.0, 1.0), 0.9);
     }
 
     #[test]

@@ -202,25 +202,19 @@ pub fn watch(
     emit(Event::Status(format!("Akış linki alınıyor · {filename}")));
     let url = tb.stream_link(id, file.id)?;
 
-    emit(Event::Status("Altyazılar hazırlanıyor…".into()));
-    let mut hint = crate::subs::VideoHint { filename: Some(filename.clone()), ..Default::default() };
-    if let Some((h, size)) = crate::subs::moviehash(&url) {
-        hint.hash = Some(h);
-        hint.size = Some(size);
-    }
-    // "Türkçe (AI)" için İngilizce altyazı her zaman indirilsin
-    let mut langs = cfg.sub_langs.clone();
-    if !langs.iter().any(|l| l == "eng") {
-        langs.push("eng".into());
-    }
-    let (subs, sub_note) = match crate::subs::download(target, &langs, 3, &hint) {
-        Ok(s) if s.is_empty() => (s, "Harici altyazı yok, gömülü altyazılar kullanılabilir".to_string()),
-        Ok(s) => {
-            let n = s.len();
-            (s, format!("{n} altyazı eklendi"))
+    // Altyazılar arka planda iner; oynatıcı onları beklemeden açılır (run_player ekler)
+    let (gonder, gelen) = std::sync::mpsc::channel();
+    {
+        let (url, filename, target) = (url.clone(), filename.clone(), target.clone());
+        let (mut langs, bas) = (cfg.sub_langs.clone(), opts.start.unwrap_or(0.0));
+        // "Türkçe (AI)" için İngilizce altyazı her zaman indirilsin
+        if !langs.iter().any(|l| l == "eng") {
+            langs.push("eng".into());
         }
-        Err(e) => (vec![], format!("Altyazı alınamadı: {e}")),
-    };
+        std::thread::spawn(move || {
+            let _ = gonder.send(altyazi_indir(&url, filename, &target, &langs, bas));
+        });
+    }
 
     let title = match (target.season, target.episode) {
         (Some(s), Some(e)) => format!("{} · S{s:02}E{e:02}", target.title),
@@ -238,15 +232,65 @@ pub fn watch(
         extra.push("--alang=tr,tur,tr-TR".into());
     }
     let auto_ai = cfg.ai_subs && !target.turkish && !crate::backend::token().is_empty();
-    // altyazılar başlangıç yerinde sese oturtulmadan oynatma başlamasın (en çok ~15 sn)
-    if !subs.is_empty() && !crate::backend::token().is_empty() {
-        emit(Event::Status("Altyazı sese göre eşitleniyor…".into()));
-        on_esitle(&url, &hint, &subs, opts.start.unwrap_or(0.0), &cancel);
-        if cancel.load(Ordering::Relaxed) {
-            return Err("İptal edildi".into());
-        }
+    // Oynatma eşitlemeyi beklemez: düzeltme oynarken gelir (start_sub_sync)
+    if cancel.load(Ordering::Relaxed) {
+        return Err("İptal edildi".into());
     }
-    run_player(cfg, &url, &title, &subs, opts, cancel, &emit, sub_note, Some(filename), extra, auto_ai, Some(&hint))
+    // VLC'ye altyazı yalnız açılırken verilebilir
+    let vlc = cfg.player.to_lowercase().contains("vlc");
+    let hazir = if vlc { gelen.recv().ok() } else { None };
+    if vlc {
+        return run_player(cfg, &url, &title, &hazir.map(|g| g.subs).unwrap_or_default(), opts, cancel, &emit, String::new(), Some(filename), extra, false, None);
+    }
+    run_player(cfg, &url, &title, &[], opts, cancel, &emit, "Altyazı yükleniyor…".into(), Some(filename), extra, auto_ai, Some(gelen))
+}
+
+/// Oynatma başladıktan sonra gelen altyazılar
+struct GecAltyazi {
+    hint: crate::subs::VideoHint,
+    subs: Vec<std::path::PathBuf>,
+    note: String,
+}
+
+fn altyazi_indir(url: &str, filename: String, target: &Target, langs: &[String], bas: f64) -> GecAltyazi {
+    let mut hint = crate::subs::VideoHint { filename: Some(filename), ..Default::default() };
+    if let Some((h, size)) = crate::subs::moviehash(url) {
+        hint.hash = Some(h);
+        hint.size = Some(size);
+    }
+    // altyazılar inerken sunucu başlangıç yerini dinlemeye başlasın
+    if let (Some(video), false) = (video_key(&hint), crate::backend::token().is_empty()) {
+        let url = url.to_string();
+        std::thread::spawn(move || {
+            let _ = crate::backend::altyazi_esitle(&url, &video, bas, None, &[]);
+        });
+    }
+    let (subs, note) = match crate::subs::download(target, langs, 3, &hint) {
+        Ok(s) if s.is_empty() => (s, "Harici altyazı yok, gömülü altyazılar kullanılabilir".to_string()),
+        Ok(s) => {
+            let n = s.len();
+            (s, format!("{n} altyazı eklendi"))
+        }
+        Err(e) => (vec![], format!("Altyazı alınamadı: {e}")),
+    };
+    GecAltyazi { hint, subs, note }
+}
+
+/// Altyazıları açık oynatıcıya ekler. İlki seçilir; videonun içindeki, tercih edilen
+/// dildeki altyazı zaten açıksa ya da altyazı ayarlardan kapalıysa seçim değişmez.
+fn altyazi_ekle(ipc: &str, cfg: &Config, subs: &[std::path::PathBuf]) {
+    let v = crate::player::query_values(ipc, &["current-tracks/sub/external", "current-tracks/sub/lang", "current-tracks/sub/title"]).unwrap_or_default();
+    let gomulu = v.first().and_then(|x| x.as_ref()).and_then(|x| x.as_bool()) == Some(false);
+    let dil = v.get(1).and_then(|x| x.as_ref()).and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
+    let tercih = crate::player::slang(&cfg.sub_langs[..cfg.sub_langs.len().min(1)]);
+    // yalnız tabela/yabancı replik taşıyan iz tam altyazının yerini tutmaz
+    let ad = v.get(2).and_then(|x| x.as_ref()).and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
+    let eksik = ["forced", "sign", "song", "zorunlu"].iter().any(|e| ad.contains(e));
+    let uygun = gomulu && !eksik && !dil.is_empty() && tercih.split(',').any(|t| dil == t || dil.starts_with(&format!("{t}-")));
+    for (i, p) in subs.iter().enumerate() {
+        let sec = if i == 0 && cfg.sub_auto && !uygun { "select" } else { "auto" };
+        crate::player::command(ipc, serde_json::json!(["sub-add", p.display().to_string(), sec]));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,11 +302,11 @@ fn run_player(
     opts: PlayOptions,
     cancel: Arc<AtomicBool>,
     emit: &impl Fn(Event),
-    note: String,
+    mut note: String,
     filename: Option<String>,
     extra: Vec<String>,
     auto_ai: bool,
-    hint: Option<&crate::subs::VideoHint>,
+    mut gec: Option<std::sync::mpsc::Receiver<GecAltyazi>>,
 ) -> Result<Outcome, String> {
     emit(Event::Status("Oynatıcı açılıyor…".into()));
     let req = crate::player::PlayRequest {
@@ -277,6 +321,8 @@ fn run_player(
             .into_iter()
             .chain(extra)
             .chain(opts.canli.then(|| "--script-opts-append=torbank-canli=1".to_string()))
+            // odada takılınca herkes bekler: biraz dolmadan başlayıp yeniden takılmasın
+            .chain((opts.oda.is_some() && !opts.canli).then(|| "--cache-pause-wait=3".to_string()))
             .collect(),
     };
     let mut run = match crate::player::play(&cfg.player, &req) {
@@ -300,16 +346,11 @@ fn run_player(
         ipc: run.ipc.clone(),
         embedded: req.wid.is_some(),
     });
-    if let (true, Some(ipc)) = (auto_ai, &run.ipc) {
-        start_ai_translation(cfg.backend(), ipc.clone(), subs.to_vec(), title.to_string(), opts.start.unwrap_or(0.0), true);
-    }
-    // altyazıları sunucuda sese göre (parça parça) eşitlet; oynatma bitince durur
+    let mut subs = subs.to_vec();
+    let ortak_subs = Arc::new(std::sync::Mutex::new(subs.clone()));
+    let mut hint: Option<crate::subs::VideoHint> = None;
+    let mut gelen: Option<GecAltyazi> = None;
     let esitleme_dur = Arc::new(AtomicBool::new(false));
-    if let (Some(ipc), Some(hint)) = (&run.ipc, hint) {
-        if !subs.is_empty() && !crate::backend::token().is_empty() {
-            start_sub_sync(ipc.clone(), url.to_string(), hint, subs.to_vec(), opts.start.unwrap_or(0.0), esitleme_dur.clone());
-        }
-    }
 
     let oda_dur = Arc::new(AtomicBool::new(false));
     let oda_is = match (&opts.oda, &run.ipc) {
@@ -320,7 +361,7 @@ fn run_player(
                 url: url.to_string(),
                 ses: opts.ses.clone(),
                 canli: opts.canli,
-                altyazilar: subs.to_vec(),
+                altyazilar: ortak_subs.clone(),
                 medya_no: opts.medya_no,
             };
             let (oda, dur) = (oda.clone(), oda_dur.clone());
@@ -353,6 +394,38 @@ fn run_player(
             Ok(None) => {}
         }
         if let Some(ipc) = &run.ipc {
+            if let Some(rx) = &gec {
+                match rx.try_recv() {
+                    Ok(g) => {
+                        gelen = Some(g);
+                        gec = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => gec = None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            // video açılmadan altyazı eklenemez
+            let acildi = gelen.is_some() && crate::player::query(ipc, &["duration"]).is_some_and(|v| v[0].is_some());
+            if let Some(g) = gelen.take_if(|_| acildi) {
+                let bas = pos.or(opts.start).unwrap_or(0.0);
+                note = g.note;
+                subs = g.subs;
+                altyazi_ekle(ipc, cfg, &subs);
+                if let Ok(mut o) = ortak_subs.lock() {
+                    *o = subs.clone();
+                }
+                // önce eşitleme: dosyaların sunucudan gelen hâlini okumalı
+                if !subs.is_empty() && !crate::backend::token().is_empty() {
+                    start_sub_sync(ipc.clone(), url.to_string(), &g.hint, subs.clone(), opts.start.unwrap_or(0.0), esitleme_dur.clone());
+                }
+                if auto_ai {
+                    start_ai_translation(cfg.backend(), ipc.clone(), subs.clone(), title.to_string(), bas, true);
+                }
+                if subs.is_empty() && cfg.sub_auto {
+                    crate::player::command(ipc, serde_json::json!(["show-text", note, 3000]));
+                }
+                hint = Some(g.hint);
+            }
             if let (Some(b), Some(cur), false) = (&opts.bolumler, opts.bolum, bolum_verildi) {
                 let hazir = b.lock().ok().and_then(|g| g.clone());
                 if let Some(list) = hazir.filter(|l| l.len() > 1) {
@@ -394,7 +467,8 @@ fn run_player(
                         crate::player::command(ipc, serde_json::json!(["quit"]));
                     }
                 }
-                if v[1].map(|x| x > 0.5).unwrap_or(false) {
+                // altyazılar hâlâ iniyorsa istek onlar gelince işlenir
+                if v[1].map(|x| x > 0.5).unwrap_or(false) && gec.is_none() && gelen.is_none() {
                     crate::player::command(ipc, serde_json::json!(["set_property", "user-data/torbank/ai", 0]));
                     start_ai_translation(cfg.backend(), ipc.clone(), subs.to_vec(), title.to_string(), pos.unwrap_or(0.0), false);
                 }
@@ -459,7 +533,7 @@ fn run_player(
     if let Some((sc, sp)) = gorunum {
         emit(Event::SubLook(sc as f32, (100.0 - sp).clamp(0.0, crate::config::SUB_POS_MAX as f64) as u8));
     }
-    if let (Some((delay, file)), Some(hint)) = (el_kayma, hint) {
+    if let (Some((delay, file)), Some(hint)) = (el_kayma, &hint) {
         report_sub_delay(hint, &file, delay);
     }
     Ok(Outcome {
@@ -518,65 +592,43 @@ fn sub_lang(path: &std::path::Path) -> String {
     p.len().checked_sub(4).and_then(|i| p.get(i)).map(|s| s.to_string()).unwrap_or_default()
 }
 
-/// Sunucunun verdiği (eşitlenmemiş) altyazı metinleri: kimlikler ve kalıcı
-/// düzeltmeler bunlara göre. on_esitle dosyayı değiştirmeden önce buraya koyar.
-static ORIJINAL: std::sync::Mutex<Vec<(std::path::PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
-
-fn orijinal_metin(p: &std::path::Path) -> Option<String> {
-    let o = ORIJINAL.lock().ok()?;
-    o.iter().find(|(x, _)| x == p).map(|(_, t)| t.clone())
+/// Yapay zekâ çevirisinin dosyası: İngilizcesinin yanında durur
+fn ceviri_yolu(kaynak: &std::path::Path) -> std::path::PathBuf {
+    kaynak.with_extension("tr-ai.srt")
 }
 
-/// Oynatmadan önce: sunucu başlangıç yerinin çevresini dinleyip oradaki kaymayı
-/// bulana kadar (ya da ~15 sn) bekler, düzeltilmiş metni dosyaya yazar.
-fn on_esitle(stream: &str, hint: &crate::subs::VideoHint, subs: &[std::path::PathBuf], start: f64, cancel: &AtomicBool) {
-    let Some(video) = video_key(hint) else { return };
-    let ilk: Vec<(std::path::PathBuf, String, String)> = subs
+/// Çeviri dosyasını çeviri de eşitleme de yazar; ikisi aynı anda yazmasın.
+static CEVIRI_KILIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// mpv'deki harici altyazı izleri: (iz no, dosya adı)
+fn harici_izler(ipc: &str) -> Vec<(i64, String)> {
+    crate::player::query_values(ipc, &["track-list"])
+        .and_then(|mut x| x.remove(0))
+        .and_then(|l| l.as_array().cloned())
+        .unwrap_or_default()
         .iter()
-        .filter(|p| !p.to_string_lossy().contains("tr-ai"))
-        .filter_map(|p| Some((p.clone(), sub_id(p)?, std::fs::read_to_string(p).ok()?)))
-        .collect();
-    if ilk.is_empty() {
-        return;
-    }
-    if let Ok(mut o) = ORIJINAL.lock() {
-        o.retain(|(p, _)| !ilk.iter().any(|(x, _, _)| x == p));
-        o.extend(ilk.iter().map(|(p, _, t)| (p.clone(), t.clone())));
-        let fazla = o.len().saturating_sub(60);
-        o.drain(..fazla).for_each(drop);
-    }
-    let gonder: Vec<(String, String)> = ilk.iter().map(|(_, k, t)| (k.clone(), t.clone())).collect();
-    let son = Instant::now() + Duration::from_secs(15);
-    loop {
-        let Ok(v) = crate::backend::altyazi_esitle(stream, &video, start, &gonder) else { return };
-        for s in v.get("sonuclar").and_then(|x| x.as_array()).into_iter().flatten() {
-            let (Some(k), Some(yeni)) = (s.get("sub").and_then(|x| x.as_str()), s.get("srt").and_then(|x| x.as_str())) else {
-                continue;
-            };
-            if let Some((path, _, _)) = ilk.iter().find(|(_, kk, _)| kk == k) {
-                let _ = std::fs::write(path, yeni.as_bytes());
-            }
-        }
-        // eski sunucu "hazir" bilmez: beklemeden başla
-        if v.get("hazir").and_then(|x| x.as_bool()).unwrap_or(true) || Instant::now() >= son {
-            return;
-        }
-        for _ in 0..8 {
-            if cancel.load(Ordering::Relaxed) || Instant::now() >= son {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
-    }
+        .filter(|t| t.get("type").and_then(|x| x.as_str()) == Some("sub"))
+        .filter_map(|t| {
+            let ext = t.get("external-filename").and_then(|x| x.as_str())?;
+            let ad = std::path::Path::new(ext).file_name()?.to_string_lossy().to_string();
+            Some((t.get("id").and_then(|x| x.as_i64())?, ad))
+        })
+        .collect()
+}
+
+fn iz_bul(izler: &[(i64, String)], p: &std::path::Path) -> Option<i64> {
+    let ad = p.file_name()?.to_string_lossy().to_string();
+    izler.iter().find(|(_, a)| *a == ad).map(|(i, _)| *i)
 }
 
 /// Sunucu videonun sesini arka planda baştan sona dinleyip altyazıları parça parça
 /// (reklam arası/kesim farkları dahil) oturtur. Sonuç geldikçe dosya yenilenir ve
 /// mpv'de yeniden yüklenir; seçili altyazı bu videoya ait değilse aynı dilde
 /// uyan başka altyazıya geçilir. Elle kaydırılmış altyazıya dokunulmaz.
+///
+/// Sunucu çalışırken mpv içindeki yerel eşitleme (torbank-sync.lua) bu altyazılara
+/// karışmaz: ikisi birden düzeltirse doğru altyazı ikinci kez kayar. Sunucuya
+/// ulaşılamazsa iş yerel eşitlemeye kalır.
 fn start_sub_sync(
     ipc: String,
     stream: String,
@@ -586,29 +638,37 @@ fn start_sub_sync(
     stop: Arc<AtomicBool>,
 ) {
     let Some(video) = video_key(hint) else { return };
-    // sunucunun verdiği metinler (kimlik bunlara göre; on_esitle değiştirdiyse orijinali)
+    // sunucunun verdiği metinler (kimlik bunlara göre)
     let ilk: Vec<(std::path::PathBuf, String, String)> = subs
         .iter()
         .filter(|p| !p.to_string_lossy().contains("tr-ai"))
-        .filter_map(|p| {
-            let metin = orijinal_metin(p).or_else(|| std::fs::read_to_string(p).ok())?;
-            Some((p.clone(), sub_id(p)?, metin))
-        })
+        .filter_map(|p| Some((p.clone(), sub_id(p)?, std::fs::read_to_string(p).ok()?)))
         .collect();
     if ilk.is_empty() {
         return;
     }
     std::thread::spawn(move || {
         let cmd = |v: serde_json::Value| crate::player::command(&ipc, v);
+        // yerel eşitlemeye: bu dosyalar için "bekle" / "birak" / "sunucu"
+        let yerel = |ne: &str| {
+            for (p, _, _) in &ilk {
+                for p in [p.clone(), ceviri_yolu(p)] {
+                    cmd(serde_json::json!(["script-message", "torbank-autosync", ne, p.display().to_string()]));
+                }
+            }
+        };
         let gonder: Vec<(String, String)> = ilk.iter().map(|(_, k, t)| (k.clone(), t.clone())).collect();
-        // dosyada şu an olan metin (on_esitle düzeltmiş olabilir)
-        let mut simdiki: std::collections::HashMap<String, String> = ilk
-            .iter()
-            .map(|(p, k, t)| (k.clone(), std::fs::read_to_string(p).unwrap_or_else(|_| t.clone())))
-            .collect();
+        // başlangıç yeri oturana kadar yalnız her dilin ilk altyazısı sorulur (küçük istek, çabuk yanıt)
+        let mut diller = std::collections::HashSet::new();
+        let az: Vec<(String, String)> =
+            ilk.iter().filter(|(p, _, _)| diller.insert(sub_lang(p))).map(|(_, k, t)| (k.clone(), t.clone())).collect();
+        // dosyada şu an olan metin
+        let mut simdiki: std::collections::HashMap<String, String> = ilk.iter().map(|(_, k, t)| (k.clone(), t.clone())).collect();
         let mut uymuyor: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
         let mut hata = 0;
-        let mut bekle = Duration::from_secs(3);
+        let basladi = Instant::now();
+        let mut hazir = false;
+        let mut bekle = Duration::from_millis(500);
         loop {
             let t0 = Instant::now();
             while t0.elapsed() < bekle {
@@ -617,14 +677,22 @@ fn start_sub_sync(
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
-            let v = match crate::backend::altyazi_esitle(&stream, &video, start, &gonder) {
+            if hata == 0 {
+                yerel("bekle");
+            }
+            let konum = crate::player::query(&ipc, &["time-pos"]).and_then(|x| x[0]);
+            let hepsi = hazir || az.len() == gonder.len();
+            let v = match crate::backend::altyazi_esitle(&stream, &video, start, konum, if hepsi { &gonder } else { &az }) {
                 Ok(v) => v,
                 Err(_) => {
                     hata += 1;
+                    if hata == 3 {
+                        yerel("birak");
+                    }
                     if hata >= 8 {
                         return;
                     }
-                    bekle = Duration::from_secs(20);
+                    bekle = Duration::from_secs(if hata < 3 { 5 } else { 20 });
                     continue;
                 }
             };
@@ -632,23 +700,7 @@ fn start_sub_sync(
                 return;
             }
             hata = 0;
-            // mpv'deki harici altyazı izleri: (iz no, dosya adı)
-            let izler: Vec<(i64, String)> = crate::player::query_values(&ipc, &["track-list"])
-                .and_then(|mut x| x.remove(0))
-                .and_then(|l| l.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter(|t| t.get("type").and_then(|x| x.as_str()) == Some("sub"))
-                .filter_map(|t| {
-                    let ext = t.get("external-filename").and_then(|x| x.as_str())?;
-                    let ad = std::path::Path::new(ext).file_name()?.to_string_lossy().to_string();
-                    Some((t.get("id").and_then(|x| x.as_i64())?, ad))
-                })
-                .collect();
-            let iz_no = |p: &std::path::Path| -> Option<i64> {
-                let ad = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                izler.iter().find(|(_, a)| *a == ad).map(|(i, _)| *i)
-            };
+            let izler = harici_izler(&ipc);
             let sid = crate::player::query(&ipc, &["sid"]).and_then(|x| x[0]).map(|x| x as i64);
             let elle = crate::player::query(&ipc, &["user-data/torbank/el_kayma"]).and_then(|x| x[0]).unwrap_or(0.0) > 0.5;
             for s in v.get("sonuclar").and_then(|x| x.as_array()).into_iter().flatten() {
@@ -663,38 +715,60 @@ fn start_sub_sync(
                 if simdiki.get(k).map(|t| t == yeni).unwrap_or(false) {
                     continue;
                 }
-                let id = iz_no(path);
-                if elle && id.is_some() && id == sid {
+                let id = iz_bul(&izler, path);
+                let ceviri = ceviri_yolu(path);
+                let ceviri_id = iz_bul(&izler, &ceviri);
+                if elle && sid.is_some() && (id == sid || ceviri_id == sid) {
                     continue; // kullanıcı bu altyazıyı elle ayarladı
                 }
+                let kilit = CEVIRI_KILIT.lock();
                 if std::fs::write(path, yeni.as_bytes()).is_err() {
                     continue;
                 }
                 simdiki.insert(k.to_string(), yeni.to_string());
-                if let Some(id) = id {
-                    cmd(serde_json::json!(["sub-reload", id]));
-                    // mpv içindeki yerel eşitleme bu altyazıya artık karışmasın
-                    cmd(serde_json::json!(["script-message", "torbank-autosync", "sunucu", path.display().to_string()]));
+                // bu altyazıdan yapılan çeviri de aynı zamanlamayı alır
+                let cevrildi = ceviri_id.is_some()
+                    && std::fs::read_to_string(&ceviri)
+                        .ok()
+                        .and_then(|c| crate::subs::zamani_aktar(yeni, &c))
+                        .is_some_and(|c| std::fs::write(&ceviri, c.as_bytes()).is_ok());
+                drop(kilit);
+                for (id, p) in [(id, path), (ceviri_id.filter(|_| cevrildi), &ceviri)] {
+                    if let Some(id) = id {
+                        cmd(serde_json::json!(["sub-reload", id]));
+                        cmd(serde_json::json!(["script-message", "torbank-autosync", "sunucu", p.display().to_string()]));
+                    }
                 }
             }
             // seçili altyazı bu videoya ait değilse aynı dilde uyan başkasına geç
-            let secili = ilk.iter().map(|(p, _, _)| p).find(|p| sid.is_some() && iz_no(p) == sid);
+            let secili = ilk.iter().map(|(p, _, _)| p).find(|p| sid.is_some() && iz_bul(&izler, p) == sid);
             if let Some(sec) = secili.filter(|p| uymuyor.contains(*p)) {
                 let dil = sub_lang(sec);
                 let yerine = ilk
                     .iter()
                     .map(|(p, _, _)| p)
                     .find(|p| *p != sec && sub_lang(p) == dil && !uymuyor.contains(*p))
-                    .and_then(|p| iz_no(p));
+                    .and_then(|p| iz_bul(&izler, p));
                 if let Some(id) = yerine {
                     cmd(serde_json::json!(["set_property", "sid", id]));
                     cmd(serde_json::json!(["show-text", "Altyazı bu videoya uymuyordu, başka altyazı açıldı", 4000]));
                 }
             }
-            if v.get("durum").and_then(|x| x.as_str()) != Some("dinleniyor") {
-                return;
+            match v.get("durum").and_then(|x| x.as_str()) {
+                Some("dinleniyor") => {}
+                Some("tamam") if hepsi => return yerel("sunucu"),
+                Some("tamam") => {}
+                // sunucu sesi okuyamadı
+                _ => return yerel("birak"),
             }
-            bekle = Duration::from_secs(12);
+            let once = hazir;
+            hazir = hazir || v.get("hazir").and_then(|x| x.as_bool()).unwrap_or(true) || basladi.elapsed() > Duration::from_secs(30);
+            bekle = match (hazir, once) {
+                (false, _) => Duration::from_millis(1500),
+                (true, false) => Duration::from_millis(500), // yedek altyazılar hemen sorulsun
+                _ if basladi.elapsed() < Duration::from_secs(60) => Duration::from_secs(4),
+                _ => Duration::from_secs(12),
+            };
         }
     });
 }
@@ -730,7 +804,7 @@ fn start_ai_translation(backend: String, ipc: String, subs: Vec<std::path::PathB
             return;
         };
         state("working");
-        let out = src.with_extension("tr-ai.srt");
+        let out = ceviri_yolu(src);
         let path = out.display().to_string();
         let track: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
         // Bu dosyadan eklenmiş altyazı izinin kimliği (sub-add'in bitmesini bekleyerek)
@@ -752,8 +826,13 @@ fn start_ai_translation(backend: String, ipc: String, subs: Vec<std::path::PathB
             None
         };
         let res = crate::subs::translate_progressive(&backend, &text, &title, from, |srt, done| {
-            if std::fs::write(&out, srt.as_bytes()).is_err() {
-                return;
+            {
+                // İngilizcesi bu arada sese oturtulduysa çeviri de onun zamanlamasını alır
+                let _kilit = CEVIRI_KILIT.lock();
+                let srt = std::fs::read_to_string(src).ok().and_then(|k| crate::subs::zamani_aktar(&k, &srt)).unwrap_or(srt);
+                if std::fs::write(&out, srt.as_bytes()).is_err() {
+                    return;
+                }
             }
             let mut t = track.lock().unwrap();
             match *t {
@@ -839,6 +918,11 @@ pub fn misafir(cfg: &Config, oda: &Arc<Oda>, wid: Option<i64>, cancel: Arc<Atomi
             std::thread::sleep(Duration::from_millis(250));
             continue;
         };
+        // buradayken yeni bir şey açıldıysa herkes bu oynatıcıyı bekler; süren filme
+        // sonradan katılan kimseyi durdurmaz
+        if (bekliyor || izlenen >= 0) && !m.canli {
+            oda.yukleniyor(d.medya_no);
+        }
         bekliyor = false;
         izlenen = d.medya_no;
         emit(Event::Baslik(d.baslik.clone()));
@@ -998,6 +1082,51 @@ mod tests {
         ];
         let t = Target { season: Some(1), episode: Some(5), kitsu: Some(("1".into(), 5)), ..Default::default() };
         assert_eq!(pick_file(&files, &t, None).unwrap().id, 1);
+    }
+}
+
+#[cfg(test)]
+mod gec_altyazi_tests {
+    use super::*;
+
+    /// Elle çalıştırılır: mpv ve ekran gerekir. TORBANK_TEST_VIDEO=<video> TORBANK_TEST_SUB=<srt>
+    /// Altyazı 4 sn sonra "iner": oynatıcı o arada açılmış olmalı, sonra altyazı eklenip seçilmeli.
+    #[test]
+    #[ignore]
+    fn altyazi_oynarken_eklenir() {
+        let video = std::env::var("TORBANK_TEST_VIDEO").expect("TORBANK_TEST_VIDEO");
+        let sub = std::path::PathBuf::from(std::env::var("TORBANK_TEST_SUB").expect("TORBANK_TEST_SUB"));
+        let (gonder, gelen) = std::sync::mpsc::channel();
+        let (ipc_gonder, ipc_al) = std::sync::mpsc::channel();
+        let ipc_gonder = std::sync::Mutex::new(ipc_gonder);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dur = cancel.clone();
+        let is = std::thread::spawn(move || {
+            let emit = |e| {
+                if let Event::Playing { ipc, .. } = e {
+                    ipc_gonder.lock().unwrap().send(ipc.unwrap()).unwrap();
+                }
+            };
+            let extra = vec!["--mute=yes".to_string()];
+            run_player(&Config::default(), &video, "Deneme", &[], PlayOptions::default(), dur, &emit, String::new(), None, extra, false, Some(gelen))
+        });
+        let ipc = ipc_al.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+        let konum = crate::player::query(&ipc, &["time-pos"]).unwrap()[0].expect("oynatma altyazıyı bekledi");
+        assert!(konum > 0.5, "{konum}");
+        gonder.send(GecAltyazi { hint: Default::default(), subs: vec![sub.clone()], note: "1 altyazı eklendi".into() }).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        let v = crate::player::query_values(&ipc, &["sid", "track-list"]).unwrap();
+        let izler = v[1].clone().unwrap();
+        println!("konum {konum:.1}, sid {:?}", v[0]);
+        let secili = izler.as_array().unwrap().iter().find(|t| t["type"] == "sub" && t["selected"] == true).expect("altyazı seçilmedi");
+        println!("{secili}");
+        let turkce_gomulu = std::env::var("TORBANK_TEST_GOMULU").is_ok();
+        assert_eq!(secili["external"] == true, !turkce_gomulu);
+        assert_ne!(secili["title"], "Forced");
+        assert!(izler.as_array().unwrap().iter().any(|t| t["external"] == true));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(is.join().unwrap().unwrap().note, "1 altyazı eklendi");
     }
 }
 

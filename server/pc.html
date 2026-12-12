@@ -924,11 +924,11 @@ function oynatHazir(s, zorla) {
   v.src = s.url;
   v.load();
   kontrolGoster();
-  // video, ses dili denetlenene ve altyazı sese oturtulana kadar (en çok 20 sn) başlamaz
-  iz.bek = { meta: false, alt: iz.altKopya === s.kaynak.hash, bas: false };
+  // video, ses dili denetlenene kadar (en çok 20 sn) başlamaz
+  iz.bek = { meta: false, bas: false };
   clearTimeout(iz.bekZaman);
-  iz.bekZaman = setTimeout(function () { if (iz && iz.bek) { iz.bek.alt = true; iz.bek.meta = true; baslamaDene(); } }, 20000);
-  if (iz.altKopya !== s.kaynak.hash) { iz.altKopya = s.kaynak.hash; iz.altyazilar = []; iz.altSecim = -1; iz.gecikme = 0; altyazilariAl(); }
+  iz.bekZaman = setTimeout(function () { if (iz && iz.bek) { iz.bek.meta = true; baslamaDene(); } }, 20000);
+  if (iz.altKopya !== s.kaynak.hash) { iz.altKopya = s.kaynak.hash; iz.altyazilar = []; iz.altSecim = -1; iz.altElle = false; iz.gecikme = 0; altyazilariAl(); }
   bolumDugmesi();
 }
 
@@ -953,12 +953,10 @@ v.addEventListener('loadedmetadata', function () {
   if (iz.o.baslangic > 5 && !iz.basa) { iz.basa = true; v.currentTime = Math.max(0, iz.o.baslangic - 5); }
   if (iz.bek) { iz.bek.meta = true; baslamaDene(); }
 });
-function altHazir() { if (iz && iz.bek && !iz.bek.alt) { iz.bek.alt = true; baslamaDene(); } }
 function baslamaDene() {
   var b = iz && iz.bek;
   if (!b || b.bas) return;
   if (!b.meta) return;
-  if (!b.alt) { bildir('Altyazı sese oturtuluyor…', 60000); return; }
   b.bas = true;
   clearTimeout(iz.bekZaman);
   bildirGizle();
@@ -976,7 +974,6 @@ v.addEventListener('error', function () {
 v.addEventListener('ended', function () { kaydet(true); if (iz && iz.sonrakiBolum) sonrakiGeriSayim(); });
 v.addEventListener('timeupdate', function () {
   if (!iz) return;
-  altyaziCiz();
   cubukCiz();
   if (Date.now() - iz.sonKayit > 20000) kaydet(false);
   // dizide son 40 saniyede "Sonraki bölüm"
@@ -1164,6 +1161,8 @@ function altyazilariAl() {
     if (!iz || iz.no !== no) return;
     var ad = dosyaAdi.toLowerCase();
     iz.video = fh ? 'h:' + fh.hash : 'f:' + ad.slice(0, 200);
+    // altyazılar inerken sunucu sesi dinlemeye başlasın
+    istek('POST', '/api/altyazi/esitle2', { url: s.url, video: iz.video, baslangic: o.baslangic || 0, diller: ['tur', 'eng'], altyazilar: [] }, 30000).catch(function () {});
     return cekirdek('altyazi/indir', { target: o.hedef, langs: ['tur', 'eng'], per_lang: 2, hint: { hash: fh ? fh.hash : null, size: fh ? fh.boyut : null, filename: dosyaAdi } }, 70000);
   }).then(function (l) {
     if (!iz || iz.no !== no || !l) return;
@@ -1182,8 +1181,8 @@ function altyazilariAl() {
     altDugmesi();
     if (!tur && eng && !turkceSes) yapayZekaCevir(eng, no);
     else if (!tur && !eng && !turkceSes) bildir('Bu içerik için altyazı bulunamadı', 4000);
-    if (!esitlemeDongusu(gecerli)) altHazir();
-  }, function () { if (gecerli()) { altHazir(); bildir('Altyazılar alınamadı', 3000); } });
+    esitlemeDongusu(gecerli);
+  }, function () { if (gecerli()) { bildir('Altyazılar alınamadı', 3000); } });
 }
 function altBul(dil) {
   for (var i = 0; i < iz.altyazilar.length; i++) { var a = iz.altyazilar[i]; if (a.dil === dil && !a.uymuyor && !a.yapay) return a; }
@@ -1200,8 +1199,10 @@ function yapayZekaCevir(kaynak, no) {
     var tr = { ad: 'Türkçe (yapay zekâ)', dil: 'tur', yapay: true, kaynak: kaynak, l: srtOku(r.srt) };
     // çeviri satır sayısını korur: İngilizce sesle eşitlendiyse aynı zamanlamayı al
     if (kaynak.esitli) zamaniAktar(kaynak, tr);
+    var eski = iz.altyazilar[iz.altSecim];
     iz.altyazilar.unshift(tr);
-    if (iz.altSecim >= 0) iz.altSecim = 0;
+    // videonun içindeki Türkçe açıldıysa o kalsın
+    if (eski) iz.altSecim = eski.gomulu ? iz.altyazilar.indexOf(eski) : 0;
     altDugmesi();
     bildir('Türkçe altyazı hazır', 3000);
   }, function (e) { if (iz && iz.no === no) { iz.altCeviriyor = false; altDugmesi(); bildir('Türkçe çeviri yapılamadı: ' + e.message, 5000); } });
@@ -1212,19 +1213,23 @@ function zamaniAktar(kaynak, hedef) {
   for (var i = 0; i < b.length; i++) { b[i][0] = a[i][0]; b[i][1] = a[i][1]; }
 }
 
-// Sunucu sesi dinleyip altyazıları oturtur; bitene kadar arada bir sorulur.
+// Sunucu sesi dinleyip altyazıları oturtur; bitene kadar arada bir sorulur. Oynatma
+// bunu beklemez: düzeltme geldikçe ekrandaki altyazı yerine oturur.
 function esitlemeDongusu(gecerli) {
   // önce seçili altyazı, sonra aynı dildeki yedekler
   var secili = iz.altyazilar[iz.altSecim];
   var liste = iz.altyazilar.filter(function (a) { return a.kimlik && !a.yapay; });
   liste.sort(function (a, b) { return (b === secili) - (a === secili); });
   liste = liste.slice(0, 12);
-  if (!liste.length || !iz.video) return false;
-  var govde = { url: iz.s.url, video: iz.video, baslangic: iz.o.baslangic || 0, diller: ['tur', 'eng'],
+  if (!iz.video) return;
+  var govde = { url: iz.s.url, video: iz.video, baslangic: iz.o.baslangic || 0, diller: ['tur', 'eng'], gomulu: true,
     altyazilar: liste.map(function (a) { return { sub: a.kimlik, srt: a.ham }; }) };
-  var hata = 0, ilk = Date.now();
+  var hata = 0, ilk = Date.now(), tumu = govde.altyazilar, hazirOldu = false;
   (function sor() {
     if (!gecerli()) return;
+    // başlangıç yeri oturana kadar yalnız seçili altyazı sorulur (küçük istek, çabuk yanıt)
+    govde.altyazilar = hazirOldu ? tumu : tumu.slice(0, 1);
+    govde.konum = Math.round(v.currentTime || govde.baslangic);
     istek('POST', '/api/altyazi/esitle2', govde, 90000).then(function (r) {
       if (!gecerli() || !r) return;
       (r.sonuclar || []).forEach(function (x) {
@@ -1239,16 +1244,26 @@ function esitlemeDongusu(gecerli) {
         });
       });
       uymayaniDegistir();
+      if (r.gomulu && r.gomulu.srt) gomuluEkle(r.gomulu);
       sonAlt = null;
-      // başlangıç yerinin kayması bulundu (ya da 15 sn geçti): oynatma başlayabilir
-      if (r.hazir !== false || Date.now() - ilk > 15000) altHazir();
-      if (r.durum !== 'dinleniyor') { altHazir(); return; }
-      // oynatma başlamadan 2 sn'de bir, ilk dakika 4 sn'de bir, sonra 12 sn'de bir
-      var gecen = Date.now() - ilk;
-      setTimeout(sor, iz.bek && !iz.bek.alt ? 2000 : gecen < 60000 ? 4000 : 12000);
-    }, function () { altHazir(); if (++hata < 6) setTimeout(sor, 15000); });
+      var once = hazirOldu, gecen = Date.now() - ilk;
+      hazirOldu = hazirOldu || r.hazir !== false || gecen > 30000;
+      // ses bittiyse dur (yedek altyazılar da bir kez sorulduktan sonra)
+      if (r.durum !== 'dinleniyor' && (once || tumu.length < 2)) return;
+      setTimeout(sor, !hazirOldu ? 1500 : !once ? 500 : gecen < 60000 ? 4000 : 12000);
+    }, function () { if (++hata < 6) setTimeout(sor, 15000); });
   })();
-  return true;
+}
+// Videonun içindeki Türkçe altyazı: tarayıcı kendisi okuyamaz, sunucu dinlerken çıkarır.
+// Bu kopyaya göre zamanlanmıştır. Tamamı gelince ya da başka Türkçe yoksa hemen açılır.
+function gomuluEkle(g) {
+  var t = null, secili = iz.altyazilar[iz.altSecim];
+  iz.altyazilar.forEach(function (a) { if (a.gomulu) t = a; });
+  if (!t) { t = { ad: 'Türkçe (videodan)', dil: 'tur', gomulu: true, kimlik: null, l: [] }; iz.altyazilar.push(t); }
+  t.l = srtOku(g.srt);
+  var turkceSes = iz.origDil && iz.origDil[0] === 'tur';
+  if (iz.altElle || turkceSes || secili === t) return;
+  if (g.tam || !secili || secili.dil !== 'tur' || secili.yapay) { iz.altSecim = iz.altyazilar.indexOf(t); altDugmesi(); }
 }
 function uymayaniDegistir() {
   var a = iz.altSecim >= 0 && iz.altyazilar[iz.altSecim];
@@ -1268,11 +1283,14 @@ function altyaziDegis() {
   if (!iz) return;
   var n = iz.altyazilar.length;
   iz.altSecim = iz.altSecim + 1 >= n ? -1 : iz.altSecim + 1;
+  iz.altElle = true;
   altDugmesi();
   var a = iz.altSecim >= 0 && iz.altyazilar[iz.altSecim];
   bildir('Altyazı: ' + (a ? a.ad : 'Kapalı'), 2000);
 }
 var sonAlt = null;
+// timeupdate saniyede ~4 kez gelir, altyazı çeyrek saniye geç çizilirdi
+setInterval(function () { if (iz && simdiki === 'oynat') altyaziCiz(); }, 80);
 function altyaziCiz() {
   var a = iz.altSecim >= 0 && iz.altyazilar[iz.altSecim];
   var m = '';

@@ -5,6 +5,10 @@ kalmaz. TV yayınından alınan altyazıda reklam araları farklı yerdedir; her
 aradan sonra kayma birkaç saniye değişir (ör. +1,5 → −1,7 → −3,5 → −9 sn).
 Tek bir kaydırma bunu düzeltemez.
 
+Videonun içinde metin altyazı varsa (tam diyalog izi) konuşma çizelgesi yerine onun
+satırları örnek alınır: o kopyaya göre zamanlanmıştır, sesten daha kesindir. Ses
+okunurken aynı ffmpeg ile çıkarılır; dosya ikinci kez okunmaz. Uygun iz yoksa:
+
 Nasıl:
 1. Ses: akış adresinden ffmpeg ile ses izi baştan sona (izleyicinin
    bulunduğu yerden başlayarak) okunur; çok kanallıda yalnız orta kanal
@@ -29,6 +33,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -53,12 +58,20 @@ EN_AZ_PENCERE = 3
 
 # ------------------------------------------------------------------ altyazı
 
+def _zaman_oku(m: re.Match) -> tuple[float, float]:
+    """Zaman satırının başlangıç ve bitişi (sn). Kesir metin olarak okunur: ",040" 40 ms'dir."""
+    g = m.groups()
+
+    def sn(s, dk, sa, kesir):
+        return int(s) * 3600 + int(dk) * 60 + int(sa) + int(kesir.ljust(3, "0")) / 1000
+
+    return sn(*g[:4]), sn(*g[4:])
+
+
 def araliklar(srt: str) -> list[tuple[float, float]]:
     out = []
     for m in _ZAMAN.finditer(srt):
-        g = [int(x) for x in m.groups()]
-        a = g[0] * 3600 + g[1] * 60 + g[2] + int(str(g[3]).ljust(3, "0")[:3]) / 1000
-        b = g[4] * 3600 + g[5] * 60 + g[6] + int(str(g[7]).ljust(3, "0")[:3]) / 1000
+        a, b = _zaman_oku(m)
         if b > a:
             out.append((a, b))
     return out
@@ -92,9 +105,7 @@ def uygula_parcali(srt: str, harita: dict) -> str:
         m = _ZAMAN.search(s) if "-->" in s else None
         if not m:
             continue
-        g = [int(x) for x in m.groups()]
-        a = g[0] * 3600 + g[1] * 60 + g[2] + int(str(g[3]).ljust(3, "0")[:3]) / 1000
-        b = g[4] * 3600 + g[5] * 60 + g[6] + int(str(g[7]).ljust(3, "0")[:3]) / 1000
+        a, b = _zaman_oku(m)
         k = kayma(a)
         zamanlar.append([i, a * oran + k, b * oran + k, m])
     # kırılma yerinde (video kısalmışsa) bir önceki satır sonrakinin üstüne binmesin
@@ -346,7 +357,7 @@ def _guven(ar, c, bilinen, oran, ks) -> tuple[float, int, int]:
 def hizala(srt: str, konusma: np.ndarray, bilinen: np.ndarray) -> dict:
     """Altyazıyı konuşma çizelgesine oturtur.
     Dönen: {"harita": {"oran", "parcalar"}, "z", "tutarlilik", "guclu", "dolu",
-    "uymuyor": bool, "uygula": bool, "degisim": en büyük düzeltme (sn)}."""
+    "uymuyor": bool, "uygula": bool, "oturuyor": bool, "degisim": en büyük düzeltme (sn)}."""
     ar = araliklar(srt)
     if len(ar) < 20 or bilinen.sum() < int(60 / K):
         raise ValueError("yetersiz veri")
@@ -372,10 +383,11 @@ def hizala(srt: str, konusma: np.ndarray, bilinen: np.ndarray) -> dict:
     # dinlenen yerde yeterli kanıt varken altyazı konuşmalarla örtüşmüyorsa başka kesim/bölüm
     # (iki kanıt birden zayıf olmalı: doğru altyazıda z ilk dakikalardan 9'un üstünde)
     uymuyor = dolu >= 8 and z < 6 and guclu < 0.25 * dolu
-    uygula = not uymuyor and z >= 7 and tut >= 0.5 and degisim >= 0.15
+    emin = not uymuyor and z >= 7 and tut >= 0.5
+    uygula = emin and degisim >= 0.15
     return {"harita": {"oran": float(oran), "parcalar": parcalar}, "z": round(float(z), 1), "tutarlilik": round(tut, 2),
             "guclu": guclu, "dolu": dolu, "uymuyor": bool(uymuyor), "uygula": bool(uygula),
-            "degisim": round(float(degisim), 2)}
+            "oturuyor": bool(emin and not uygula), "degisim": round(float(degisim), 2)}
 
 
 # ------------------------------------------------------------------ erken (başlangıç yeri) hizalama
@@ -442,14 +454,53 @@ def erken_hizala(srt: str, konusma: np.ndarray, bilinen: np.ndarray, bas: float)
             "uygula": bool(uygula), "tutarli": bool(tutarli), "degisim": round(float(degisim), 2)}
 
 
+# ------------------------------------------------------------------ gömülü altyazı örnek
+
+def gomulu_cizelge(izler: list[list[tuple[float, float]]], konusma: np.ndarray, bilinen: np.ndarray) -> np.ndarray | None:
+    """Gömülü altyazının satırlarından konuşma çizelgesi (0/1). Seyrek iz (yalnız
+    tabela/yabancı replik) ya da sesle açıkça uyuşmayan iz kullanılmaz: None."""
+    sure = float(bilinen.sum()) * K
+    ar = max(izler, key=len, default=[])
+    if sure < 120 or len(ar) < 3 * sure / 60:
+        return None
+    n = len(konusma)
+    # hatalı birleştirilmiş dosyada gömülü altyazı da kayık olabilir
+    _, kay, z = _genel(ar, _merkezli(konusma, bilinen), (1.0,), 60.0)
+    if z >= 8 and abs(kay) > 1.5:
+        return None
+    return _maske(ar, n, 1.0, 0.0)
+
+
 # ------------------------------------------------------------------ ses okuma işi
 
-def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int, int]:
-    """(süre, ses izi sırası, kanal sayısı). Oynatıcının da seçeceği dildeki iz
-    (tercih sırasıyla), yoksa ilk ses izi."""
+_METIN_IZI = ("subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text")
+_EKSIK_IZ = re.compile(r"forced|sign|song|zorunlu|karaoke", re.I)
+_DIL = {"tr": "tur", "tr-tr": "tur", "en": "eng", "en-us": "eng", "en-gb": "eng"}
+
+
+def gomulu_izler(streams: list[dict]) -> list[tuple[int, str]]:
+    """Örnek alınacak gömülü altyazılar: (altyazı izleri içindeki sıra, dil). Resim
+    biçimliler (PGS/VobSub) ve yalnız tabela/yabancı replik taşıyanlar alınmaz.
+    Türkçe ve İngilizce, ikisi de yoksa ilk uygun iz."""
+    aday = []
+    for i, s in enumerate(x for x in streams if x.get("codec_type") == "subtitle"):
+        e, h = s.get("tags") or {}, s.get("disposition") or {}
+        if s.get("codec_name") not in _METIN_IZI or h.get("forced") or _EKSIK_IZ.search(str(e.get("title") or "")):
+            continue
+        dil = str(e.get("language") or "").lower()
+        aday.append((bool(h.get("hearing_impaired")) or "sdh" in str(e.get("title") or "").lower(), i, _DIL.get(dil, dil)))
+    aday.sort()
+    sec = [next((x for x in aday if x[2] == dil), None) for dil in ("tur", "eng")]
+    return [(x[1], x[2]) for x in (sec if any(sec) else aday[:1]) if x]
+
+
+def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int, int, list[tuple[int, str]]]:
+    """(süre, ses izi sırası, kanal sayısı, gömülü altyazılar). Ses: oynatıcının da
+    seçeceği dildeki iz (tercih sırasıyla), yoksa ilk ses izi."""
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries",
-         "format=duration:stream=codec_type,channels:stream_tags=language", "-of", "json", url],
+         "format=duration:stream=codec_type,codec_name,channels:stream_tags=language,title"
+         ":stream_disposition=forced,hearing_impaired", "-of", "json", url],
         capture_output=True, timeout=40, check=True)
     d = json.loads(r.stdout)
     sure = float(d["format"]["duration"])
@@ -462,7 +513,7 @@ def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int, int]:
         if i is not None:
             sira = i
             break
-    return sure, sira, int(sesler[sira].get("channels") or 2)
+    return sure, sira, int(sesler[sira].get("channels") or 2), gomulu_izler(d.get("streams", []))
 
 
 class Dinleme:
@@ -483,6 +534,13 @@ class Dinleme:
         self.hata: str | None = None
         self.calisiyor = False
         self.son_istek = time.time()
+        self.iz: tuple[int, int] | None = None  # (ses izi, kanal sayısı)
+        self.gomulu_iz: list[tuple[int, str]] = []
+        # dil → {(başlangıç ms, metin): (başlangıç, bitiş)}
+        self.gomulu: dict[str, dict[tuple[int, str], tuple[float, float]]] = {}
+        self._ornek: tuple[int, np.ndarray | None] = (-1, None)
+        self.oncelikli = False  # izleyicinin sardığı yer şu an okunuyor
+        self.oncelik_no = 0     # kaç kez böyle bir yer okundu
         self._yukle()
 
     def _yukle(self):
@@ -494,6 +552,8 @@ class Dinleme:
             self.konusma = v["konusma"].astype(np.float32) / 255
             self.bilinen = v["bilinen"].astype(bool)
             self.bitti = bool(v["bitti"])
+            if "gomulu" in v:
+                self.gomulu = {dil: {(int(a * 1000), m): (a, b) for a, b, m in l} for dil, l in json.loads(str(v["gomulu"])).items()}
             self.surum = 1
         except Exception:
             pass
@@ -503,8 +563,10 @@ class Dinleme:
             return
         try:
             tmp = self.dosya.with_suffix(".tmp.npz")
+            with self.kilit:
+                gomulu = json.dumps({dil: [(a, b, m) for (_, m), (a, b) in x.items()] for dil, x in self.gomulu.items()})
             np.savez_compressed(tmp, sure=self.sure, konusma=(self.konusma * 255).round().astype(np.uint8),
-                                bilinen=self.bilinen, bitti=self.bitti)
+                                bilinen=self.bilinen, bitti=self.bitti, gomulu=np.array(gomulu))
             os.replace(tmp, self.dosya)
         except OSError:
             pass
@@ -513,8 +575,44 @@ class Dinleme:
         return float(self.bilinen.mean()) if len(self.bilinen) else 0.0
 
     def anlik(self):
+        """(konuşma çizelgesi, bilinen yerler, sürüm, gömülü altyazıdan mı)"""
         with self.kilit:
-            return self.konusma.copy(), self.bilinen.copy(), self.surum
+            konusma, bilinen, surum = self.konusma.copy(), self.bilinen.copy(), self.surum
+            izler = [sorted(x.values()) for x in self.gomulu.values()]
+            eski = self._ornek
+        if eski[0] != surum:
+            eski = (surum, gomulu_cizelge(izler, konusma, bilinen))
+            with self.kilit:
+                self._ornek = eski
+        return (konusma if eski[1] is None else eski[1]), bilinen, surum, eski[1] is not None
+
+    def gomulu_srt(self, dil: str) -> str:
+        with self.kilit:
+            l = sorted((a, b, m) for (_, m), (a, b) in self.gomulu.get(dil, {}).items())
+        return "\n\n".join(f"{i + 1}\n{_zaman_yaz(a)} --> {_zaman_yaz(b)}\n{m}" for i, (a, b, m) in enumerate(l))
+
+    def _gomulu_ekle(self, bas: float, dil: str, yol: Path, son: bool):
+        try:
+            metin = yol.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        except OSError:
+            return
+        bloklar = metin.split("\n\n")
+        if not son:
+            bloklar = bloklar[:-1]  # sonuncusu yarım yazılmış olabilir
+        yeni = {}
+        for b in bloklar:
+            m = _ZAMAN.search(b)
+            yazi = b[m.end():].strip() if m else ""
+            if yazi:
+                x, z = _zaman_oku(m)
+                if z > x:
+                    yeni[(int(round((bas + x) * 1000)), yazi)] = (round(bas + x, 3), round(bas + z, 3))
+        with self.kilit:
+            g = self.gomulu.setdefault(dil, {})
+            for (t, yazi), v in yeni.items():
+                # aynı yer iki kez okunduysa (başlangıç çevresi + olağan okuma) zaman birkaç ms oynar
+                if not any((t + k, yazi) in g for k in range(-60, 61)):
+                    g[(t, yazi)] = v
 
     def baslat(self, url: str, baslangic: float, diller: tuple[str, ...], sinir: threading.Semaphore):
         with self.kilit:
@@ -527,9 +625,12 @@ class Dinleme:
 
     def _calis(self, url, baslangic, diller, sinir):
         try:
-            with sinir:
-                sure, iz, kanal = _probe(url, diller)
+            # başlangıç yeri ayrı sıradan geçer: başkalarının uzun süren tam dinlemesi
+            # yeni açılan videoyu bekletmesin
+            with _erken_sinir:
+                sure, iz, kanal, gomulu_iz = _probe(url, diller)
                 with self.kilit:
+                    self.iz, self.gomulu_iz = (iz, kanal), gomulu_iz
                     if len(self.konusma) != int(sure / K):
                         self.sure = sure
                         self.konusma = np.zeros(int(sure / K), np.float32)
@@ -543,6 +644,7 @@ class Dinleme:
                     t.start()
                 for t in isler:
                     t.join()
+            with sinir:
                 araliklar_ = [(b0, sure)] + ([(0.0, b0)] if b0 > 0 else [])
                 for bas, son in araliklar_:
                     self._oku(url, bas, son, iz, kanal)
@@ -564,6 +666,37 @@ class Dinleme:
         except Exception:
             pass  # sıradaki okuma bu kısmı yeniden dener
 
+    def oncelik(self, url: str, konum: float):
+        """İzleyici henüz dinlenmemiş bir yere sardıysa orası sıradan önce okunur."""
+        with self.kilit:
+            if self.bitti or not self.calisiyor or self.oncelikli or not self.iz or not len(self.bilinen):
+                return
+            sure, (iz, kanal) = self.sure, self.iz
+            b0 = max(0.0, min(konum - ERKEN_ONCE, sure - 120))
+            parcalar = []
+            for t in np.arange(b0, min(sure, b0 + ERKEN_ONCE + ERKEN_SONRA), 30.0):
+                i, j = int(t / K), int(min(t + 30.0, sure) / K)
+                if j > i and self.bilinen[i:j].mean() < 0.9:
+                    parcalar.append((float(t), min(float(t) + 30.0, sure)))
+            # bir-iki parça eksikse olağan okuma zaten oraya geliyordur
+            if len(parcalar) < 3:
+                return
+            self.oncelikli = True
+
+        def calis():
+            try:
+                isler = [threading.Thread(target=self._oku_sessiz, args=(url, x, y, iz, kanal), daemon=True) for x, y in parcalar]
+                for t in isler:
+                    t.start()
+                for t in isler:
+                    t.join()
+            finally:
+                with self.kilit:
+                    self.oncelikli = False
+                    self.oncelik_no += 1
+
+        threading.Thread(target=calis, daemon=True).start()
+
     def bolge_hazir(self, bas: float) -> bool:
         with self.kilit:
             if not len(self.bilinen):
@@ -572,21 +705,32 @@ class Dinleme:
             return b > a and float(self.bilinen[a:b].mean()) >= 0.95
 
     def _oku(self, url, bas, son, iz, kanal, atla=True):
+        with tempfile.TemporaryDirectory(prefix="naphian-alt-", ignore_cleanup_errors=True) as k:
+            geldi = self._oku_ffmpeg(url, bas, son, iz, kanal, atla, Path(k))
+        if not geldi and self.gomulu_iz:
+            self.gomulu_iz = []  # bozuk altyazı izi ses okumasını da düşürmesin
+            self._oku_ffmpeg(url, bas, son, iz, kanal, atla, None)
+
+    def _oku_ffmpeg(self, url, bas, son, iz, kanal, atla, klasor: Path | None) -> bool:
         # bu aralıkta zaten bilinen baştaki kısmı atla (önceki çalışmadan)
         i0 = int(bas / K)
         while atla and i0 < int(son / K) and self.bilinen[i0:i0 + int(self.BLOK / K)].all():
             i0 += int(self.BLOK / K)
         bas = i0 * K
         if bas >= son - 1:
-            return
+            return True
         af = ["-af", "pan=mono|c0=FC"] if kanal >= 3 else ["-ac", "1"]
+        # altyazılar aynı okumada ayrı dosyalara yazılır
+        altlar = [(dil, klasor / f"{n}.srt", n) for n, dil in self.gomulu_iz] if klasor else []
+        alt_arg = [x for _, yol, n in altlar for x in ("-map", f"0:s:{n}", "-c:s", "srt", "-flush_packets", "1", "-f", "srt", str(yol))]
         p = subprocess.Popen(
             ["ffmpeg", "-v", "quiet", "-nostdin", "-rw_timeout", "20000000", "-reconnect", "1",
-             "-reconnect_streamed", "1", "-reconnect_delay_max", "10", "-ss", f"{bas:.2f}", "-i", url,
-             "-t", f"{son - bas:.2f}", "-map", f"0:a:{iz}", "-vn", *af, "-ar", str(SR), "-f", "s16le", "-"],
+             "-reconnect_streamed", "1", "-reconnect_delay_max", "10", "-ss", f"{bas:.2f}",
+             "-t", f"{son - bas:.2f}", "-i", url, "-map", f"0:a:{iz}", "-vn", *af, "-ar", str(SR), "-f", "s16le", "-", *alt_arg],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         blok = int(self.BLOK * SR) * 2
         t = bas
+        geldi = False
         try:
             while True:
                 if time.time() - self.son_istek > 15 * 60:
@@ -594,6 +738,9 @@ class Dinleme:
                 veri = p.stdout.read(blok)
                 if not veri:
                     break
+                geldi = True
+                for dil, yol, _ in altlar:
+                    self._gomulu_ekle(bas, dil, yol, False)
                 ses = np.frombuffer(veri[:len(veri) // 2 * 2], dtype=np.int16)
                 v = konusma_olasiligi(ses)
                 i = int(round(t / K))
@@ -605,9 +752,19 @@ class Dinleme:
                 t += len(ses) / SR
                 if self.surum % 10 == 0:
                     self._kaydet()
+            if geldi and altlar:
+                try:
+                    p.wait(timeout=5)  # altyazı dosyaları kapansın
+                except subprocess.TimeoutExpired:
+                    pass
+                for dil, yol, _ in altlar:
+                    self._gomulu_ekle(bas, dil, yol, True)
+                with self.kilit:
+                    self.surum += 1
         finally:
             p.kill()
             p.wait()
+        return geldi
 
 
 # ------------------------------------------------------------------ sunucu ucu
@@ -622,11 +779,15 @@ from pydantic import BaseModel, Field  # noqa: E402
 log = logging.getLogger("naphian.esitle")
 # Yalnız TorBox akış adresleri (ffmpeg başka yerlere istek atmasın).
 IZINLI = (".tb-cdn.st", ".torbox.app")
-_ayni_anda = threading.Semaphore(3)  # aynı anda okunan video sayısı
+_ayni_anda = threading.Semaphore(3)  # aynı anda baştan sona okunan video sayısı
+_erken_sinir = threading.Semaphore(6)  # aynı anda başlangıç yeri okunan video sayısı
 _dinlemeler: dict[str, Dinleme] = {}
 _dinleme_kilit = threading.Lock()
 _sonuc_onbellek: dict[tuple[str, str, int], dict] = {}
 _sonuc_kilit = threading.Lock()
+# (video, altyazı + metin özeti) → o metne en son verilen harita
+_verilen: dict[tuple[str, str], dict] = {}
+OYNAMA = 0.25  # iki sonuç arasındaki fark bundan azsa eskisi kalır (ekrandaki altyazı oynayıp durmasın)
 
 TABLOLAR = """
 CREATE TABLE IF NOT EXISTS altyazi_esitleme (
@@ -709,13 +870,49 @@ def onbellege_yaz(db, video: str, metin: str, sonuc: dict) -> None:
                   (video, ozet, sonuc["gecikme"], sonuc["oran"], sonuc["belirginlik"], int(time.time())))
 
 
+def _metin_anahtari(video: str, sub: str, srt: str) -> tuple[str, str]:
+    return video, sub + hashlib.sha1(srt.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def harita_farki(ar, h1: dict, h2: dict) -> float:
+    """İki haritanın satır başlangıçlarında verdiği en büyük fark (sn)."""
+    def yeni(h):
+        a = np.array([x[0] for x in ar])
+        p = sorted(h["parcalar"])
+        i = np.clip(np.searchsorted([x[0] for x in p], a + 1e-6, side="right") - 1, 0, None)
+        return a * h["oran"] + np.array([x[1] for x in p])[i]
+
+    return float(np.abs(yeni(h1) - yeni(h2)).max()) if len(ar) else 0.0
+
+
+def verilecek(video: str, sub: str, srt: str, s: dict) -> str | None:
+    """Uygulamaya gidecek metin. None: bir şey değişmedi/kanıt yetersiz (eldeki kalsın)."""
+    if s["uygula"]:
+        h = s["harita"]
+    elif s.get("oturuyor"):
+        # metin zaten doğru: önce verilmiş erken düzeltme varsa geri alınmalı
+        h = {"oran": 1.0, "parcalar": [[0.0, 0.0]]}
+    else:
+        return None
+    k = _metin_anahtari(video, sub, srt)
+    with _sonuc_kilit:
+        eski = _verilen.get(k)
+    if eski is not None and harita_farki(araliklar(srt), eski, h) < OYNAMA:
+        h = eski
+    with _sonuc_kilit:
+        if len(_verilen) > 1000:
+            _verilen.clear()
+        _verilen[k] = h
+    return uygula_parcali(srt, h)
+
+
 def _hizala_onbellekli(d: Dinleme, sub: str, srt: str) -> dict | None:
-    konusma, bilinen, surum = d.anlik()
+    konusma, bilinen, surum, gomulu = d.anlik()
     if not len(bilinen):
         return None
     ozet = hashlib.sha1(srt.encode("utf-8", "replace")).hexdigest()[:16]
     # ses ilerledikçe (her ~%3'te) yeniden hesaplanır
-    anahtar = (d.anahtar, sub + ozet, -1 if d.bitti else int(bilinen.mean() * 33) * 1000 + min(surum, 3))
+    anahtar = (d.anahtar, sub + ozet + ("g" if gomulu else ""), -1 if d.bitti else (int(bilinen.mean() * 33) * 1000 + d.oncelik_no) * 10 + min(surum, 3))
     with _sonuc_kilit:
         if anahtar in _sonuc_onbellek:
             return _sonuc_onbellek[anahtar]
@@ -740,8 +937,10 @@ class Esitle2In(BaseModel):
     url: str = Field(max_length=2000)
     video: str = Field(max_length=220)
     baslangic: float = Field(default=0.0, ge=0, le=100_000)
+    konum: float | None = Field(default=None, ge=0, le=100_000)  # şu an izlenen yer
     diller: list[str] = Field(default_factory=lambda: ["tur", "eng"], max_length=6)
     altyazilar: list[AltyaziIn] = Field(max_length=12)
+    gomulu: bool = False  # videonun içindeki Türkçe altyazı da istensin (tarayıcı kendisi okuyamaz)
 
 
 class EsitleIn(BaseModel):
@@ -795,23 +994,29 @@ def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str
         dinlenir; uygulama bu ucu durum "tamam" olana kadar 10-20 sn'de bir sorar,
         her seferinde o ana kadarki en iyi düzeltmeyi alır.
         Her altyazı için: srt (düzeltilmiş metin; değişiklik gerekmiyorsa null),
-        uymuyor (bu videoya ait değil: başka altyazıya geçilmeli), uyum (0..1)."""
+        uymuyor (bu videoya ait değil: başka altyazıya geçilmeli), uyum (0..1).
+        Altyazılar henüz indirilmemişken boş listeyle çağrılırsa yalnız dinleme başlar."""
         video = denetle(body.url, body.video)
         d = dinleme(video)
         d.baslat(body.url, body.baslangic, tuple(x[:3].lower() for x in body.diller), _ayni_anda)
+        if body.konum is not None:
+            d.oncelik(body.url, body.konum)
         sonuclar = []
         for a in body.altyazilar:
             kalici = harita(db, video, a.sub)
             if kalici is not None:
-                # indirilirken zaten uygulandı
-                sonuclar.append({"sub": a.sub, "srt": None, "uymuyor": kalici["uymuyor"], "uyum": 1.0,
+                # indirilirken zaten uygulandı; metin harita yazılmadan önce indirildiyse
+                # (yanıtı yolda kaybolan ya da aynı anda izleyen biri) o metnin son hâli
+                with _sonuc_kilit:
+                    h = _verilen.get(_metin_anahtari(video, a.sub, a.srt))
+                sonuclar.append({"sub": a.sub, "srt": uygula_parcali(a.srt, h) if h else None, "uymuyor": kalici["uymuyor"], "uyum": 1.0,
                                  "kesin": True})
                 continue
-            konusma, bilinen, _ = d.anlik()
+            konusma, bilinen, _, _ = d.anlik()
             if not d.bitti and len(bilinen) and bilinen.sum() * K < ERKEN_SINIR:
                 # yalnız başlangıç yeri dinlendi: oradaki kaymayı uygula (gerisi dinlendikçe gelir)
                 e = erken_hizala(a.srt, konusma, bilinen, body.baslangic)
-                sonuclar.append({"sub": a.sub, "srt": uygula_parcali(a.srt, e["harita"]) if e and e["uygula"] else None,
+                sonuclar.append({"sub": a.sub, "srt": verilecek(video, a.sub, a.srt, e) if e else None,
                                  "uymuyor": False, "uyum": 0.0, "kesin": False, "z": e["z"] if e else 0.0, "parca": 1,
                                  "erken": True})
                 continue
@@ -821,13 +1026,16 @@ def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str
                 continue
             if d.bitti and s["dolu"] >= 8:
                 kalici_yaz(video, a.sub, s)
-            sonuclar.append({"sub": a.sub, "srt": uygula_parcali(a.srt, s["harita"]) if s["uygula"] else None,
+            sonuclar.append({"sub": a.sub, "srt": verilecek(video, a.sub, a.srt, s),
                              "uymuyor": s["uymuyor"], "uyum": s["tutarlilik"] if not s["uymuyor"] else 0.0,
                              "kesin": d.bitti, "z": s["z"], "parca": len(s["harita"]["parcalar"])})
         durum = "tamam" if d.bitti else ("hata" if d.hata and not d.calisiyor else "dinleniyor")
         # hazir: başlangıç yeri için düzeltme çıktı (uygulama oynatmayı bunu bekleyerek başlatır)
         hazir = durum != "dinleniyor" or all(x["kesin"] for x in sonuclar) or d.bolge_hazir(body.baslangic)
-        return {"durum": durum, "kapsam": round(d.kapsam(), 3), "hazir": bool(hazir), "sonuclar": sonuclar}
+        yanit = {"durum": durum, "kapsam": round(d.kapsam(), 3), "hazir": bool(hazir), "sonuclar": sonuclar}
+        if body.gomulu and len(d.gomulu.get("tur", ())) >= 3 * d.kapsam() * d.sure / 60:
+            yanit["gomulu"] = {"dil": "tur", "srt": d.gomulu_srt("tur"), "tam": d.bitti}
+        return yanit
 
     @r.post("/api/altyazi/esitle")
     def esitle_ucu(body: EsitleIn, acc: int = Depends(current_account)):

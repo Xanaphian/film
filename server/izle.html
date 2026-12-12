@@ -158,6 +158,7 @@ var sonAn = -1, takili = 0;
 var akis = null;  // çevrilen video: { sb, kes, bitti, son, an }
 var hedef = null;      // { oynuyor, konum, t }: ortak zaman
 var medyaNo = -1, altNo = 0, sonOlay = 0, bitti = false;
+var bekletir = false, bekletiyor = false, bekletT = 0, beklenen = false;  // yüklenirken odayı bekletme
 var tur = '', kayma = 0, hls = null, hazir = false, yuklemeNo = 0, hedefPaused = true, sarma = 0;
 
 function ortakKonum() { return !hedef ? 0 : hedef.konum + (hedef.oynuyor ? (performance.now() - hedef.t) / 1000 : 0); }
@@ -190,16 +191,21 @@ function isle(d) {
   $('kisiler').textContent = n + ' kişi izliyor';
   $('kisiler').title = [d.sahip].concat(d.kisiler.map(function (k) { return k.ad; })).join(', ');
   hedef = { oynuyor: d.oynuyor, konum: d.konum, t: performance.now() };
-  var o = d.olay;
+  var o = d.olay, hareket = false;
   if (o && o.sira > sonOlay) {
+    hareket = /^(oynat|durdur|sar)$/.test(o.tur);
     if (sonOlay && o.kisi !== kisi) {
       var m = { durdur: ' durdurdu', oynat: ' devam ettirdi', sar: ' ' + sureYaz(d.konum) + ' konumuna sardı', katildi: ' katıldı', ayrildi: ' ayrıldı' }[o.tur];
       if (m) bildir(o.ad + m);
     }
     sonOlay = o.sira;
   }
-  if (d.medya_no !== medyaNo) { medyaNo = d.medya_no; altNo = 0; altyazi = []; $('alt').innerHTML = ''; yukle(); }
-  else uygula(false);
+  // yeni açılan filmde odadakiler birbirini bekler; süren filme sonradan katılan kimseyi bekletmez
+  if (d.medya_no !== medyaNo) { bekletir = medyaNo !== -1; bekletiyor = false; bekletT = 0; medyaNo = d.medya_no; altNo = 0; altyazi = []; $('alt').innerHTML = ''; yukle(); }
+  else uygula(false, hareket ? 1.2 : 0);
+  var b = (d.bekleyen || []).map(function (x) { return x.kisi === kisi ? 'sen' : x.ad; });
+  if (b.length) { beklenen = true; orta(b.length === 1 && b[0] === 'sen' ? 'Yükleniyor, herkes seni bekliyor…' : b.filter(function (x) { return x !== 'sen'; }).join(', ') + ' bekleniyor…'); }
+  else if (beklenen) { beklenen = false; if (hazir) orta(''); }
   if (d.alt_no && d.alt_no !== altNo) {
     altNo = d.alt_no;
     istek('/alt').then(function (x) { if (x.alt_no === altNo) { altyazi = srtOku(x.srt); sonAlt = null; } }, function () { altNo = 0; });
@@ -356,17 +362,19 @@ v.addEventListener('loadedmetadata', function () {
 });
 v.addEventListener('error', function () { if (v.getAttribute('src') && !bitti) tekrar('Bağlantı koptu, yeniden açılıyor…'); });
 v.addEventListener('waiting', function () { if (hazir) orta('Yükleniyor…'); if (tur === 'cift') a.pause(); });
+// durdurulmuşken sarıldıysa 'playing' gelmez, yazı ekranda kalmasın
+v.addEventListener('canplay', function () { if (hazir && $('orta').textContent === 'Yükleniyor…') orta(''); });
 v.addEventListener('playing', function () { orta(''); tekrarSayisi = 0; if (tur === 'cift') sesEsle(true); });
 
-// ortak zamana uy: oynat/durdur ve 1,5 saniyeden fazla fark varsa sar
-function uygula(zorla) {
+// ortak zamana uy: oynat/durdur ve 3 saniyeden fazla fark varsa sar
+function uygula(zorla, sinir) {
   if (!hazir || !hedef || !oda.medya) return;
   var canli = oda.medya.canli, h = ortakKonum(), s = sure();
-  if (!canli && performance.now() > sarma && Math.abs(konum() - h) > (zorla ? 0.6 : 1.5) && !(s && h > s - 1 && v.ended)) git(h);
+  if (!canli && performance.now() > sarma && Math.abs(konum() - h) > (zorla ? 0.6 : sinir || 3) && !(s && h > s - 1 && v.ended)) git(h);
   if (!hazir) return;
   // küçük farklar sarmadan, fark edilmeyecek hız değişimiyle kapanır
   var f = h - konum();
-  v.playbackRate = !canli && hedef.oynuyor && Math.abs(f) > 0.25 && Math.abs(f) < 5 ? (f > 0 ? 1.05 : 0.95) : 1;
+  v.playbackRate = !canli && hedef.oynuyor && Math.abs(f) > 0.25 && Math.abs(f) < 5 ? 1 + (f > 0 ? 1 : -1) * (Math.abs(f) > 1 ? 0.1 : 0.05) : 1;
   a.playbackRate = v.playbackRate;
   if (hedef.oynuyor && v.paused && !v.ended) {
     hedefPaused = false;
@@ -407,6 +415,23 @@ setInterval(function () {
   cubukCiz();
 }, 1000);
 
+// Video takılınca odaya haber verilir: herkes kısa süre bekler, kimse geride kalmaz.
+function bekletBildir(t) {
+  istek('/durum', { kisi: kisi, ad: $('ad').value.trim(), tur: t, oynuyor: true, konum: Math.max(0, konum()), medya_no: medyaNo }).catch(function () {});
+}
+setInterval(function () {
+  if (bitti || !oda || !oda.medya || oda.medya.canli) return;
+  var s = sure(), tamam = v.ended || (s && ortakKonum() > s - 3) ||
+    (hazir && !v.seeking && v.readyState > 2 && Math.abs(konum() - ortakKonum()) < 4);
+  if (tamam) {
+    bekletT = 0; bekletir = true;
+    if (bekletiyor) { bekletiyor = false; bekletBildir('hazir'); }
+  } else if (bekletir && !bekletiyor) {
+    if (!bekletT) bekletT = performance.now();
+    else if (performance.now() - bekletT > 1200) { bekletiyor = true; bekletBildir('takildi'); }
+  }
+}, 400);
+
 // ---------------------------------------------------------------- hareketler (herkese gider)
 function gonder(t, oynuyor, k) {
   if (!oda || !oda.medya || bitti) return;
@@ -442,11 +467,13 @@ function srtOku(metin) {
   });
   return l.sort(function (x, y) { return x[0] - y[0]; });
 }
-v.addEventListener('timeupdate', function () {
+// timeupdate saniyede ~4 kez gelir, altyazı çeyrek saniye geç çizilirdi
+function altyaziCiz() {
   var t = konum(), m = '';
   if (altAcik) for (var i = 0; i < altyazi.length && altyazi[i][0] <= t; i++) if (t < altyazi[i][1]) m += (m ? '<br>' : '') + altyazi[i][2];
   if (m !== sonAlt) { sonAlt = m; $('alt').innerHTML = m; }
-});
+}
+setInterval(altyaziCiz, 50);
 $('altBtn').onclick = function () { altAcik = !altAcik; sonAlt = null; this.textContent = altAcik ? 'Altyazı açık' : 'Altyazı kapalı'; if (!altAcik) $('alt').innerHTML = ''; };
 
 // ---------------------------------------------------------------- denetimler

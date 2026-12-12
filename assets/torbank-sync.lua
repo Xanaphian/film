@@ -45,6 +45,7 @@ local st = {
     manual = false,
     enabled = true,
     sunucu = {},        -- sunucunun sesle eşitlediği altyazı dosyaları (bunlara dokunulmaz)
+    bekle = {},         -- sunucunun şu an dinlediği dosyalar: iki eşitleyici birbirini bozmasın
 }
 
 local function set_state(s)
@@ -277,6 +278,10 @@ local function tick()
         set_state("sunucu")
         return
     end
+    if path and st.bekle[path] then
+        set_state("listening")
+        return
+    end
     if not st.cues or #st.cues < MIN_CUES then
         set_state(path and "nosub" or "")
         return
@@ -315,6 +320,10 @@ mp.observe_property("user-data/torbank/autosync_off", "native", function(_, v)
 end)
 
 mp.register_script_message("torbank-autosync", function(arg, path)
+    if (arg == "bekle" or arg == "birak") and path then
+        st.bekle[path] = arg == "bekle" or nil
+        return
+    end
     if arg == "sunucu" and path then
         -- dosya sunucuda düzeltilip yeniden yüklendi: önceki yerel kaydırmayı geri al
         st.sunucu[path] = true

@@ -92,34 +92,46 @@ pub fn subdl(target: &Target, langs: &[String]) -> Vec<Sub> {
         .collect()
 }
 
-/// Zip içinden doğru .srt'yi çıkarır (dizide SxxEyy'e uyanı, yoksa en büyüğü).
+/// Dosya adındaki (sezon, bölüm): "S01E02", "1x02"; sezonsuz "E02", "Ep 2", "2. Bölüm".
+fn addaki_bolum(ad: &str) -> Option<(Option<u32>, u32)> {
+    static TAM: Lazy<regex::Regex> = Lazy::new(|| {
+        regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:s(\d{1,2})[ ._-]*e(\d{1,3})|(\d{1,2})x(\d{2,3}))(?:[^0-9]|$)").unwrap()
+    });
+    static TEK: Lazy<regex::Regex> = Lazy::new(|| {
+        regex::Regex::new(r"(?i)(?:(?:^|[^a-z0-9])(?:e|ep|episode|bolum|bölüm)[ ._-]*(\d{1,3})(?:[^0-9]|$)|(?:^|[^0-9])(\d{1,3})[ ._-]*(?:bolum|bölüm))").unwrap()
+    });
+    let sayi = |m: Option<regex::Match>| m.and_then(|m| m.as_str().parse().ok());
+    if let Some(c) = TAM.captures(ad) {
+        return Some((sayi(c.get(1).or(c.get(3))), sayi(c.get(2).or(c.get(4)))?));
+    }
+    let c = TEK.captures(ad)?;
+    Some((None, sayi(c.get(1).or(c.get(2)))?))
+}
+
+/// Zip içinden doğru .srt'yi çıkarır. Dizide bölümü tutan dosya; hiçbiri tutmuyorsa
+/// yalnız tek ve bölümü yazmayan dosya kabul edilir (yanlış bölüm vermektense hiç verme).
+/// Filmde en büyüğü.
 fn zipten_srt(veri: &[u8], target: &Target) -> Option<Vec<u8>> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(veri)).ok()?;
-    let bolum = match (target.season, target.episode) {
-        (Some(s), Some(e)) => Some((s, e)),
-        _ => None,
-    };
-    let mut en: Option<(i64, usize)> = None;
+    let mut dosyalar = vec![]; // (sıra, boyut, addaki bölüm)
     for i in 0..z.len() {
         let Ok(f) = z.by_index(i) else { continue };
-        let ad = f.name().to_lowercase();
-        if !ad.ends_with(".srt") || f.size() > 5_000_000 {
+        if !f.name().to_lowercase().ends_with(".srt") || f.size() > 5_000_000 {
             continue;
         }
-        let mut puan = f.size() as i64;
-        if let Some((s, e)) = bolum {
-            let kalip = [format!("s{s:02}e{e:02}"), format!("{s}x{e:02}"), format!("s{s}e{e:02}")];
-            if kalip.iter().any(|k| ad.contains(k)) {
-                puan += 1 << 40;
-            }
-        }
-        if en.map(|(p, _)| puan > p).unwrap_or(true) {
-            en = Some((puan, i));
-        }
+        let ad = f.name().rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        dosyalar.push((i, f.size(), addaki_bolum(&ad)));
     }
-    let mut f = z.by_index(en?.1).ok()?;
+    if let (Some(s), Some(e)) = (target.season, target.episode) {
+        let tek = dosyalar.len() == 1;
+        dosyalar.retain(|(_, _, b)| match b {
+            Some((sezon, bolum)) => *bolum == e && sezon.is_none_or(|x| x == s),
+            None => tek,
+        });
+    }
+    let sira = dosyalar.iter().max_by_key(|d| d.1)?.0;
     let mut out = Vec::new();
-    f.read_to_end(&mut out).ok()?;
+    z.by_index(sira).ok()?.read_to_end(&mut out).ok()?;
     Some(out)
 }
 
@@ -258,7 +270,7 @@ pub fn indir(url: &str, target: &Target) -> Option<Option<Vec<u8>>> {
     if let Some(u) = url.strip_prefix("subdl:") {
         let yol = onbellek().map(|d| {
             let ad: String = u.rsplit('/').next().unwrap_or("x").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-            let ek = target.episode.map(|e| format!("-s{}e{e}", target.season.unwrap_or(0))).unwrap_or_default();
+            let ek = target.episode.map(|e| format!("-b{}e{e}", target.season.unwrap_or(0))).unwrap_or_default();
             d.join(format!("subdl-{ad}{ek}.srt"))
         });
         if let Some(b) = yol.as_ref().and_then(|p| std::fs::read(p).ok()) {
@@ -287,6 +299,15 @@ mod tests {
     }
 
     #[test]
+    fn addan_bolum_okur() {
+        assert_eq!(addaki_bolum("Dizi.S01E02.1080p.srt"), Some((Some(1), 2)));
+        assert_eq!(addaki_bolum("Dizi 11x02.srt"), Some((Some(11), 2)));
+        assert_eq!(addaki_bolum("Dizi - Ep 5.srt"), Some((None, 5)));
+        assert_eq!(addaki_bolum("Dizi 7. Bölüm.srt"), Some((None, 7)));
+        assert_eq!(addaki_bolum("Dizi.1920x1080.x264.srt"), None);
+    }
+
+    #[test]
     fn zipten_bolumu_secer() {
         let mut buf = std::io::Cursor::new(Vec::new());
         {
@@ -300,6 +321,8 @@ mod tests {
         }
         let t = Target { title: "Dizi".into(), imdb: None, season: Some(1), episode: Some(2), kitsu: None, turkish: false };
         assert!(String::from_utf8(zipten_srt(buf.get_ref(), &t).unwrap()).unwrap().contains("iki"));
+        // istenen bölüm zip'te yoksa başka bölüm verilmez
+        assert!(zipten_srt(buf.get_ref(), &Target { episode: Some(3), ..t.clone() }).is_none());
         let film = Target { season: None, episode: None, ..t };
         assert!(String::from_utf8(zipten_srt(buf.get_ref(), &film).unwrap()).unwrap().contains("bir bir"));
     }
