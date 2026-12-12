@@ -96,7 +96,7 @@ def sezon_bolum(t: str) -> tuple[int | None, int | None]:
         if m := re.search(d, t):
             return int(m[1]), int(m[2])
     sez = re.search(r"\b(?:sezon |mevsim |s)0*(\d{1,2})\b", t) or re.search(r"\b(\d{1,2}) ?sezon\b", t)
-    bol = re.search(r"\b(\d{1,3}|1\d{3}) ?bolum\b", t) or re.search(r"\bbolum 0*(\d{1,3})\b", t)
+    bol = re.search(r"\b(\d{1,3}|1\d{3}) ?bolum\b", t) or re.search(r"\bbolum 0*(\d{1,3})\b", t) or re.search(r"\bep ?0*(\d{1,3})\b", t)
     return (int(sez[1]) if sez else None), (int(bol[1]) if bol else None)
 
 
@@ -206,6 +206,10 @@ def _yapim_adlari(parca: list[str]) -> list[str]:
     for p in parca:
         y = _yalin(p)
         if y in _AD:
+            out.add(y)
+            continue
+        # "Pearlie: Rüya / Ev Gibisi Yoktur": iki noktadan önceki söz tek sözcük de olsa addır
+        if ":" in p and " " not in (y := _yalin(p.split(":")[0])) and y in _AD:
             out.add(y)
             continue
         # "Peppa Pig Yeni bölümler Yetenek Günü", "Maşa İle Koca Ayı 49": ad parçanın başında.
@@ -326,7 +330,7 @@ class Dizin:
         gorulen = set()
         for kanal, vid, sure, baslik in satirlar:
             k = KANALLAR.get(kanal)
-            if not k or vid in gorulen or sure < EN_KISA:
+            if not k or vid in gorulen or sure < EN_KISA or (k.haric and k.haric in baslik):
                 continue
             gorulen.add(vid)
             if sure >= FILM_EN_AZ and (f := _film(kanal, vid, sure, baslik)):

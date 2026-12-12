@@ -17,6 +17,7 @@ class Kanal(NamedTuple):
     kesit: bool = False       # kısa sahneleri ayrı video yapar: "tam bölüm"/numara aranır
     film: bool = False        # yalnız filmleri alınır
     surum: bool = False       # sahneleri, kısa ve uzun kesimleri de ayrı ayrı yayınlar: bkz. dublaj._surumler
+    haric: str = ""           # başlığında bu geçenler alınmaz (Türkçe olduğu doğrulanamayan videolar)
 
 
 # Yalnız yapımcı, yayıncı ve dağıtımcıların kendi kanalları. Hak sahibi olduğu
@@ -73,6 +74,18 @@ KANALLAR: dict[str, Kanal] = {
     "UC27S9od76EUQNvKjhNv8N9Q": Kanal("Süper Golcüler Türkçe", "tt1945937"),
     "UCb2hduhWqkr4781Z7yx1ZZA": Kanal("Cry Babies Türkçe", "tt11067738"),
     "UCJJ1clwv4q-MWJpre7Psu_g": Kanal("Enchantimals Türkiye", "tt9304186"),
+    "UCqkgcv13g7YeeHT7Eagz6tQ": Kanal("Treehouse Direct Türkçe"),
+    "UC6SCapg0Dl0hxOEh8B7UWBw": Kanal("Gecko'nun Garajı", "tt14865674"),
+    "UCX_2BVsEs7U3mZ3M9_5pa1Q": Kanal("Lucky Luke Resmî Türk", "tt0175863", haric="LUCKY LUKE TÜRK - "),
+    "UCGJdlAwIrzaS2DYie-WcHBg": Kanal("Mia and me Türkiye", "tt2203143"),
+    "UCYVsAhaJuX9d5sCxE-LLslg": Kanal("Gökkuşağı Ruby - WildBrain", "tt5828144"),
+    "UCK-rEHhYpS5eMzH9JtI-rOQ": Kanal("Baby Alive Türkçe", "tt23470004"),
+    "UCh4ES3RQFQO15LDLXg8mfuA": Kanal("WildBrain Eğlence Parkı"),
+    "UCO2OSYPcGsJhbc9ZjOVRL_w": Kanal("WildBrain Gadget Garajı"),
+    "UC9E-aL5g4hq2HQw0GFfggxQ": Kanal("WildBrain Aksiyon Arenası"),
+    "UC3Fii9XR4al_jyYjoa3ZSqw": Kanal("WildBrain Kurtarma İstasyonu"),
+    "UC1fptvVI0T7PywN1YYGTIPg": Kanal("WildBrain Aile Eğlence Evi"),
+    "UCuxauf8ex-QeOjSuWCaMrLA": Kanal("FilmMedya Çocuk", isaret=True, film=True),
     "UC5oAsF12oZ9L9xCV4EvwnOA": Kanal("Cave Club Türkiye", "tt12693830"),
     "UCZLh2PUlnzG1k9LqZAG-QJg": Kanal("Rainbow High Türkiye", "tt13488080"),
     "UC1ly-IKDTz9PQl31F4JtV7w": Kanal("L.O.L. Surprise! Türkiye", "tt15332984"),
@@ -350,6 +363,12 @@ tt2724814 | Arı Maya | Maya the Bee | 2012 | ari maya | 9-25
 tt5828144 | Gökkuşağı Ruby | Rainbow Ruby | 2016 | gokkusagi ruby | 9-25
 tt5687910 | Marsupilami | Marsupilami | 2000 | marsupilami | 18-30
 tt10223226 | Blippi | Blippi | 2017 | blippi; blippi turkce | 5-35
+tt0367367 | Max ve Ruby | Max & Ruby | 2002 | max ve ruby; max ruby | 18-30
+tt1728224 | Pearlie | Pearlie | 2008 | pearlie | 18-30
+tt0235918 | Sihirli Aileler (The Fairly OddParents) | The Fairly OddParents | 2001 | the fairly oddparents; fairly oddparents | 18-30
+tt14865674 | Gecko'nun Garajı | Gecko's Garage - 3D | 2018 | gecko nun garaji; gecko | 4-25
+tt0175863 | Red Kit (Lucky Luke) | Lucky Luke | 1983 | lucky luke; red kit; red kit lucky luke turk; sansli luke | 18-30
+tt23470004 | Baby Alive | Baby Alive | 2019 | baby alive; baby alive turkce | 4-25
 tt9699148 | 44 Kedi | 44 Cats | 2018 | 44 kedi; 44 cats | 10-15
 tt9077350 | Gormiti | Gormiti | 2018 | gormiti | 9-15
 tt3270208 | Küçük Otobüs Tayo | Tayo the Little Bus | 2010 | tayo; kucuk otobus tayo; tayo kucuk otobus; tayo turkce | 9-16
@@ -609,7 +628,7 @@ AFISSIZ = frozenset(
     "tt11237990 tt38349573 tt27618504 tt13499396 tt37522729 tt33543149 tt35660547 tt13066866 tt11372936 tt38627191 tt21103602 tt17374846 "
     "tt15977598 tt15202752 tt38235853 tt39059936 tt11876492 "
     "tt6814630 tt8620634 tt2939026 tt35288568 tt17065486 tt15234990 tt29276069 tt1876868 tt2366915 tt8747458 tt31861620 tt13855868 tt7275814 tt2429834 "
-    "tt8832194 tt8805994 tt10223226".split()
+    "tt8832194 tt8805994 tt10223226 tt23470004".split()
 )
 
 # Bölüm kartında ("3. sezon 4. bölüm") yalnız sırası kataloğunkiyle aynı olduğu bakılarak

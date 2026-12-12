@@ -722,7 +722,7 @@ function sesCiz(dt) {
   var dublajVar = dt._dublajVar || dt._dublaj;   // daha önce dublajla izlendiyse aramayı bekleme
   var resmi = (dt._resmi || []).length;
   y.innerHTML = c(false, 'Altyazılı') + (dublajVar ? c(true, 'Dublaj')
-    : resmi ? '' : '<span style="opacity:.55;font-size:13px;margin-left:6px">' + (dt._dublajVar === false ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…') + '</span>') +
+    : resmi ? '' : '<span style="opacity:.55;font-size:13px;margin-left:6px">' + (dt._dublajVar === false ? 'Türkçe dublajı bulunamadı' : 'Türkçe dublaj aranıyor…') + '</span>') +
     resmiDugme(dt);
   if (resmi) $('resmiBtn').onclick = function () { resmiAc(dt); };
   var l = y.querySelectorAll('[data-ses]');
