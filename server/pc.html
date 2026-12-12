@@ -1478,7 +1478,7 @@ function kopyaDegistir(not) {
 v.addEventListener('loadedmetadata', function () {
   if (!iz || simdiki !== 'oynat') return;
   // görüntüsü çözülemeyen dosya (ör. tarayıcının desteklemediği HEVC)
-  if (v.getAttribute('src') && !v.videoWidth) kopyaDegistir('Bu kopyanın görüntüsü tarayıcıda açılmıyor, başka kopya deneniyor…');
+  if (v.readyState && !v.videoWidth) kopyaDegistir('Bu kopyanın görüntüsü tarayıcıda açılmıyor, başka kopya deneniyor…');
 });
 v.addEventListener('playing', function () {
   if (!iz || iz.sesDenetimi === iz.s) return;
