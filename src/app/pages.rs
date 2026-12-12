@@ -741,8 +741,12 @@ impl App {
         self.poster_row(ui, Feed::new(Kind::Movie, Src::Top), "Çok izlenen filmler", more(Kind::Movie), acts);
         self.poster_row(ui, Feed::new(Kind::Series, Src::Top), "Çok izlenen diziler", more(Kind::Series), acts);
         // resmî YouTube kanallarından; oturum yoksa ya da liste alınamadıysa boş satır görünmez
-        for (k, ad) in [(Kind::Series, "Türkçe dublajlı diziler ve çizgi filmler"), (Kind::Movie, "Türkçe dublajlı filmler")] {
-            let f = Feed::new(k, Src::Dublaj);
+        for (k, src, ad) in [
+            (Kind::Series, Src::Dublaj, "Türkçe dublajlı diziler ve çizgi filmler"),
+            (Kind::Series, Src::DublajAsya, "Türkçe dublajlı Hint ve Asya dizileri"),
+            (Kind::Movie, Src::Dublaj, "Türkçe dublajlı filmler"),
+        ] {
+            let f = Feed::new(k, src);
             self.ensure_feed(&f, &ctx);
             if self.rows.get(&f).is_some_and(|r| !r.items.is_empty()) {
                 self.poster_row(ui, f, ad, None, acts);
@@ -810,6 +814,9 @@ impl App {
             if kind != Kind::Anime && t::chip(ui, "Türkçe dublajlı", None, sel.as_deref() == Some("dublaj")).clicked() {
                 acts.push(Action::BrowseGenre(Some("dublaj".into())));
             }
+            if kind == Kind::Series && t::chip(ui, "Hint ve Asya (dublajlı)", None, sel.as_deref() == Some("dublaj-asya")).clicked() {
+                acts.push(Action::BrowseGenre(Some("dublaj-asya".into())));
+            }
             for (g, tr) in genres_for(kind) {
                 if t::chip(ui, tr, None, sel.as_deref() == Some(*g)).clicked() {
                     acts.push(Action::BrowseGenre(Some(g.to_string())));
@@ -821,6 +828,7 @@ impl App {
             None => Src::Top,
             Some("lang:tr") => Src::Lang("tr".into()),
             Some("dublaj") if kind != Kind::Anime => Src::Dublaj,
+            Some("dublaj-asya") if kind == Kind::Series => Src::DublajAsya,
             Some(g) if genres_for(kind).iter().any(|(e, _)| *e == g) => Src::Genre(g.to_string()),
             Some(_) => Src::Top,
         };

@@ -29,6 +29,7 @@ class Kaynak {
 
   /// Resmî kanallardan Türkçe dublajıyla izlenebilenler (server/dublaj.py)
   static const dublaj = Kaynak._('Dublaj');
+  static const dublajAsya = Kaynak._('DublajAsya');
   static Kaynak tur(String g) => Kaynak._({'Genre': g});
   static Kaynak dil(String d) => Kaynak._({'Lang': d});
   static Kaynak ara(String q) => Kaynak._({'Search': q});

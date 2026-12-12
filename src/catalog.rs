@@ -182,6 +182,8 @@ pub enum Src {
     Lang(String),
     /// Resmî kanallardan Türkçe dublajıyla izlenebilenler (yalnız sunucuda; server/dublaj.py)
     Dublaj,
+    /// Bunların Hint, Pakistan, Tayland… dizileri
+    DublajAsya,
 }
 
 fn skip_part(skip: usize) -> String {
@@ -271,7 +273,7 @@ pub fn feed(kind: Kind, src: &Src, skip: usize) -> Result<Vec<Preview>> {
             }
             return catalog(kind, q);
         }
-        (_, Src::Dublaj) => return Ok(vec![]),
+        (_, Src::Dublaj | Src::DublajAsya) => return Ok(vec![]),
         (_, Src::Lang(lang)) => {
             return dil_listesi(kind != Kind::Movie, lang, skip);
         }

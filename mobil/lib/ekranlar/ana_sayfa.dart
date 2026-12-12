@@ -59,6 +59,7 @@ class AnaSayfaState extends State<AnaSayfa> {
       _Satir('Çok izlenen filmler', Tur.movie, Kaynak.top),
       _Satir('Çok izlenen diziler', Tur.series, Kaynak.top),
       _Satir('Türkçe dublajlı diziler ve çizgi filmler', Tur.series, Kaynak.dublaj),
+      _Satir('Türkçe dublajlı Hint ve Asya dizileri', Tur.series, Kaynak.dublajAsya),
       _Satir('Türkçe dublajlı filmler', Tur.movie, Kaynak.dublaj),
       _Satir('Türk dizileri', Tur.series, Kaynak.dil('tr')),
       _Satir('Şu an trend animeler', Tur.anime, Kaynak.trend),
@@ -114,7 +115,7 @@ class AnaSayfaState extends State<AnaSayfa> {
           if (_devam.isNotEmpty) SliverToBoxAdapter(child: _devamSatiri()),
           for (final s in _satirlar)
             // dublaj listesi henüz yoksa boş satır görünmesin
-            if (s.src != Kaynak.dublaj || (s.ogeler?.isNotEmpty ?? false))
+            if ((s.src != Kaynak.dublaj && s.src != Kaynak.dublajAsya) || (s.ogeler?.isNotEmpty ?? false))
             SliverToBoxAdapter(
               child: PosterSatiri(baslik: s.baslik, ogeler: s.ogeler, hata: s.hata, ac: _ac),
             ),
