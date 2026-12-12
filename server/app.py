@@ -1404,12 +1404,42 @@ def pc_logo():
     return Response(PC_LOGO.read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
 
 
+# Televizyonun belleği ve işlemcisi zayıf: resim, ekranda kapladığı boyda gönderilir
+TV_RESIM_GENISLIK = (160, 240, 320, 480, 640, 1280)
+TV_RESIM_DIR = DATA_DIR / "resim"
+_tv_resim_sayac = 0
+
+
+def _tv_resim_yaz(yol: Path, veri: bytes) -> None:
+    global _tv_resim_sayac
+    try:
+        TV_RESIM_DIR.mkdir(parents=True, exist_ok=True)
+        gecici = yol.with_suffix(f".{threading.get_ident()}")
+        gecici.write_bytes(veri)
+        gecici.replace(yol)
+        _tv_resim_sayac += 1
+        if _tv_resim_sayac % 500 == 0:   # en çok ~15.000 resim (yaklaşık 250 MB)
+            hepsi = sorted((x.stat().st_mtime, x) for x in TV_RESIM_DIR.iterdir())
+            for _, x in hepsi[:-15000]:
+                x.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 @app.get("/tv/resim")
-def tv_resim(u: str):
+def tv_resim(u: str, g: int = 0):
     p = urlparse(u)
     host = (p.hostname or "").lower()
     if p.scheme not in ("http", "https") or not any(host == k or host.endswith("." + k) for k in TV_RESIM_KOKLER):
         raise HTTPException(404)
+    basliklar = {"Cache-Control": "public, max-age=604800"}
+    yol = None
+    if g in TV_RESIM_GENISLIK:
+        yol = TV_RESIM_DIR / (hashlib.sha256(f"{g} {u}".encode()).hexdigest()[:40] + ".jpg")
+        try:
+            return Response(yol.read_bytes(), media_type="image/jpeg", headers=basliklar)
+        except OSError:
+            pass
     try:
         r = _tv_http.get(u)
     except httpx.HTTPError:
@@ -1417,4 +1447,33 @@ def tv_resim(u: str):
     tur = r.headers.get("content-type", "")
     if r.status_code != 200 or not tur.startswith("image/") or len(r.content) > 8_000_000:
         raise HTTPException(404)
-    return Response(r.content, media_type=tur, headers={"Cache-Control": "public, max-age=604800"})
+    if yol is not None:
+        try:
+            im = Image.open(io.BytesIO(r.content))
+            im.draft("RGB", (g, g * 2))
+            im = im.convert("RGB")
+            im.thumbnail((g, g * 2))
+            b = io.BytesIO()
+            im.save(b, "JPEG", quality=82, optimize=True)
+            _tv_resim_yaz(yol, b.getvalue())
+            return Response(b.getvalue(), media_type="image/jpeg", headers=basliklar)
+        except Exception:   # tanınmayan biçim: olduğu gibi gider
+            pass
+    return Response(r.content, media_type=tur, headers=basliklar)
+
+
+class TvOlcumIn(BaseModel):
+    """Televizyonda sayfa ne kadar hızlı, sarma çalışıyor mu (kişi ve yapım bilgisi yok)."""
+    tus: int = 0
+    ort: int = 0
+    en: int = 0
+    atilan: int = 0
+    oge: int = 0
+    sar: str = Field(default="", max_length=160, pattern=r"^[\w .,:;=+-]*$")
+
+
+@app.post("/api/tv/olcum")
+def tv_olcum(b: TvOlcumIn, request: Request, acc=Depends(current_account)):
+    m = re.search(r"Model/([\w-]{1,30})", request.headers.get("user-agent", ""))
+    log.info("tv olcum %s tus=%d ort=%dms en=%dms atilan=%d oge=%d %s", m[1] if m else "-", b.tus, b.ort, b.en, b.atilan, b.oge, b.sar)
+    return {"ok": True}
