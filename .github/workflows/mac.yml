@@ -44,8 +44,30 @@ jobs:
             ad: intel
             ciplak: torbank-macos-x86_64
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
+
+      # release.yml'de Mac makinesi bulunamayıp iş iptal olursa (GitHub kuyruğu): main'e
+      # sonraki push'ta yayındaki sürümün eksik Mac dosyası tamamlanır, var olana dokunulmaz.
+      - name: Sürüm
+        id: s
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ inputs.surum }}
+        run: |
+          V="$SURUM"
+          if [ -z "$V" ] && [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ]; then
+            C=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+            BILGI=$(gh release view "v$C" --repo "${{ github.repository }}" --json isPrerelease,assets -q '(.isPrerelease|tostring), .assets[].name' 2>/dev/null || true)
+            if [ "$(echo "$BILGI" | head -1)" = false ] && ! echo "$BILGI" | grep -qx "${{ matrix.ciplak }}"; then
+              V="$C"
+              echo "v$C release'inde ${{ matrix.ciplak }} eksik, tamamlanacak."
+            fi
+          fi
+          echo "surum=$V" >> "$GITHUB_OUTPUT"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -134,7 +156,7 @@ jobs:
           path: ${{ env.DMG }}
 
       - name: Release'e ekle
-        if: inputs.surum != ''
+        if: steps.s.outputs.surum != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "v${{ inputs.surum }}" "$DMG" "${{ matrix.ciplak }}" --clobber --repo "${{ github.repository }}"
+        run: gh release upload "v${{ steps.s.outputs.surum }}" "$DMG" "${{ matrix.ciplak }}" --clobber --repo "${{ github.repository }}"
