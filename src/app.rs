@@ -625,11 +625,8 @@ impl App {
         });
     }
 
-    /// Yabancı yapımın resmî YouTube kanallarındaki Türkçe dublajlı bölümleri.
+    /// Yapımın resmî YouTube kanallarındaki Türkçe bölümleri.
     fn resmi_bak(&mut self, ctx: &egui::Context) {
-        if self.detail_turkish() {
-            return;
-        }
         let Some(d) = self.detail.as_ref() else { return };
         let Some(m) = d.meta.as_ref() else { return };
         let x = d.extras.clone().unwrap_or_default();
@@ -637,8 +634,9 @@ impl App {
         let yil = m.preview.year.as_deref().and_then(|y| y.get(..4)).and_then(|y| y.parse().ok()).unwrap_or(0);
         let (id, dizi, ad_tr) = (d.preview.id.clone(), !m.episodes.is_empty(), x.ad_tr.unwrap_or_default());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let imdb = m.preview.id.clone();
         std::thread::spawn(move || {
-            if let Ok(l) = crate::backend::resmi_dublaj(&ad, &ad_tr, dizi, yil) {
+            if let Ok(l) = crate::backend::resmi_dublaj(&imdb, &ad, &ad_tr, dizi, yil) {
                 let _ = tx.send(Msg::Resmi(id, l));
                 ctx.request_repaint();
             }
@@ -1443,8 +1441,13 @@ impl App {
                 Action::WatchYoutube(tg, v) => self.watch_youtube(tg, v, ctx),
                 Action::Resume(e) => self.resume(e, ctx),
                 Action::Forget(key) => {
-                    self.social.forget_history(&key);
-                    self.history.retain(|e| e.key != key);
+                    // dizinin öbür yarım bölümleri de gider, yoksa yerine onlar çıkardı
+                    let yapim = self.history.iter().find(|e| e.key == key).map(|e| e.yapim().to_string());
+                    let sil = |e: &Entry| e.key == key || (!e.finished() && Some(e.yapim()) == yapim.as_deref());
+                    for e in self.history.iter().filter(|e| sil(e)) {
+                        self.social.forget_history(&e.key);
+                    }
+                    self.history.retain(|e| !sil(e));
                     history::save(&self.history);
                 }
                 Action::Season(s) => {

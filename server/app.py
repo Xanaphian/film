@@ -1151,6 +1151,7 @@ from fastapi.exceptions import RequestValidationError  # noqa: E402
 from youtube import make_router as youtube_router  # noqa: E402
 import esitle  # noqa: E402
 import indir  # noqa: E402
+import izleme  # noqa: E402
 import birlikte  # noqa: E402
 import dublaj  # noqa: E402
 import yerli  # noqa: E402
@@ -1188,6 +1189,7 @@ def _cekirdek_sor(yol: str, govde: dict):
 
 
 app.include_router(yerli.make_router(current_account, _cekirdek_sor))
+app.include_router(izleme.make_router(current_account, own_profile, db, _cekirdek_sor))
 
 
 @app.post("/api/cekirdek/{yol:path}")
@@ -1206,6 +1208,16 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
     if len(govde) > 1_000_000:
         raise HTTPException(413, "İstek çok büyük")
     altyazi = yol == "altyazi/indir"
+    istek = {}
+    if yol in ("katalog/feed", "katalog/catalog", "katalog/meta", "kaynak/bul"):
+        try:
+            istek = json.loads(govde or b"{}")
+        except ValueError:
+            istek = {}
+        istek = istek if isinstance(istek, dict) else {}
+        # "Türkçe dublaj" satırı çekirdekten değil resmî kanal listesinden gelir
+        if (hazir := dublaj.katalog(yol, istek)) is not None:
+            return {"sonuc": hazir}
     from starlette.concurrency import run_in_threadpool
 
     try:
@@ -1220,8 +1232,13 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
         veri = r.json()
     except ValueError:
         raise HTTPException(502, "Sunucu çekirdeği bozuk yanıt verdi")
+    if r.status_code != 200 and yol == "katalog/meta" and (detay := dublaj.yedek_detay(istek)):
+        return {"sonuc": detay}
     if r.status_code != 200:
         raise HTTPException(r.status_code if r.status_code in (400, 404, 502) else 502, veri.get("error") or "Hata")
+    if istek:
+        # "mucize", "kulak jack" gibi yalnız Türkçe adıyla bilinenler de bulunsun
+        dublaj.katalog_ekle(yol, istek, veri.get("sonuc"))
     if altyazi and isinstance(veri.get("sonuc"), list):
         try:
             video = _video_anahtari(json.loads(govde or b"{}").get("hint") or {})

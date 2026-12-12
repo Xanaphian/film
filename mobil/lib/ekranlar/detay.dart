@@ -87,12 +87,12 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
 
   Future<void> _resmiBak() async {
     final d = _d;
-    if (d == null || _turkce) return;
+    if (d == null) return;
     final e = _e;
     final ad = e != null && e.orijinalDil == 'en' ? e.orijinalAd ?? d.onizleme.ad : d.onizleme.ad;
     final yil = int.tryParse(RegExp(r'^\d{4}').stringMatch(d.onizleme.yil ?? '') ?? '') ?? 0;
     try {
-      final l = await resmiDublaj(ad, e?.adTr ?? '', dizi: d.bolumler.isNotEmpty, yil: yil);
+      final l = await resmiDublaj(d.onizleme.id, ad, e?.adTr ?? '', dizi: d.bolumler.isNotEmpty, yil: yil);
       if (mounted) setState(() => _resmi = l);
     } catch (_) {}
   }
@@ -101,36 +101,78 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
 
   void _resmiAc() {
     if (_resmi.length == 1) return _resmiOynat(_resmi.first);
+    // bölmeler: sezonlar ve (varsa) birkaç bölümün arka arkaya olduğu uzun videolar (-1)
+    final bolmeler = _resmi.where((v) => !v.uzun).map((v) => v.sezon).whereType<int>().toSet().toList()..sort();
+    if (_resmi.any((v) => v.uzun) && _resmi.any((v) => !v.uzun)) bolmeler.add(-1);
+    int? secili;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (c) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.75,
-        maxChildSize: 0.95,
-        builder: (c, kaydir) => ListView.builder(
-          controller: kaydir,
-          itemCount: _resmi.length,
-          itemBuilder: (c, i) {
-            final v = _resmi[i];
-            return ListTile(
-              leading: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: SizedBox(width: 96, height: 54, child: Resim(v.kapak)),
+      builder: (c) => StatefulBuilder(
+        builder: (c, yenile) {
+          final liste = _resmi
+              .where((v) => secili == null || (secili == -1 ? v.uzun : !v.uzun && v.sezon == secili))
+              .toList();
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.75,
+            maxChildSize: 0.95,
+            builder: (c, kaydir) => Column(children: [
+              if (bolmeler.length > 1 || (bolmeler.isNotEmpty && _resmi.length > 20))
+                SizedBox(
+                  height: 48,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    children: [
+                      for (final b in <int?>[null, ...bolmeler])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(b == null ? 'Hepsi' : (b == -1 ? 'Uzun videolar' : '$b. sezon'),
+                                style: TextStyle(color: secili == b ? R.bg : R.metin)),
+                            selected: secili == b,
+                            onSelected: (_) => yenile(() => secili = b),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: ListView.builder(
+                  controller: kaydir,
+                  itemCount: liste.length,
+                  itemBuilder: (c, i) {
+                    final v = liste[i];
+                    return ListTile(
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: SizedBox(width: 96, height: 54, child: Resim(v.kapak)),
+                      ),
+                      title: Text(v.etiket, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(v.kanal, maxLines: 1, style: const TextStyle(color: R.soluk, fontSize: 12)),
+                      onTap: () {
+                        Navigator.pop(c);
+                        _resmiOynat(v);
+                      },
+                    );
+                  },
+                ),
               ),
-              title: Text(v.etiket, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text(v.kanal, maxLines: 1, style: const TextStyle(color: R.soluk, fontSize: 12)),
-              onTap: () {
-                Navigator.pop(c);
-                _resmiOynat(v);
-              },
-            );
-          },
-        ),
+            ]),
+          );
+        },
       ),
     );
   }
+
+  Widget _resmiDugme() => ActionChip(
+        avatar: const Icon(Icons.smart_display, size: 18, color: R.metin),
+        label: Text(_resmi.length == 1 ? 'Türkçe izle · YouTube' : 'Türkçe bölümler (${_resmi.length}) · YouTube',
+            style: const TextStyle(color: R.metin)),
+        onPressed: _resmiAc,
+      );
 
   /// Seçilmediyse bu yapımın son izlendiği ses
   bool get _dublaj {
@@ -283,6 +325,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             child: const Text('Türk yapımı · Türkçe sesli kaynaklar', style: TextStyle(color: R.hazirFg, fontSize: 12)),
           ),
         ],
+        if (_turkce && _resmi.isNotEmpty) ...[const SizedBox(height: 12), _resmiDugme()],
         if (!_turkce) ...[
           const SizedBox(height: 12),
           Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
@@ -293,12 +336,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
                 onSelected: (_) => setState(() => _dublajSecim = tr),
               ),
             if (_resmi.isNotEmpty)
-              ActionChip(
-                avatar: const Icon(Icons.smart_display, size: 18, color: R.metin),
-                label: Text(_resmi.length == 1 ? 'Türkçe izle · YouTube' : 'Türkçe bölümler (${_resmi.length}) · YouTube',
-                    style: const TextStyle(color: R.metin)),
-                onPressed: _resmiAc,
-              )
+              _resmiDugme()
             else if (!_dublajVar && !_dublaj)
               Text(_dublajBakildi ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…',
                   style: const TextStyle(color: R.silik, fontSize: 12.5)),

@@ -18,25 +18,31 @@ html,body{margin:0;padding:0;background:#0b0b0f;color:#fff;font-family:"Segoe UI
 #kok{position:absolute;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;overflow:hidden}
 .ekran{position:absolute;left:0;top:0;width:1280px;height:720px;display:none}
 .ekran.acik{display:block}
-.dug{display:inline-block;background:#ffffff26;color:#fff;border:0;border-radius:8px;padding:11px 24px;font-size:21px;font-weight:600;cursor:pointer;margin:0 8px 8px 0;user-select:none;transition:transform .1s}
-.dug.odak{background:#fff;color:#000;transform:scale(1.05)}
-.bolum.odak{border-color:#fff;background:#e50914;transform:scale(1.04)}
-.sayfala.odak{border-color:#fff;background:#e50914}
-input.odak{border-color:#e50914;box-shadow:0 0 0 4px #fff}
-body.tus *{cursor:none!important}
+.dug{display:inline-block;vertical-align:top;height:54px;line-height:50px;padding:0 24px;margin:0 10px 10px 0;border:2px solid transparent;border-radius:10px;background:rgba(255,255,255,.14);color:#fff;font-size:20px;font-weight:600;white-space:nowrap;cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .12s,background-color .12s,color .12s}
+.dug svg,.sayfala svg{width:24px;height:24px;vertical-align:middle;margin:-4px 10px 0 -4px;fill:currentColor}
+.dug.tek{padding:0 13px}
+.dug.tek svg{margin:-4px 0 0}
+.dug.odak{background:#fff;color:#0b0b0f;border-color:#fff;transform:scale(1.05);box-shadow:0 6px 24px rgba(0,0,0,.5)}
+.bolum.odak{border-color:#fff;background:#2c2c36;transform:scale(1.05);box-shadow:0 10px 30px rgba(0,0,0,.6);z-index:2}
+.sayfala.odak{border-color:#fff;background:#3a3a46}
+input.odak{border-color:#fff}
+#imlec{position:absolute;left:0;top:0;width:34px;height:44px;z-index:50;pointer-events:none;display:none;will-change:transform}
+#imlec svg{width:34px;height:44px;display:block}
+.imlecli,.imlecli *{cursor:none!important}
 .dug.ana{background:#e50914}
-.dug.ana.odak{background:#fff;color:#000}
-.dug.kucuk{font-size:20px;padding:10px 18px}
-.dug.sec{background:#fff;color:#000}
-.sekme{background:none;color:#b3b3b3;font-weight:500;padding:8px 14px;border-radius:6px}
-.sekme.sec{background:none;color:#fff;font-weight:700}
-.sekme.odak{background:#fff;color:#000}
-.cip{background:#0000;border:2px solid #ffffff59;border-radius:22px;font-size:18px;font-weight:500;padding:7px 18px;margin:0 6px 0 0;color:#e5e5e5}
-.cip.odak{background:#fff;color:#000;border-color:#fff}
+.dug.ana.odak{background:#fff;color:#0b0b0f}
+.dug.kucuk{font-size:18px;height:44px;line-height:40px;padding:0 18px;border-radius:9px}
+.dug.sec{background:rgba(255,255,255,.3);border-color:rgba(255,255,255,.55)}
+.dug.sec.odak{background:#fff;border-color:#fff;color:#0b0b0f}
+.dug.sekme{background:none;color:#b8b8c2;font-weight:600;padding:0 16px;margin-right:2px}
+.dug.sekme.sec{background:rgba(255,255,255,.14);border-color:transparent;color:#fff}
+.dug.sekme.odak,.dug.sekme.sec.odak{background:#fff;color:#0b0b0f}
+.dug.cip{background:rgba(255,255,255,.08);border:2px solid transparent;border-radius:21px;height:42px;line-height:38px;font-size:17px;font-weight:600;padding:0 18px;margin:0 8px 0 0;color:#dedee6}
+.dug.cip.odak{background:#fff;color:#0b0b0f;border-color:#fff}
 .ipucu{color:#9a9aa8;font-size:18px}
 .k{display:inline-block;background:#fff;color:#000;border-radius:6px;padding:0 8px;font-weight:bold;margin:0 4px}
-input{font-size:28px;padding:14px 18px;border-radius:10px;border:3px solid #444;background:#1b1b22;color:#fff;width:560px;margin-bottom:18px}
-input:focus{border-color:#e50914;outline:none}
+input{font-family:inherit;font-size:24px;height:60px;padding:0 20px;border-radius:12px;border:2px solid rgba(255,255,255,.18);background:#1b1b22;color:#fff;width:560px;margin-bottom:16px;-webkit-appearance:none}
+input:focus{border-color:#fff;outline:none}
 h1{font-size:44px;margin:0 0 20px}
 h2{font-size:28px;margin:0 0 12px;color:#ddd}
 /* giriş */
@@ -44,7 +50,7 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 #giris .logo{font-size:56px;font-weight:800;color:#e50914;margin-bottom:30px}
 #hata{color:#ff6b6b;font-size:22px;min-height:30px}
 /* ana */
-#ust{position:absolute;left:0;top:0;width:1280px;height:70px;padding:14px 50px;z-index:3;background:linear-gradient(#0b0b0f,#0b0b0f00)}
+#ust{position:absolute;left:0;top:0;width:1280px;height:70px;padding:14px 50px;z-index:3;background:linear-gradient(#0b0b0f,rgba(11,11,15,0))}
 #ust .logo{display:inline-block;font-size:28px;font-weight:800;color:#e50914;margin-right:26px;vertical-align:top;padding-top:6px;letter-spacing:-.5px}
 #icerik{position:absolute;left:0;top:70px;width:1280px;height:650px}
 #satirlar{position:absolute;left:0;top:0;width:1280px;height:650px;overflow:hidden}
@@ -54,19 +60,29 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 #cipler{padding:4px 0 14px 50px}
 .sira{white-space:nowrap;overflow:hidden;padding:10px 0 10px 8px;margin-left:-8px}
 .kart{display:inline-block;vertical-align:top;width:150px;margin:0 10px 0 0;cursor:pointer;border:3px solid transparent;border-radius:9px;position:relative;transition:transform .12s}
-.kart.odak{border-color:#fff;transform:scale(1.06);z-index:2}
+.kart.odak{border-color:#fff;transform:scale(1.07);z-index:2}
+.kart.odak .afis{box-shadow:0 10px 30px rgba(0,0,0,.7)}
 .kart .ad,.kart .yil{visibility:hidden}
-.kart.odak .ad,.kart.odak .yil,.kart.devam .ad{visibility:visible}
+.kart.odak .ad,.kart.odak .yil{visibility:visible}
 .kart .yil{font-size:12.5px;color:#8c8c96;padding:1px 2px 0;white-space:nowrap;overflow:hidden}
 .kart .yil b{color:#f5c542;font-weight:600}
-.afis{position:relative;width:142px;height:213px;border-radius:6px;overflow:hidden;background:#2a2a33}
+.afis{position:relative;width:142px;height:213px;border-radius:7px;overflow:hidden;background:#22222b}
+.kart.genis{width:286px;margin-right:14px}
+.genis .afis,.genis .afis img,.genis .afisAd{width:280px;height:158px}
+.genis .afis .golge{position:absolute;z-index:2;left:0;right:0;bottom:0;height:70px;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.85))}
+.genis .afis .oyn{position:absolute;z-index:3;left:12px;bottom:14px;width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.92);color:#0b0b0f;text-align:center}
+.genis .afis .oyn svg{width:20px;height:20px;margin:7px 0 0 1px;fill:currentColor}
+.genis .afis .kalan{position:absolute;z-index:3;right:12px;bottom:20px;font-size:15px;font-weight:600;color:#fff}
+.kart.genis .ad{visibility:visible;font-size:17px;font-weight:600;color:#fff;padding-top:8px}
+.kart.genis .alt2{font-size:15px;color:#a5a5b2;padding:1px 2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .afis img{position:absolute;z-index:1;left:0;top:0;width:142px;height:213px;object-fit:cover}
 .afisAd{position:absolute;left:0;top:0;width:142px;height:213px;padding:12px;white-space:normal;font-size:17px;color:#bbb;display:flex;align-items:center;justify-content:center;text-align:center}
 .kart .ad{font-size:14px;padding:4px 2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ccc}
-.kart .bar{height:5px;background:#555;margin-top:4px;border-radius:3px;overflow:hidden}
+.kart .bar{position:absolute;z-index:4;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.28)}
 .kart .bar i{display:block;height:5px;background:#e50914}
 .bekliyor{height:213px;line-height:213px}
-.sayfala{display:inline-block;vertical-align:top;width:90px;height:240px;margin-top:4px;border-radius:12px;background:#24242c;font-size:44px;text-align:center;line-height:240px;cursor:pointer;border:4px solid transparent}
+.sayfala{display:inline-block;vertical-align:top;width:64px;border-radius:10px;background:rgba(255,255,255,.1);text-align:center;cursor:pointer;border:3px solid transparent;margin:0 12px 12px 0}
+.sayfala svg{margin:0}
 #aramaSonuc .sira{margin-bottom:4px}
 #kat{position:absolute;left:0;top:0;width:1280px;height:650px;overflow:hidden}
 #katBas{padding:6px 50px 6px}
@@ -76,15 +92,29 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 .serbest #kat{overflow-y:auto}
 /* detay */
 #detay .arka{position:absolute;left:0;top:0;width:1280px;height:720px;background-size:cover;background-position:center}
-#detay .ort{position:absolute;left:0;top:0;width:1280px;height:720px;background:linear-gradient(90deg,#000f 0%,#000d 45%,#0004 100%)}
-#detay .govde{position:absolute;left:60px;top:46px;width:1160px}
-#detay .bilgi{font-size:20px;color:#ccc;margin-bottom:14px}
-#detay .ozet{font-size:21px;line-height:1.45;color:#ddd;width:700px;max-height:124px;overflow:hidden;margin-bottom:18px}
+#detay .ort{position:absolute;left:0;top:0;width:1280px;height:720px;background:linear-gradient(90deg,rgba(11,11,15,.97) 0%,rgba(11,11,15,.86) 42%,rgba(11,11,15,.15) 80%,rgba(11,11,15,0) 100%),linear-gradient(0deg,#0b0b0f 0%,rgba(11,11,15,0) 45%)}
+#detay .govde{position:absolute;left:60px;top:44px;width:1180px}
+#detay h1{font-size:50px;line-height:1.08;font-weight:800;letter-spacing:-1px;margin:0 0 12px;max-width:860px;text-shadow:0 2px 14px rgba(0,0,0,.5)}
+#detay.film .govde{top:150px}
+#detay.dizi .govde{top:28px}
+#detay.dizi h1{font-size:44px;max-width:1120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#detay.dizi .ozet{max-height:58px;margin-bottom:16px}
+#detay .bilgi{font-size:19px;color:#c9c9d3;margin-bottom:14px}
+.bilgi i{font-style:normal;color:#6f6f7d;margin:0 9px}
+.bilgi b{color:#f5c542}
+#detay .ozet{font-size:20px;line-height:1.45;color:#dcdce4;width:720px;max-height:116px;overflow:hidden;margin-bottom:20px}
+#detay .sure{width:420px;margin:0 0 16px;font-size:17px;color:#c9c9d3}
+#detay .sure div{height:5px;border-radius:3px;background:rgba(255,255,255,.25);overflow:hidden;margin-bottom:8px}
+#detay .sure div i{display:block;height:5px;background:#e50914}
+.not{display:inline-block;height:44px;line-height:44px;font-size:17px;color:#a5a5b2;margin-right:12px}
+.not svg{width:20px;height:20px;fill:currentColor;vertical-align:middle;margin:-3px 8px 0 0}
 #bolumler{margin-top:8px}
-.bolum{display:inline-block;vertical-align:top;width:268px;margin:0 12px 12px 0;cursor:pointer;border:3px solid transparent;border-radius:10px;background:#1b1b22cc;overflow:hidden}
+.bolum{position:relative;display:inline-block;vertical-align:top;width:268px;margin:0 12px 12px 0;cursor:pointer;border:3px solid transparent;border-radius:12px;background:#1b1b22;overflow:hidden;transition:transform .12s}
+.bolum .izl{position:absolute;right:8px;top:8px;height:26px;line-height:26px;border-radius:13px;padding:0 10px;font-size:14px;font-weight:600;background:rgba(11,11,15,.85)}
+.bolum .cz{position:absolute;left:0;right:0;top:105px;height:5px;background:rgba(255,255,255,.28)}
+.bolum .cz i{display:block;height:5px;background:#e50914}
 .bolum img,.bolum .bos{width:262px;height:110px;object-fit:cover;display:block;background:#2a2a33}
-.bolum .ad{font-size:17px;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bolum .izlendi{position:absolute}
+.bolum .ad{font-size:17px;font-weight:600;padding:9px 12px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #rKap{position:absolute;left:0;top:0;width:1280px;height:720px;overflow:hidden;padding:36px 40px 0 60px}
 .serbest #rKap{overflow-y:auto}
 #rKap h1{font-size:36px;margin:0 0 4px}
@@ -105,25 +135,33 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 #alt{position:absolute;left:60px;right:60px;bottom:52px;text-align:center;font-size:40px;line-height:1.3;pointer-events:none;text-shadow:0 0 5px #000,0 0 3px #000,2px 2px 2px #000}
 #alt span{background:rgba(0,0,0,.45);padding:2px 12px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 #alt.yukari{bottom:150px}
-#kontrol{position:absolute;left:0;bottom:0;width:1280px;padding:80px 50px 18px;background:linear-gradient(#0000,#000d 55%);display:none}
+#kontrol{position:absolute;left:0;bottom:0;width:1280px;padding:110px 50px 24px;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.88) 62%);display:none}
 #kontrol.acik{display:block}
 .serbest #satirlar{overflow-y:auto;-webkit-overflow-scrolling:touch}
 .serbest .sira{overflow-x:auto;-webkit-overflow-scrolling:touch}
-#oBaslik{font-size:22px;font-weight:700;margin-bottom:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e5e5e5}
-.cubukSatir{position:relative;padding-right:170px;margin-bottom:10px}
-#cubuk{position:relative;height:6px;background:#ffffff40;border-radius:3px;cursor:pointer;top:9px}
-#dolu{position:absolute;left:0;top:0;height:6px;background:#e50914;border-radius:3px}
-#dolu:after{content:'';position:absolute;right:-8px;top:-5px;width:16px;height:16px;border-radius:50%;background:#e50914}
-#tampon{position:absolute;left:0;top:0;height:6px;background:#ffffff40;border-radius:3px}
+#oBaslik{font-size:26px;font-weight:700;margin-bottom:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
+.cubukSatir{position:relative;padding-right:180px;margin-bottom:22px}
+#cubuk{position:relative;height:8px;background:rgba(255,255,255,.25);border-radius:4px;cursor:pointer;top:8px}
+#dolu{position:absolute;left:0;top:0;height:8px;background:#e50914;border-radius:4px}
+#dolu:after{content:'';position:absolute;right:-9px;top:-5px;width:18px;height:18px;border-radius:50%;background:#fff}
+#tampon{position:absolute;left:0;top:0;height:8px;background:rgba(255,255,255,.25);border-radius:4px}
 #zaman{position:absolute;right:0;top:0;width:160px;text-align:right;font-size:18px;color:#ddd}
-.odug{background:none;font-size:20px;font-weight:600;padding:8px 16px;margin:0 4px 0 0;color:#fff}
-.odug.odak{background:#fff;color:#000}
-.odug.buyuk{font-size:26px;padding:4px 16px}
+.dug.odug{background:none;font-size:18px;height:48px;line-height:44px;padding:0 15px;margin:0 4px 0 0}
+.dug.odug.odak{background:#fff;color:#0b0b0f}
+.dug.odug.buyuk svg{width:32px;height:32px}
 .sag{float:right}
-#ust2{position:absolute;right:30px;top:24px;font-size:22px;background:#000a;border-radius:10px;padding:8px 16px;display:none}
-#bildirim{position:absolute;left:50%;top:40px;transform:translateX(-50%);font-size:26px;background:#000c;border-radius:12px;padding:12px 26px;display:none;white-space:nowrap}
-#sonraki{position:absolute;right:40px;bottom:150px;display:none}
-#yardim{position:absolute;right:24px;bottom:12px;z-index:5;font-size:15px;color:#aaa;background:#000a;border-radius:8px;padding:5px 10px}
+#bildirim{position:absolute;left:50%;top:40px;transform:translateX(-50%);font-size:22px;font-weight:600;background:rgba(20,20,26,.92);border-radius:14px;padding:14px 26px;display:none;white-space:nowrap;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+#kutu{position:absolute;right:50px;bottom:170px;z-index:3;display:none}
+#kutu .dug{margin:0 10px 0 0}
+#kutu .dug.atla{margin:0;height:60px;line-height:56px;font-size:22px;padding:0 28px;background:#fff;color:#0b0b0f}
+#kutu .atla svg{margin:-4px -6px 0 10px}
+.sonrakiKart{width:520px;background:rgba(24,24,31,.96);border-radius:16px;padding:16px;box-shadow:0 14px 44px rgba(0,0,0,.65);overflow:hidden}
+.sonrakiKart img{float:left;width:190px;height:107px;object-fit:cover;border-radius:9px;margin-right:18px;background:#2a2a33}
+.sonrakiKart .yazi{overflow:hidden}
+.kucukYazi{font-size:15px;color:#a5a5b2}
+.sonrakiKart .adi{font-size:19px;font-weight:700;margin:3px 0 13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sonrakiKart .dug{height:46px;line-height:42px;font-size:17px;padding:0 16px}
+#yardim{position:absolute;right:24px;bottom:12px;z-index:5;font-size:15px;color:#b8b8c2;background:rgba(11,11,15,.85);border-radius:9px;padding:6px 12px}
 #yardim .k{font-size:13px;padding:0 6px;margin:0 2px}
 .serbest #yardim,.serbest #tuslar{display:none!important}
 #tuslar{position:absolute;left:50px;top:26px;font-size:16px;color:#bbb;display:none}
@@ -132,6 +170,7 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 </head>
 <body>
 <div id="kok">
+<div id="imlec"></div>
 <div id="yardim"><span class="k">2</span><span class="k">4</span><span class="k">6</span><span class="k">8</span> gezin &nbsp; <span class="k">5</span> seç &nbsp; <span class="k">0</span> geri</div>
 
 <!-- GİRİŞ -->
@@ -158,8 +197,8 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
     <span class="dug kucuk" data-sekme="ev">Ana sayfa</span>
     <span class="dug kucuk" data-sekme="Movie">Filmler</span>
     <span class="dug kucuk" data-sekme="Series">Diziler</span>
-    <span class="dug kucuk" data-sekme="ara">🔍 Ara</span>
-    <span class="dug kucuk" id="profilDegis" style="float:right">Profil</span>
+    <span class="dug kucuk" data-sekme="ara"><i data-ik="ara"></i>Ara</span>
+    <span class="dug kucuk" id="profilDegis" style="float:right"><i data-ik="kisi"></i>Profil</span>
   </div>
   <div id="icerik"></div>
 </div>
@@ -178,7 +217,7 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 
 <!-- YOUTUBE'UN KENDİ OYNATICISI -->
 <div class="ekran" id="gomulu">
-  <div id="gomUst"><span id="gomAd"></span><span class="sag"><span class="dug kucuk" id="gomKopya">Başka kopya</span><span class="dug kucuk" id="gomSonraki">Sonraki bölüm ▶</span></span></div>
+  <div id="gomUst"><span id="gomAd"></span><span class="sag"><span class="dug kucuk" id="gomKopya">Başka kopya</span><span class="dug kucuk" id="gomSonraki"><i data-ik="ileri"></i>Sonraki bölüm</span></span></div>
   <div id="gomKap"></div>
 </div>
 
@@ -198,24 +237,24 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 
 <!-- OYNATICI -->
 <div class="ekran" id="oynat">
-  <video id="v" preload="auto"></video>
+  <video id="v" preload="auto" playsinline webkit-playsinline></video>
   <div id="alt"></div>
   <div id="bildirim"></div>
   <div id="tuslar"><span class="k">5</span> oynat/durdur &nbsp; <span class="k">4</span><span class="k">6</span> ±10 sn &nbsp; <span class="k">7</span><span class="k">9</span> ±1 dk &nbsp; <span class="k">1</span><span class="k">3</span> ±5 dk &nbsp; <span class="k">2</span> düğmeler  &nbsp; <span class="k">0</span> çık</div>
-  <div id="oynatKap"><span class="dug ana" id="sonraki">Sonraki bölüm ▶</span>
+  <div id="oynatKap"><div id="kutu"></div>
   <div id="kontrol">
     <div id="oBaslik"></div>
     <div class="cubukSatir"><div id="cubuk"><div id="tampon"></div><div id="dolu"></div></div><div id="zaman">0:00</div></div>
-    <div id="altAyar" style="display:none;text-align:right;margin-bottom:6px"><span class="dug odug" data-o="b-">A− Küçült</span><span class="dug odug" data-o="b+">A+ Büyüt</span><span class="dug odug" data-o="k-">◂ Erken 0,5 sn</span><span class="dug odug" data-o="k+">Geç 0,5 sn ▸</span><span class="dug odug" data-o="k0">Kaydırmayı sıfırla</span></div>
-    <span class="dug odug buyuk" data-o="dur" id="durBtn">❚❚</span>
-    <span class="dug odug" data-o="-10">↺ 10</span>
-    <span class="dug odug" data-o="10">10 ↻</span>
+    <div id="altAyar" style="display:none;text-align:right;margin-bottom:6px"><span class="dug odug" data-o="b-">Küçült</span><span class="dug odug" data-o="b+">Büyüt</span><span class="dug odug" data-o="k-">0,5 sn erken</span><span class="dug odug" data-o="k+">0,5 sn geç</span><span class="dug odug" data-o="k0">Kaydırmayı sıfırla</span></div>
+    <span class="dug odug buyuk" data-o="dur" id="durBtn"></span>
+    <span class="dug odug" data-o="-10">−10 sn</span>
+    <span class="dug odug" data-o="10">+10 sn</span>
     <span class="sag">
     <span class="dug odug" data-o="alt" id="altBtn">Altyazı: Türkçe</span>
-    <span class="dug odug" data-o="ayar">Aa</span>
-    <span class="dug odug" data-o="kaynak">Başka kopya</span>
-    <span class="dug odug" data-o="bolum" id="bolumBtn" style="display:none">Sonraki bölüm ▸</span>
-    <span class="dug odug" data-o="geri">✕ Çık</span>
+    <span class="dug odug" data-o="ayar"><i data-ik="yazi"></i>Ayarla</span>
+    <span class="dug odug" data-o="kaynak"><i data-ik="degis"></i>Başka kopya</span>
+    <span class="dug odug" data-o="bolum" id="bolumBtn" style="display:none"><i data-ik="ileri"></i>Sonraki bölüm</span>
+    <span class="dug odug" data-o="geri"><i data-ik="kapat"></i>Çık</span>
     </span>
   </div></div>
 </div>
@@ -232,10 +271,20 @@ function sureYaz(s) {
   var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sn = s % 60;
   return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (sn < 10 ? '0' : '') + sn;
 }
+var IKON = {
+  oynat: 'M8 5v14l11-7z', dur: 'M6 5h4v14H6zM14 5h4v14h-4z', geri: 'M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z',
+  bastan: 'M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z', ara: 'M15.5 14h-.8l-.3-.3a6.5 6.5 0 1 0-.7.7l.3.3v.8l5 5 1.5-1.5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z',
+  sol: 'M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z', sag: 'M8.6 16.6 10 18l6-6-6-6-1.4 1.4L13.2 12z', ileri: 'M6 18l8.5-6L6 6zM16 6v12h2V6z',
+  kapat: 'M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z', tamam: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
+  kisi: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z',
+  yazi: 'M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zM4 12h4v2H4zm10 6H4v-2h10zm6 0h-4v-2h4zm0-4H10v-2h10z',
+  liste: 'M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z', degis: 'M12 4V1L8 5l4 4V6a6 6 0 0 1 5.3 8.8l1.5 1.5A8 8 0 0 0 12 4zm0 14a6 6 0 0 1-5.3-8.8L5.2 7.7A8 8 0 0 0 12 20v3l4-4-4-4z'
+};
+function ikon(a) { return '<svg viewBox="0 0 24 24"><path d="' + IKON[a] + '"/></svg>'; }
 function bekle(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
 // Televizyon değilse (telefon, bilgisayar) satırlar parmakla/tekerlekle kaydırılır
-var TV = /OMI|HbbTV|SmartTV|SMART-TV|Opera TV|Vestel|Tizen|Web0S|NetCast|Viera|BRAVIA/i.test(navigator.userAgent);
+var TV = /OMI|HbbTV|SmartTV|SMART-TV|Opera TV|Vestel|Tizen|Web0S|NetCast|Viera|BRAVIA/i.test(navigator.userAgent) || /[?&]tv=1/.test(location.search);   // ?tv=1: tanınmayan televizyonda elle
 if (!TV) document.documentElement.className = 'serbest';
 var fareyle = false;
 // Ekranı 1280x720 tasarımdan televizyonun gerçek boyutuna ölçekle
@@ -248,6 +297,7 @@ olcekle();
 
 // ---------------------------------------------------------------- sunucu
 var oturum = {};
+var saatFarki = 0;   // televizyonların saati yanlış olabiliyor; kayıtlar sunucunun saatiyle yazılır
 try { oturum = JSON.parse(localStorage.getItem('wn_tv') || '{}'); } catch (e) { oturum = {}; }
 function oturumKaydet() { try { localStorage.setItem('wn_tv', JSON.stringify(oturum)); } catch (e) {} }
 
@@ -259,6 +309,8 @@ function istek(yontem, yol, govde, sure) {
     x.setRequestHeader('content-type', 'application/json');
     if (oturum.jeton) x.setRequestHeader('authorization', 'Bearer ' + oturum.jeton);
     x.onload = function () {
+      var t = Date.parse(x.getResponseHeader('date') || '');
+      if (t) saatFarki = t - Date.now();
       var v = null;
       try { v = x.responseText ? JSON.parse(x.responseText) : null; } catch (e) {}
       if (x.status >= 200 && x.status < 300) return tamam(v);
@@ -288,9 +340,11 @@ function goster(ad, yiginla) {
   var e = document.querySelectorAll('.ekran');
   for (var i = 0; i < e.length; i++) e[i].className = 'ekran' + (e[i].id === ad ? ' acik' : '');
   simdiki = ad;
+  if (ad === 'ana' && kirli) { kirli = false; devamTazele(); }
   $('yardim').style.display = ad === 'oynat' || ad === 'gomulu' ? 'none' : 'block';
 }
 function geriGit() {
+  if (simdiki === 'oynat' && kutuTur === 'sonraki') { kutuVazgec(); return; }
   if (simdiki === 'oynat' || simdiki === 'gomulu') { gomOku(); oynaticiKapat(); return; }
   if (simdiki === 'hazir') { hazirlikIptal(); return; }
   if (simdiki === 'ana' && kategori) { anaGoster(sekme); return; }
@@ -321,7 +375,7 @@ function profilSec(zorla) {
     if (p.length === 1 && !zorla) { oturum.profil = p[0].id; oturumKaydet(); return anaGoster('ev'); }
     if (!p.length) { oturum.profil = 0; oturumKaydet(); return anaGoster('ev'); }
     var h = '';
-    p.forEach(function (x, i) { h += '<span class="dug" style="font-size:32px;padding:26px 40px" data-p="' + x.id + '">' + esc(x.name) + '</span>'; });
+    p.forEach(function (x, i) { h += '<span class="dug" style="font-size:28px;height:88px;line-height:84px;padding:0 40px" data-p="' + x.id + '">' + esc(x.name) + '</span>'; });
     h += '<div style="margin-top:40px"><span class="dug kucuk" id="cikis">Çıkış yap</span></div>';
     $('profiller').innerHTML = h;
     var d = $('profiller').querySelectorAll('[data-p]');
@@ -348,7 +402,7 @@ var ekSira = 0;        // aşağı inince eklenecek sıradaki satır
 var TUR_TR = { 'Action': 'Aksiyon', 'Comedy': 'Komedi', 'Drama': 'Dram', 'Sci-Fi': 'Bilim kurgu', 'Thriller': 'Gerilim', 'Crime': 'Suç',
   'Horror': 'Korku', 'Romance': 'Romantik', 'Adventure': 'Macera', 'Fantasy': 'Fantastik', 'Animation': 'Animasyon', 'Family': 'Aile',
   'Mystery': 'Gizem', 'War': 'Savaş', 'History': 'Tarih', 'Documentary': 'Belgesel', 'Slice of Life': 'Gündelik hayat', 'Sports': 'Spor',
-  'Psychological': 'Psikolojik' };
+  'Psychological': 'Psikolojik', 'Biography': 'Biyografi', 'Music': 'Müzik', 'Musical': 'Müzikal', 'Short': 'Kısa film', 'Sport': 'Spor', 'Western': 'Kovboy', 'Reality-TV': 'Reality', 'Game-Show': 'Yarışma', 'Talk-Show': 'Talk show', 'News': 'Haber', 'Supernatural': 'Doğaüstü', 'Kids': 'Çocuk' };
 var DIL_TR = { tr: 'Türk', ko: 'Kore', ja: 'Japon', es: 'İspanyol', hi: 'Hint', fr: 'Fransız', de: 'Alman', it: 'İtalyan' };
 var EK = { Movie: 'filmleri', Series: 'dizileri', Anime: 'animeleri' };
 function ekHavuz(sk) {
@@ -385,6 +439,8 @@ var SATIRLAR = {
     { gecmis: true, ad: 'İzlemeye devam et' },
     { ad: 'Çok izlenen filmler', kind: 'Movie', src: 'Top' },
     { ad: 'Çok izlenen diziler', kind: 'Series', src: 'Top' },
+    { ad: 'Türkçe dublajlı diziler ve çizgi filmler', kind: 'Series', src: 'Dublaj' },
+    { ad: 'Türkçe dublajlı filmler', kind: 'Movie', src: 'Dublaj' },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
     { ad: 'Türk filmleri', kind: 'Movie', src: { Lang: 'tr' } },
     { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
@@ -400,6 +456,7 @@ var SATIRLAR = {
   ],
   Movie: [
     { ad: 'Çok izlenen filmler', kind: 'Movie', src: 'Top' },
+    { ad: 'Türkçe dublajlı filmler', kind: 'Movie', src: 'Dublaj' },
     { ad: 'Türk filmleri', kind: 'Movie', src: { Lang: 'tr' } },
     { ad: 'Aksiyon', kind: 'Movie', src: { Genre: 'Action' } },
     { ad: 'Komedi', kind: 'Movie', src: { Genre: 'Comedy' } },
@@ -417,6 +474,7 @@ var SATIRLAR = {
   ],
   Series: [
     { ad: 'Çok izlenen diziler', kind: 'Series', src: 'Top' },
+    { ad: 'Türkçe dublajlı diziler ve çizgi filmler', kind: 'Series', src: 'Dublaj' },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
     { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
     { ad: 'Suç', kind: 'Series', src: { Genre: 'Crime' } },
@@ -436,6 +494,8 @@ var SATIRLAR = {
 // üstteki tür düğmeleri: seçilince o türün bütün yapımları açılır
 var TURLER = {
   ev: [
+    { ad: 'Türkçe dublajlı diziler', kind: 'Series', src: 'Dublaj' },
+    { ad: 'Türkçe dublajlı filmler', kind: 'Movie', src: 'Dublaj' },
     { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
     { ad: 'Türk filmleri', kind: 'Movie', src: { Lang: 'tr' } },
@@ -449,6 +509,7 @@ var TURLER = {
     { ad: 'Belgesel', kind: 'Movie', src: { Genre: 'Documentary' } }
   ],
   Movie: [
+    { ad: 'Türkçe dublajlı', src: 'Dublaj' },
     { ad: 'Aksiyon', src: { Genre: 'Action' } }, { ad: 'Komedi', src: { Genre: 'Comedy' } },
     { ad: 'Dram', src: { Genre: 'Drama' } }, { ad: 'Bilim kurgu', src: { Genre: 'Sci-Fi' } },
     { ad: 'Gerilim', src: { Genre: 'Thriller' } }, { ad: 'Suç', src: { Genre: 'Crime' } },
@@ -462,6 +523,7 @@ var TURLER = {
     { ad: 'İspanyol filmleri', src: { Lang: 'es' } }, { ad: 'Fransız filmleri', src: { Lang: 'fr' } }
   ],
   Series: [
+    { ad: 'Türkçe dublajlı', src: 'Dublaj' },
     { ad: 'Kore dizileri', src: { Lang: 'ko' } }, { ad: 'Türk dizileri', src: { Lang: 'tr' } },
     { ad: 'Japon dizileri', src: { Lang: 'ja' } }, { ad: 'İspanyol dizileri', src: { Lang: 'es' } },
     { ad: 'Suç', src: { Genre: 'Crime' } }, { ad: 'Dram', src: { Genre: 'Drama' } },
@@ -475,13 +537,23 @@ var TURLER = {
 
 function kartHtml(p, ek) {
   var img = p.poster ? '<img src="' + esc(resim(p.poster)) + '" onerror="this.style.visibility=\'hidden\'">' : '';
-  return '<div class="kart' + (ek.bar != null ? ' devam' : '') + '" data-r="' + ek.r + '" data-i="' + ek.i + '"><div class="afis">' + img + '<div class="afisAd">' + esc(p.name) + '</div></div>' +
-    (ek.bar ? '<div class="bar"><i style="width:' + Math.round(ek.bar * 100) + '%"></i></div>' : '') +
+  return '<div class="kart" data-r="' + ek.r + '" data-i="' + ek.i + '"><div class="afis">' + img + '<div class="afisAd">' + esc(p.name) + '</div></div>' +
     '<div class="ad">' + esc(ek.ad || p.name) + '</div>' +
-    (ek.bar == null && (p.year || p.rating) ? '<div class="yil">' + esc(String(p.year || '').replace(/[–-]+$/, '')) + (p.rating ? (p.year ? ' · ' : '') + '<b>★ ' + esc(p.rating) + '</b>' : '') + '</div>' : '') + '</div>';
+    (p.year || p.rating ? '<div class="yil">' + esc(String(p.year || '').replace(/[–-]+$/, '')) + (p.rating ? (p.year ? ' · ' : '') + '<b>★ ' + esc(p.rating) + '</b>' : '') + '</div>' : '') + '</div>';
 }
 
+function devamKartHtml(e, r, i) {
+  var img = e.kapak || e.background || e.poster, kalan = e.duration > 0 ? Math.max(1, Math.round((e.duration - e.position) / 60)) : 0;
+  return '<div class="kart genis" data-r="' + r + '" data-i="' + i + '"><div class="afis">' +
+    (img ? '<img src="' + esc(resim(img)) + '" onerror="this.style.visibility=\'hidden\'">' : '') + '<div class="afisAd">' + esc(e.title) + '</div><div class="golge"></div><div class="oyn">' + ikon('oynat') + '</div>' +
+    '<div class="kalan">' + (kalan ? sureDk(kalan) + ' kaldı' : 'Sıradaki bölüm') + '</div>' +
+    (kalan ? '<div class="bar"><i style="width:' + Math.min(100, Math.round(e.position / e.duration * 100)) + '%"></i></div>' : '') + '</div>' +
+    '<div class="ad">' + esc(e.title) + '</div><div class="alt2">' + (e.season != null && e.episode != null ? e.season + '. sezon ' + e.episode + '. bölüm' : e.resmi ? esc(e.source_title) : 'Film') + '</div></div>';
+}
+function sureDk(d) { return d >= 60 ? Math.floor(d / 60) + ' sa' + (d % 60 ? ' ' + d % 60 + ' dk' : '') : d + ' dk'; }
+
 function anaGoster(s) {
+  kirli = false;
   if (s) sekme = s;
   geriYigini = [];
   goster('ana');
@@ -511,7 +583,7 @@ function satirYukle(i) {
   satirVeri[i] = [];
   var anahtar = sekme + ':' + i;
   var soz = t.gecmis
-    ? gecmisAl().then(function (l) { return l.filter(function (e) { return !gecmisBitti(e); }).slice(0, 20); })
+    ? devamAl()
     : feedSayfa(t, 0);
   soz.then(function (l) {
     if (satirTanim[i] !== t || !$('sira' + i)) return;
@@ -522,15 +594,21 @@ function satirYukle(i) {
     if (!l.length) { $('satir' + i).style.display = 'none'; ilkKartaOdakla(); return; }
     var h = '';
     l.forEach(function (p, k) {
-      if (t.gecmis) {
-        var ad = p.season != null && p.episode != null ? p.season + '. sezon ' + p.episode + '. bölüm' : (p.duration > 0 ? Math.round((p.duration - p.position) / 60) + ' dk kaldı' : p.title);
-        h += kartHtml({ name: p.title, poster: p.poster }, { r: i, i: k, bar: p.duration > 0 ? p.position / p.duration : 0, ad: ad });
-      } else h += kartHtml(p, { r: i, i: k });
+      if (t.gecmis) h += devamKartHtml(p, i, k);
+      else h += kartHtml(p, { r: i, i: k });
     });
     $('sira' + i).innerHTML = h;
     kartTiklari(i, 0);
     ilkKartaOdakla();
   }, function () { if ($('satir' + i)) { $('satir' + i).style.display = 'none'; ilkKartaOdakla(); } });
+}
+// izleyip dönünce "İzlemeye devam et" satırı yeniden çizilir (bittiyse gider, sıradaki bölüm gelir)
+function devamTazele() {
+  for (var i = 0; i < satirTanim.length; i++) if (satirTanim[i].gecmis && $('satir' + i) && !kategori) {
+    satirVeri[i] = null; $('satir' + i).style.display = '';
+    gezdi = false;
+    (function (n) { setTimeout(function () { satirYukle(n); }, 500); })(i);
+  }
 }
 function feedSayfa(t, skip) {
   var a = JSON.stringify([t.kind, t.src, (t.atla || 0) + skip]);
@@ -584,7 +662,7 @@ function kategoriAc(t) {
   satirVeri = [kategori.liste];
   var ic = $('icerik');
   ic.className = 'dar';
-  ic.innerHTML = '<div id="kat"><div id="katBas"><span class="dug kucuk" id="katGeri">← ' + esc(sekme === 'Series' ? 'Diziler' : sekme === 'Movie' ? 'Filmler' : 'Ana sayfa') + '</span><h1>' + esc(t.ad) + '</h1></div><div id="katIzgara"><div class="ipucu">Yükleniyor…</div></div></div>';
+  ic.innerHTML = '<div id="kat"><div id="katBas"><span class="dug kucuk" id="katGeri">' + ikon('geri') + esc(sekme === 'Series' ? 'Diziler' : sekme === 'Movie' ? 'Filmler' : 'Ana sayfa') + '</span><h1>' + esc(t.ad) + '</h1></div><div id="katIzgara"><div class="ipucu">Yükleniyor…</div></div></div>';
   $('katGeri').onclick = function () { anaGoster(sekme); };
   odakla(null);
   kategoriYukle(true);
@@ -672,7 +750,7 @@ function araGoster() {
   var ic = $('icerik');
   kategori = null;
   ic.className = '';
-  ic.innerHTML = '<div style="padding:20px 50px 0"><input id="araKutu" placeholder="Film ya da dizi adı yaz" value="' + esc(araMetni) + '"> <span class="dug ana" id="araBtn" style="vertical-align:top">Ara</span><div class="ipucu" style="margin:-6px 0 10px">Kutu seçiliyken 5\'e bas, klavye açılır. Yazınca OK.</div><div id="aramaSonuc"></div></div>';
+  ic.innerHTML = '<div style="padding:20px 50px 0"><input id="araKutu" placeholder="Film ya da dizi adı yaz" value="' + esc(araMetni) + '"> <span class="dug ana" id="araBtn" style="vertical-align:top">Ara</span>' + (TV ? '<div class="ipucu" style="margin:-6px 0 10px">Kutu seçiliyken 5\'e bas, klavye açılır. Yazınca OK.</div>' : '') + '<div id="aramaSonuc"></div></div>';
   var kutu = $('araKutu');
   function ara() {
     araMetni = kutu.value.trim();
@@ -703,8 +781,20 @@ function gecmisAl() {
 function gecmisBitti(e) { return e.duration > 0 && (e.duration - e.position < 180 || e.position / e.duration > 0.94); }
 function gecmiseYaz(kayit) {
   if (!oturum.profil) return;
-  kayit.updated = Math.floor(Date.now() / 1000);
-  istek('PUT', '/api/profiles/' + oturum.profil + '/history', { key: kayit.key, data: kayit }).catch(function () {});
+  kayit.updated = Math.floor((Date.now() + saatFarki) / 1000);
+  var yol = '/api/profiles/' + oturum.profil + '/history', govde = { key: kayit.key, data: kayit };
+  // sayfa kapanırken ya da telefon kilitlenirken istek yarıda kesilmesin
+  if (document.hidden && window.fetch) { try { fetch(yol, { method: 'PUT', keepalive: true, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + oturum.jeton }, body: JSON.stringify(govde) }).catch(function () {}); return; } catch (e) {} }
+  var dene = function (n) { istek('PUT', yol, govde, 15000).catch(function (e) { if (n && e.kod !== 401 && kayit === sonKayit) setTimeout(function () { dene(n - 1); }, 4000); }); };
+  sonKayit = kayit;
+  kirli = true;
+  dene(2);
+}
+var sonKayit = null, kirli = false;
+// "İzlemeye devam et": yapım başına tek kayıt, biten bölümün yerine sıradaki (sunucu hazırlar)
+function devamAl() {
+  if (!oturum.profil) return Promise.resolve([]);
+  return istek('GET', '/api/profiles/' + oturum.profil + '/devam', null, 20000);
 }
 function hedefAnahtari(h) {
   if (h.kitsu) return 'kitsu:' + h.kitsu[0] + ':' + (h.kitsu[1] || 1);
@@ -715,6 +805,7 @@ function gecmistenOynat(e) {
   var hedef = { title: e.title, imdb: e.imdb, season: e.season, episode: e.episode, kitsu: e.kitsu, turkish: false };
   var on = { id: e.meta_id, kind: e.kind === 'series' ? 'Series' : e.kind === 'anime' ? 'Anime' : 'Movie', stype: e.stype, name: e.title, poster: e.poster, background: e.background, genres: [] };
   // dizi ise bölüm listesi (sonraki bölüm için) ve orijinal dil arka planda gelir
+  if (e.resmi) return resmiDevam(e, on);
   izle({ onizleme: on, hedef: hedef, baslangic: e.position || 0, dublaj: e.ses_dili === 'tr', kaynak: e.hash ? { hash: e.hash, title: e.source_title, filename: e.filename, cached: true } : null });
 }
 
@@ -739,20 +830,21 @@ function detayAc(p) {
     var on = dt.preview;
     $('dAd').textContent = on.name;
     if (on.background) $('dArka').style.backgroundImage = 'url("' + resim(on.background) + '")';
-    $('dBilgi').textContent = [on.year, dt.runtime, dt.rating ? '★ ' + dt.rating : '', (dt.genres || []).slice(0, 3).join(', ')].filter(Boolean).join('  ·  ');
+    $('detay').className = 'ekran acik' + ((dt.episodes || []).length ? ' dizi' : ' film');
+    $('dBilgi').innerHTML = [esc(String(on.year || '').replace(/[–-]+$/, '')), esc(sureTr(dt.runtime)), dt.rating ? '<b>★</b> ' + esc(dt.rating) : '', esc((dt.genres || []).slice(0, 3).map(function (g) { return TUR_TR[g] || g; }).join(', '))].filter(Boolean).join('<i>•</i>');
     $('dOzet').textContent = dt.description || on.description || '';
     if (dt.tmdb_id) cekirdek('tmdb/extras', { id: dt.tmdb_id, tv: on.kind !== 'Movie' }).then(function (ek) {
       detayEk = ek;
       if (turkceAd(dt, ek)) { $('dAd').textContent = on.name; }
       if (ek && ek.overview_tr) $('dOzet').textContent = ek.overview_tr;
       if (detayVeri !== dt) return;
-      if (neredeYaz()) $('dBilgi').textContent += '  ·  ' + neredeYaz();
+      if (neredeYaz()) $('dBilgi').innerHTML += '<i>•</i>' + esc(neredeYaz());
       resmiBak(dt);
     }, function () { if (detayVeri === dt) resmiBak(dt); });
     else resmiBak(dt);
     detayDugmeleri();
   }, function (e) {
-    $('dDugmeler').innerHTML = '<div id="hata">' + esc(e.message) + '</div><span class="dug" id="dTekrar">Tekrar dene</span><span class="dug" id="dGeri">◀ Geri</span>';
+    $('dDugmeler').innerHTML = '<div id="hata">' + esc(e.message) + '</div><span class="dug" id="dTekrar">Tekrar dene</span><span class="dug" id="dGeri">Geri</span>';
     $('dTekrar').onclick = function () { detayAc(p); };
     $('dGeri').onclick = geriGit;
   });
@@ -801,15 +893,19 @@ function dublajBak(dt, hedef) {
 function sesCiz(dt) {
   var y = $('dSes');
   if (!y) return;
-  if (turkUlke(dt) || (detayEk && detayEk.original_language === 'tr')) { y.innerHTML = dt._yerli ? '<span style="opacity:.55;font-size:18px">Resmî YouTube yayını · ' + esc(dt._yerli.kanal) + '</span>' : ''; return; }
+  if (turkUlke(dt) || (detayEk && detayEk.original_language === 'tr')) {
+    y.innerHTML = (dt._yerli ? '<span class="not">' + ikon('tamam') + 'Resmî YouTube yayını · ' + esc(dt._yerli.kanal) + '</span> ' : '') + resmiDugme(dt);
+    if ($('resmiBtn')) $('resmiBtn').onclick = function () { resmiAc(dt); };
+    return;
+  }
   var c = function (d, ad) { return '<span class="dug kucuk' + (!!dt._dublaj === d ? ' sec' : '') + '" data-ses="' + (d ? 1 : 0) + '">' + ad + '</span>'; };
   // dublajlı kopya yoksa tek seçenek altyazılı
   if (dt._dublajVar === false) dt._dublaj = false;
   var dublajVar = dt._dublajVar || dt._dublaj;   // daha önce dublajla izlendiyse aramayı bekleme
   var resmi = (dt._resmi || []).length;
   y.innerHTML = c(false, 'Altyazılı') + (dublajVar ? c(true, 'Dublaj')
-    : resmi ? '' : '<span style="opacity:.55;font-size:18px;margin-left:10px">' + (dt._dublajVar === false ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…') + '</span>') +
-    (resmi ? '<span class="dug kucuk" id="resmiBtn">▶ ' + (resmi > 1 ? 'Türkçe bölümler (' + resmi + ')' : 'Türkçe izle') + ' · YouTube</span>' : '');
+    : resmi ? '' : '<span class="not">' + (dt._dublajVar === false ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…') + '</span>') +
+    resmiDugme(dt);
   if (resmi) $('resmiBtn').onclick = function () { resmiAc(dt); };
   var l = y.querySelectorAll('[data-ses]');
   for (var i = 0; i < l.length; i++) l[i].onclick = function () { dt._dublaj = this.getAttribute('data-ses') === '1'; detayDugmeleri(); };
@@ -817,44 +913,103 @@ function sesCiz(dt) {
 // ---- resmî Türkçe dublaj: hak sahibinin Türkçe YouTube kanalındaki tam bölümler/film,
 // yapımın Türkiye'de abonelikle izlenebildiği platformlar (TMDB/JustWatch)
 function resmiBak(dt) {
-  if (turkUlke(dt) || dt._resmiBakildi || (detayEk && detayEk.original_language === 'tr')) return;
+  if (dt._resmiBakildi) return;
   dt._resmiBakildi = true;
   var on = dt.preview, ad = (detayEk && detayEk.original_title && detayEk.original_language === 'en') ? detayEk.original_title : on.name;
   var b = (dt.episodes || []).length > 0;
-  istek('GET', '/api/dublaj/resmi?dizi=' + (b ? 1 : 0) + '&yil=' + (parseInt(on.year, 10) || 0) + '&ad=' + encodeURIComponent(ad.slice(0, 200)) +
+  istek('GET', '/api/dublaj/resmi?id=' + encodeURIComponent(on.id || '') + '&dizi=' + (b ? 1 : 0) + '&yil=' + (parseInt(on.year, 10) || 0) + '&ad=' + encodeURIComponent(ad.slice(0, 200)) +
     '&ad_tr=' + encodeURIComponent(((detayEk && detayEk.ad_tr) || '').slice(0, 200)), null, 20000).then(function (r) {
     if (detayVeri !== dt) return;
     dt._resmi = (r && r.videolar) || [];
     sesCiz(dt);
   }, function () { dt._resmiBakildi = false; });
 }
+function sureTr(r) { var m = /^(\d+)\s*min/.exec(r || ''); return m ? sureDk(+m[1]) : r || ''; }
 function neredeYaz() {
   var l = detayEk && detayEk.nerede;
   return l && l.length && !turkUlke(detayVeri) ? "Türkiye'de: " + l.join(', ') : '';
 }
 function resmiAd(x) { return (x.sezon && x.bolum ? x.sezon + '. sezon ' + x.bolum + '. bölüm' + (/^\d+\. bölüm$/.test(x.ad) ? '' : ' · ' + x.ad) : x.ad); }
+function resmiDugme(dt) {
+  var n = (dt._resmi || []).length;
+  return n ? '<span class="dug kucuk" id="resmiBtn">' + ikon('oynat') + (n > 1 ? 'Türkçe bölümler (' + n + ')' : 'Türkçe izle') + ' · YouTube</span>' : '';
+}
+// bölmeler: sezonlar ve birkaç bölümün arka arkaya olduğu uzun videolar
+function resmiBolmeler(l) {
+  var s = [], uzun = false, kisa = false;
+  l.forEach(function (x) { if (x.uzun) uzun = true; else { kisa = true; if (x.sezon && s.indexOf(x.sezon) < 0) s.push(x.sezon); } });
+  s.sort(function (a, b) { return a - b; });
+  if (uzun && kisa) s.push('uzun');
+  return s.length > 1 || (s.length && l.length > 20) ? ['hepsi'].concat(s) : [];
+}
+function resmiUyar(x, sec) { return sec === 'hepsi' || (sec === 'uzun' ? x.uzun : !x.uzun && x.sezon === sec); }
+function resmiBolmeAd(s) { return s === 'hepsi' ? 'Hepsi' : s === 'uzun' ? 'Uzun videolar' : s + '. sezon'; }
+// televizyonun belleği az: liste parça parça çizilir
+var resmiSec = 'hepsi', resmiKac = 0, RESMI_PARCA = 60;
 function resmiAc(dt) {
   var l = dt._resmi || [];
-  if (l.length === 1) return resmiOynat(dt, 0);
+  if (l.length === 1) return resmiSec_(dt, 0);
+  var b = resmiBolmeler(l);
+  resmiSec = b.indexOf(sezon) > 0 && dt._sezonSecildi ? sezon : 'hepsi';
+  resmiKac = RESMI_PARCA;
   goster('resmi', true);
   $('rAd').textContent = dt.preview.name;
-  $('rBilgi').textContent = l.length + " Türkçe bölüm · resmî YouTube kanallarından";
-  var h = '';
+  resmiCiz(dt, 0);
+}
+function resmiCiz(dt, odak) {
+  var l = dt._resmi || [], n = 0, b = resmiBolmeler(l), h = '';
+  b.forEach(function (x) { h += '<span class="dug kucuk' + (x === resmiSec ? ' sec' : '') + '" data-rs="' + x + '">' + resmiBolmeAd(x) + '</span>'; });
+  if (h) h = '<div style="margin-bottom:14px">' + h + '</div>';
   l.forEach(function (x, i) {
+    if (!resmiUyar(x, resmiSec) || ++n > resmiKac) return;
     h += '<div class="bolum" data-v="' + i + '"><img src="' + esc(resim('https://i.ytimg.com/vi/' + x.id + '/mqdefault.jpg')) + '" onerror="this.style.visibility=\'hidden\'"><div class="ad">' + esc(resmiAd(x)) + '</div></div>';
   });
+  if (n > resmiKac) h += '<div style="clear:both;padding-top:14px"><span class="dug" id="rDaha">Daha fazla göster (' + (n - resmiKac) + ')</span></div>';
+  $('rBilgi').textContent = n + ' Türkçe video · resmî YouTube kanallarından';
   $('rIzgara').innerHTML = h;
+  var c = $('rIzgara').querySelectorAll('[data-rs]');
+  for (var j = 0; j < c.length; j++) c[j].onclick = function () {
+    var v = this.getAttribute('data-rs');
+    resmiSec = isNaN(+v) ? v : +v; resmiKac = RESMI_PARCA;
+    resmiCiz(dt, 0);
+  };
+  if ($('rDaha')) $('rDaha').onclick = function () { var o = resmiKac; resmiKac += RESMI_PARCA; resmiCiz(dt, o); };
   var k = $('rIzgara').querySelectorAll('[data-v]');
-  for (var i = 0; i < k.length; i++) k[i].onclick = function () { resmiOynat(dt, +this.getAttribute('data-v')); };
-  $('rKap').scrollTop = 0;
-  odakla(k[0]);
+  for (var i = 0; i < k.length; i++) k[i].onclick = function () { resmiSec_(dt, +this.getAttribute('data-v')); };
+  if (!odak) $('rKap').scrollTop = 0;
+  odakla(k[odak] || k[0]);
 }
-function resmiOynat(dt, i, mp4) {
+// resmî Türkçe bölüm "İzlemeye devam et"ten açılınca: kanalın listesi alınır, o video bulunur
+function resmiDevam(e, on) {
+  var dt = { preview: on };
+  var ac = function (l) {
+    dt._resmi = l;
+    for (var i = 0; i < l.length; i++) if (l[i].id === e.resmi) return resmiOynat(dt, i, false, e.position || 0);
+    dt._resmi = [{ id: e.resmi, ad: e.source_title || e.title, sezon: e.season, bolum: e.episode }];
+    resmiOynat(dt, 0, false, e.position || 0);
+  };
+  istek('GET', '/api/dublaj/resmi?id=' + encodeURIComponent(on.id || '') + '&dizi=' + (on.kind === 'Movie' ? 0 : 1) + '&ad=' + encodeURIComponent(String(on.name || '').slice(0, 200)), null, 20000)
+    .then(function (r) { ac((r && r.videolar) || []); }, function () { ac([]); });
+}
+// listeden açılan bölüm yarım kaldıysa kaldığı yerden sürer
+function resmiSec_(dt, i) {
+  gecmisAl().catch(function () { return []; }).then(function (g) {
+    var a = resmiAnahtar(dt, dt._resmi[i]);
+    for (var j = 0; j < g.length; j++) if (g[j].key === a && g[j].hash === 'yt:' + dt._resmi[i].id && !gecmisBitti(g[j])) return resmiOynat(dt, i, false, g[j].position);
+    resmiOynat(dt, i);
+  });
+}
+// katalogdaki karşılığı belliyse o bölümün kaydıdır, değilse videonun kendisinin
+function resmiAnahtar(dt, x) {
+  if (x.kart) return dt.preview.id + ':' + x.kart[0] + ':' + x.kart[1];
+  return dt.preview.kind === 'Movie' && dt._resmi.length === 1 ? (dt.imdb_id || dt.preview.id) : 'yt:' + x.id;
+}
+function resmiOynat(dt, i, mp4, bas) {
   var x = dt._resmi[i], no = ++hazirlikNo;
   if (simdiki !== 'hazir') goster('hazir', simdiki !== 'oynat');
   $('hazirIptal').textContent = 'Vazgeç';
   hazirYaz('Türkçe bölüm açılıyor…');
-  iz = { o: { onizleme: dt.preview, hedef: { title: dt.preview.name }, baslangic: 0 }, no: no, kaynaklar: [], sira: -1, denenen: {}, altyazilar: [], altSecim: -1, gecikme: 0,
+  iz = { o: { onizleme: dt.preview, hedef: { title: dt.preview.name }, baslangic: bas || 0 }, no: no, kaynaklar: [], sira: -1, denenen: {}, altyazilar: [], altSecim: -1, gecikme: 0,
     origDil: null, sonKayit: 0, altKopya: x.id, etiket: dt.preview.name + ' · ' + resmiAd(x), resmi: { dt: dt, i: i, mp4: mp4 } };
   altDugmesi();
   istek('GET', '/api/youtube/hazirla/' + x.id + '?tek=' + (mp4 ? 2 : 1), null, 90000).then(function (r) {
@@ -879,9 +1034,10 @@ function detayDugmeleri() {
       var g = bul(hedefAnahtari(hedef));
       var devam = g && !gecmisBitti(g) && g.position > 30;
       if (dt._dublaj == null && g) dt._dublaj = g.ses_dili === 'tr';
-      h += '<span class="dug ana" id="izleBtn" style="font-size:30px;padding:18px 40px">▶ ' + (devam ? 'Devam et (' + sureYaz(g.position) + ')' : 'İzle') + '</span>';
-      if (devam) h += '<span class="dug" id="bastanBtn" style="font-size:26px;padding:18px 30px">Baştan izle</span>';
-      h += '<span class="dug" id="geriBtn" style="font-size:26px;padding:18px 30px">◀ Geri</span>';
+      if (devam) h += '<div class="sure"><div><i style="width:' + Math.round(g.position / g.duration * 100) + '%"></i></div>' + sureYaz(g.position) + ' / ' + sureYaz(g.duration) + ' · ' + sureDk(Math.max(1, Math.round((g.duration - g.position) / 60))) + ' kaldı</div>';
+      h += '<span class="dug ana" id="izleBtn">' + ikon('oynat') + (devam ? 'Devam et' : 'İzle') + '</span>';
+      if (devam) h += '<span class="dug" id="bastanBtn">' + ikon('bastan') + 'Baştan izle</span>';
+      h += '<span class="dug" id="geriBtn">' + ikon('geri') + 'Geri</span>';
       $('dDugmeler').innerHTML = h + '<div id="dSes" style="margin-top:6px"></div>';
       dublajBak(dt, hedef);
       var oyna = function (bas) { izle({ onizleme: on, hedef: hedef, baslangic: bas, dublaj: !!dt._dublaj, kaynak: bas ? kalanKopya(dt, g) : null }); };
@@ -896,13 +1052,14 @@ function detayDugmeleri() {
     bolumler.forEach(function (b) { if (sezonlar.indexOf(b.season) < 0) sezonlar.push(b.season); });
     sezonlar.sort(function (a, b) { return (a === 0) - (b === 0) || a - b; });
     var son = null;
-    bolumler.forEach(function (b) { var g = bul(hedefAnahtari(b.target)); if (g && (!son || g.updated > son.g.updated)) son = { b: b, g: g }; });
+    // geçmiş en yeniden eskiye sıralı gelir
+    bolumler.forEach(function (b) { var g = bul(hedefAnahtari(b.target)); if (g && (!son || gec.indexOf(g) < gec.indexOf(son.g))) son = { b: b, g: g }; });
     if (dt._dublaj == null && son) dt._dublaj = son.g.ses_dili === 'tr';
     if (son && gecmisBitti(son.g)) { var i = bolumler.indexOf(son.b); son = bolumler[i + 1] ? { b: bolumler[i + 1], g: null } : null; }
     var ilk = son || { b: bolumler.filter(function (b) { return b.season > 0; })[0] || bolumler[0], g: null };
     if (!detayVeri._sezonSecildi) sezon = ilk.b.season;
-    h += '<span class="dug ana" id="izleBtn" style="font-size:26px;padding:16px 30px">▶ ' + (ilk.g ? 'Devam et' : 'İzle') + ': ' + ilk.b.season + '. sezon ' + ilk.b.episode + '. bölüm</span>';
-    h += '<span class="dug" id="geriBtn" style="font-size:24px;padding:16px 26px">◀ Geri</span><div id="dSes" style="margin-top:6px"></div><div style="margin-top:6px">';
+    h += '<span class="dug ana" id="izleBtn">' + ikon('oynat') + (ilk.g && ilk.g.position > 30 ? 'Devam et' : 'İzle') + ': ' + ilk.b.season + '. sezon ' + ilk.b.episode + '. bölüm</span>';
+    h += '<span class="dug" id="geriBtn">' + ikon('geri') + 'Geri</span><div id="dSes" style="margin-top:6px"></div><div style="margin-top:6px">';
     sezonlar.forEach(function (s) { h += '<span class="dug kucuk' + (s === sezon ? ' sec' : '') + '" data-s="' + s + '">' + (s === 0 ? 'Özel' : s + '. sezon') + '</span>'; });
     h += '</div>';
     $('dDugmeler').innerHTML = h;
@@ -917,17 +1074,17 @@ function detayDugmeleri() {
     if (!detayVeri._sezonSecildi && son) bolumSayfa = Math.floor(bu.indexOf(son.b) / 6);
     if (bolumSayfa >= sayfaSayisi) bolumSayfa = Math.max(0, sayfaSayisi - 1);
     var g2 = '';
-    if (bolumSayfa > 0) g2 += '<span class="sayfala" id="bOnceki" style="height:150px;line-height:150px;width:70px">‹</span>';
+    if (bolumSayfa > 0) g2 += '<span class="sayfala" id="bOnceki" style="height:150px;line-height:144px">' + ikon('sol') + '</span>';
     bu.slice(bolumSayfa * 6, bolumSayfa * 6 + 6).forEach(function (b, i) {
       var g = bul(hedefAnahtari(b.target));
       tusHaritasi.push(function () { bolumOynat(b, g); });
       var ilerleme = g && g.duration > 0 ? Math.min(1, g.position / g.duration) : 0;
-      g2 += '<div class="bolum" data-b="' + bolumler.indexOf(b) + '" style="position:relative">' +
+      g2 += '<div class="bolum" data-b="' + bolumler.indexOf(b) + '">' +
         (b.thumbnail ? '<img src="' + esc(resim(b.thumbnail)) + '" onerror="this.style.visibility=\'hidden\'">' : '<div class="bos"></div>') +
-                (ilerleme ? '<div style="position:absolute;left:0;top:104px;height:6px;background:#e50914;width:' + Math.round(ilerleme * 100) + '%"></div>' : '') +
+                (g && gecmisBitti(g) ? '<div class="izl">İzlendi</div>' : ilerleme ? '<div class="cz"><i style="width:' + Math.round(ilerleme * 100) + '%"></i></div>' : '') +
         '<div class="ad">' + b.episode + '. ' + esc(b.title || 'Bölüm') + '</div></div>';
     });
-    if (bolumSayfa < sayfaSayisi - 1) g2 += '<span class="sayfala" id="bSonra" style="height:150px;line-height:150px;width:70px">›</span>';
+    if (bolumSayfa < sayfaSayisi - 1) g2 += '<span class="sayfala" id="bSonra" style="height:150px;line-height:144px">' + ikon('sag') + '</span>';
     $('bolumler').innerHTML = g2;
     var bk = $('bolumler').querySelectorAll('.bolum');
     for (var k = 0; k < bk.length; k++) bk[k].onclick = function () { var b = bolumler[+this.getAttribute('data-b')]; bolumOynat(b, bul(hedefAnahtari(b.target))); };
@@ -994,12 +1151,14 @@ function izle(o) {
   iz.etiket = etiket;
   // orijinal dil: detay ekranından geldiyse hazır, değilse sor
   var dilSoz;
-  if (detayEk && detayVeri && detayVeri.preview && detayVeri.preview.id === o.onizleme.id) dilSoz = Promise.resolve(detayEk);
+  if (detayEk && detayVeri && detayVeri.preview && detayVeri.preview.id === o.onizleme.id && (o.bolumler || !(detayVeri.episodes || []).length)) dilSoz = Promise.resolve(detayEk);
   else dilSoz = cekirdek('katalog/meta', { preview: o.onizleme }).then(function (dt) {
     if (!o.bolumler && dt.episodes && dt.episodes.length) {
       o.bolumler = dt.episodes;
       var a = hedefAnahtari(o.hedef);
       dt.episodes.forEach(function (b) { if (hedefAnahtari(b.target) === a) o.bolum = b; });
+      if (!o.bolum) dt.episodes.forEach(function (b) { if (b.season === o.hedef.season && b.episode === o.hedef.episode) o.bolum = b; });
+      if (iz && iz.o === o && iz.s) bolumDugmesi();   // video listeden önce açıldıysa
     }
     if (turkUlke(dt)) o.hedef.turkish = true;
     return dt.tmdb_id ? cekirdek('tmdb/extras', { id: dt.tmdb_id, tv: o.onizleme.kind !== 'Movie' }) : null;
@@ -1046,6 +1205,8 @@ function kaynaklariBul() {
   cekirdek('kaynak/bul', { target: iz.o.hedef }, 90000).then(function (l) {
     if (no !== hazirlikNo) return;
     var liste = l[0] || [];
+    // bölüm listesi kanaldan üretilmiş dizi: kaynağı YouTube videosunun kendisi
+    if (liste[0] && /^yt:/.test(liste[0].hash)) { iz.o.dublaj = false; iz.kaynaklar = ytKopyalari(liste[0].hash.slice(3), liste[0].title); return sonrakiKaynak(); }
     if (iz.o.hedef.turkish) liste = liste.filter(function (k) { return k.audio_tr !== false; });
     if (iz.o.dublaj) {
       liste = dublajlilar(liste).filter(function (k) { return !iz.denenen[k.hash]; });
@@ -1061,7 +1222,7 @@ function kaynaklariBul() {
 
 function hazirHata(m) {
   hazirYaz(m);
-  $('hazirIptal').textContent = '◀ Geri';
+  $('hazirIptal').textContent = 'Geri';
   // uygulama içinde açılamadı ama resmî yayını var: YouTube'un kendi sitesi
   var yt = '';
   if (iz && iz.resmi) yt = iz.resmi.dt._resmi[iz.resmi.i].id;
@@ -1074,7 +1235,7 @@ function hazirHata(m) {
 
 function sonrakiKaynak(not) {
   var no = iz.no;
-  if (iz.resmi && !iz.resmi.mp4) return resmiOynat(iz.resmi.dt, iz.resmi.i, true);   // HLS çalmadı: tek dosya
+  if (iz.resmi && !iz.resmi.mp4) return resmiOynat(iz.resmi.dt, iz.resmi.i, true, iz.o.baslangic);   // HLS çalmadı: tek dosya
   if (iz.resmi && !iz.resmi.gom) {
     iz.resmi.gom = true;
     if (simdiki !== 'hazir') goster('hazir');
@@ -1167,10 +1328,13 @@ function oynatHazir(s, zorla) {
   iz.s = s;
   iz.gom = null;
   iz.zorla = zorla;
+  iz.basa = false;      // kopya değişince de kaldığı yerden
+  iz.varis = null;
+  iz.bitis = 0;
   iz.dilKontrol = false;
   $('oBaslik').textContent = iz.etiket;
   $('alt').innerHTML = '';
-  $('sonraki').style.display = 'none';
+  kutuKapat();
   goster('oynat');
   bildir('Yükleniyor…', 60000);
   v.src = s.url;
@@ -1182,6 +1346,7 @@ function oynatHazir(s, zorla) {
   iz.bekZaman = setTimeout(function () { if (iz && iz.bek) { iz.bek.meta = true; baslamaDene(); } }, 20000);
   if (iz.altKopya !== s.kaynak.hash) { iz.altKopya = s.kaynak.hash; iz.altyazilar = []; iz.altSecim = -1; iz.altElle = false; iz.altCeviriyor = false; iz.gecikme = 0; if (!s.kaynak.yt) altyazilariAl(); else altDugmesi(); }
   bolumDugmesi();
+  atlamalariAl();
 }
 
 v.addEventListener('loadedmetadata', function () {
@@ -1220,8 +1385,25 @@ function yanlisSes(dil) {
   return true;
 }
 function metaTamam() {
-  if (iz.o.baslangic > 5 && !iz.basa) { iz.basa = true; v.currentTime = Math.max(0, iz.o.baslangic - 5); }
+  if (iz.o.baslangic > 5 && !iz.basa) {
+    iz.basa = true;
+    iz.varis = { t: Math.max(0, iz.o.baslangic - 5), n: 0, son: 0 };
+    varisDene();
+  }
   if (iz.bek) { iz.bek.meta = true; baslamaDene(); }
+}
+// Televizyonların çoğu, video oynamaya başlamadan verilen "şu dakikaya git"i yok sayıyor:
+// video baştan başlıyor ve eski yer siliniyordu. Yerine varana kadar yeniden istenir,
+// o sırada kayıt yazılmaz.
+function varisDene() {
+  var h = iz && iz.varis;
+  if (!h || !v.duration) return;
+  if (v.currentTime > h.t - 20 && !v.seeking) { if (h.n) bildirGizle(); iz.varis = null; return; }
+  if (v.seeking && Date.now() - h.son < 12000 || Date.now() - h.son < 2500) return;
+  if (h.t > v.duration - 10 || h.n >= 6) { iz.varis = null; if (h.n >= 6) bildir('Kaldığın yere gidilemedi (' + sureYaz(h.t) + '), çubuktan ilerleyebilirsin', 6000); return; }
+  h.n++; h.son = Date.now();
+  if (h.n > 1) bildir('Kaldığın yere gidiliyor… ' + sureYaz(h.t), 4000);
+  try { v.currentTime = h.t; } catch (e) {}
 }
 function baslamaDene() {
   var b = iz && iz.bek;
@@ -1230,34 +1412,59 @@ function baslamaDene() {
   b.bas = true;
   clearTimeout(iz.bekZaman);
   bildirGizle();
-  try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+  try { var p = v.play(); if (p && p.catch) p.catch(function (e) { if (e && e.name === 'NotAllowedError') { bildir('Başlatmak için OK tuşuna bas', 15000); kontrolGoster(true); odakla($('durBtn')); } }); } catch (e) {}
 }
-v.addEventListener('playing', function () { bildirGizle(); durDugmesi(); });
+v.addEventListener('playing', function () { bildirGizle(); durDugmesi(); varisDene(); });
 v.addEventListener('pause', function () { durDugmesi(); kontrolGoster(true); kaydet(true); });
 v.addEventListener('waiting', function () { if (simdiki === 'oynat') bildir('Yükleniyor…', 60000); });
 v.addEventListener('error', function () {
   if (!iz || simdiki !== 'oynat' || !v.getAttribute('src')) return;
-  if (v.currentTime > 30) { bildir('Bağlantı koptu, yeniden bağlanılıyor…'); var t = v.currentTime; iz.o.baslangic = t; iz.basa = false; v.src = iz.s.url; v.load(); v.play(); return; }
+  if (v.currentTime > 30) { bildir('Bağlantı koptu, yeniden bağlanılıyor…'); var t = iz.varis ? iz.varis.t + 5 : v.currentTime; iz.o.baslangic = t; iz.basa = false; v.src = iz.s.url; v.load(); v.play(); return; }
   if (!iz.enIyi) iz.enIyi = null;
   sonrakiKaynak('Bu kopya televizyonda açılmadı, başka kopya deneniyor…');
 });
-v.addEventListener('ended', function () { kaydet(true); if (iz && iz.sonrakiBolum) sonrakiGeriSayim(); });
+v.addEventListener('ended', function () { videoBitti(); });
 v.addEventListener('timeupdate', function () {
-  if (!iz) return;
+  if (!iz || !iz.s || simdiki !== 'oynat') return;
+  if (iz.varis) { varisDene(); if (iz && iz.varis) return; }
   cubukCiz();
-  if (Date.now() - iz.sonKayit > 20000) kaydet(false);
-  // dizide son 40 saniyede "Sonraki bölüm"
-  if (iz.sonrakiBolum && v.duration && v.duration - v.currentTime < 40) $('sonraki').style.display = 'inline-block';
+  if (Date.now() - iz.sonKayit > 15000) kaydet(false);
+  kutuBak();
 });
+// Bazı televizyonlar "bitti" demez, son karede durur
+setInterval(function () {
+  if (!iz || !iz.s || simdiki !== 'oynat' || iz.bitti || iz.varis || !isFinite(v.duration) || v.duration < 60) return;
+  if (v.duration - v.currentTime > 2 || (v.paused && !v.ended)) { iz.bitis = 0; return; }
+  if (!iz.bitis) iz.bitis = Date.now(); else if (Date.now() - iz.bitis > 3000) videoBitti();
+}, 1000);
+function videoBitti() {
+  if (!iz || !iz.s || iz.bitti) return;
+  iz.bitti = true;
+  kaydet(true);
+  if (iz.sonrakiBolum) sonrakiKutu(8); else if (simdiki === 'oynat') oynaticiKapat();
+}
+// telefon kilitlenince, sekme ya da televizyon kapanınca son yer yazılsın
+document.addEventListener('visibilitychange', function () { if (document.hidden) { gomOku(); kaydet(true); } });
+window.addEventListener('pagehide', function () { gomOku(); kaydet(true); });
 
 function kaydet(hemen) {
-  var konum = iz && iz.gom ? iz.gom.t : v.currentTime, sure = iz && iz.gom ? iz.gom.d : v.duration;
-  if (!iz || iz.resmi || !iz.s || !sure || konum < 5) return;
+  if (!iz || !iz.s || iz.varis) return;
+  var konum = iz.gom ? iz.gom.t : v.currentTime, sure = iz.gom ? iz.gom.d : v.duration;
+  if (!sure || !isFinite(sure)) return;
+  // jeneriğe gelindiyse bölüm bitmiştir: listede sıradaki bölüm görünür
+  if (iz.bitti || (iz.jenerik && konum >= iz.jenerik)) konum = sure;
+  if (konum < 5) return;
   iz.sonKayit = Date.now();
-  var o = iz.o, h = o.hedef, on = o.onizleme;
-  gecmiseYaz({ key: hedefAnahtari(h), meta_id: on.id, kind: on.kind === 'Movie' ? 'movie' : on.kind === 'Anime' ? 'anime' : 'series', stype: on.stype || 'movie',
+  var o = iz.o, h = o.hedef, on = o.onizleme, x = iz.resmi && iz.resmi.dt._resmi[iz.resmi.i];
+  var k = { key: hedefAnahtari(h), meta_id: on.id, kind: on.kind === 'Movie' ? 'movie' : on.kind === 'Anime' ? 'anime' : 'series', stype: on.stype || 'movie',
     title: on.name, poster: on.poster, background: on.background, imdb: h.imdb, season: h.season, episode: h.episode, kitsu: h.kitsu,
-    hash: iz.s.kaynak.hash, source_title: iz.s.kaynak.title || '', filename: temelAd(iz.s.dosya), ses_dili: o.dublaj ? 'tr' : null, position: konum, duration: sure });
+    hash: iz.s.kaynak.hash, source_title: iz.s.kaynak.title || '', filename: temelAd(iz.s.dosya), ses_dili: o.dublaj ? 'tr' : null, position: konum, duration: sure };
+  if (x) {
+    k.key = resmiAnahtar(iz.resmi.dt, x); k.hash = 'yt:' + x.id; k.resmi = x.id; k.source_title = x.ad; k.filename = null; k.ses_dili = 'tr';
+    k.season = x.kart ? x.kart[0] : x.sezon; k.episode = x.kart ? x.kart[1] : x.bolum;
+    k.imdb = x.kart || k.key === on.id ? on.id : null;
+  }
+  gecmiseYaz(k);
 }
 
 // ---- YouTube'un kendi gömülü oynatıcısı: sunucu videoyu alamadığında video
@@ -1315,7 +1522,7 @@ function gomuluOynat(id, kaynak) {
         onError: olmadi,
         onStateChange: function (e) {
           if (gom !== g) return;
-          if (e.data === 0) { gomOku(); kaydet(true); if (iz.sonrakiBolum) sonrakiBolumAc(); }
+          if (e.data === 0) { gomOku(); iz.bitti = true; kaydet(true); if (iz.sonrakiBolum) sonrakiBolumAc(); }
           if (e.data === 2) { gomOku(); kaydet(true); }
         }
       } });
@@ -1346,16 +1553,17 @@ function oynaticiKapat() {
   v.removeAttribute('src');
   try { v.load(); } catch (e) {}
   $('alt').innerHTML = '';
-  clearTimeout(geriSayimZaman);
+  kutuKapat();
   iz = null;
   if (geriYigini.length) { goster(geriYigini.pop()); if (simdiki === 'detay' && detayVeri) detayDugmeleri(); }
   else anaGoster('ev');
 }
 
-function durDugmesi() { $('durBtn').innerHTML = v.paused ? '▶' : '❚❚'; $('tuslar').style.display = v.paused && $('kontrol').className === 'acik' ? 'block' : 'none'; }
+function durDugmesi() { $('durBtn').innerHTML = ikon(v.paused ? 'oynat' : 'dur'); $('tuslar').style.display = v.paused && $('kontrol').className === 'acik' ? 'block' : 'none'; }
 function durOynat() { if (v.paused) v.play(); else v.pause(); }
 function sar(n) {
   if (!v.duration) return;
+  if (iz) iz.varis = null;
   v.currentTime = Math.max(0, Math.min(v.duration - 2, v.currentTime + n));
   bildir((n > 0 ? '+' : '−') + (Math.abs(n) >= 60 ? Math.abs(n) / 60 + ' dk' : Math.abs(n) + ' sn') + '   ' + sureYaz(v.currentTime) + ' / ' + sureYaz(v.duration), 1500);
   kontrolGoster();
@@ -1385,6 +1593,7 @@ function cubukCiz() {
 $('cubuk').onclick = function (e) {
   if (!v.duration) return;
   var r = this.getBoundingClientRect();
+  if (iz) iz.varis = null;
   v.currentTime = Math.max(0, (e.clientX - r.left) / r.width * v.duration);
   kontrolGoster();
 };
@@ -1398,7 +1607,7 @@ for (var ki = 0; ki < kd.length; ki++) kd[ki].onclick = function () {
   if (o === 'alt') return altyaziDegis();
   if (o === 'ayar') { $('altAyar').style.display = $('altAyar').style.display === 'block' ? 'none' : 'block'; altYeri(); return kontrolGoster(v.paused); }
   if (/^[bk][-+0]$/.test(o)) { altAyarla(o); return kontrolGoster(v.paused); }
-  if (o === 'kaynak') { kaydet(true); iz.o.baslangic = v.currentTime; iz.basa = false; iz.zorla = false; v.pause(); while (iz.kaynaklar[iz.sira + 1] && iz.kaynaklar[iz.sira + 1].yt) iz.sira++; return sonrakiKaynak('Başka kopya deneniyor…'); }
+  if (o === 'kaynak') { kaydet(true); iz.o.baslangic = iz.varis ? iz.varis.t + 5 : v.currentTime; iz.basa = false; iz.zorla = false; v.pause(); while (iz.kaynaklar[iz.sira + 1] && iz.kaynaklar[iz.sira + 1].yt) iz.sira++; return sonrakiKaynak('Başka kopya deneniyor…'); }
   if (o === 'bolum') return sonrakiBolumAc();
   sar(+o);
 };
@@ -1413,33 +1622,84 @@ function bolumDugmesi() {
   var l = iz.o.bolumler, b = iz.o.bolum;
   if (iz.resmi) iz.sonrakiBolum = iz.resmi.dt._resmi[iz.resmi.i + 1] || null;
   document.querySelector('[data-o="kaynak"]').style.display = iz.resmi ? 'none' : '';
-  if (l && b) { var i = -1; for (var j = 0; j < l.length; j++) if (l[j].season === b.season && l[j].episode === b.episode) i = j; if (i >= 0 && l[i + 1] && l[i + 1].season > 0) iz.sonrakiBolum = l[i + 1]; }
+  if (l && b && !iz.sonrakiYok) { var i = -1; for (var j = 0; j < l.length; j++) if (l[j].season === b.season && l[j].episode === b.episode) i = j; if (i >= 0 && l[i + 1] && l[i + 1].season > 0) iz.sonrakiBolum = l[i + 1]; }
   $('bolumBtn').style.display = iz.sonrakiBolum ? 'inline-block' : 'none';
 }
-var geriSayimZaman = 0;
-function sonrakiGeriSayim() {
-  var n = 10;
-  $('sonraki').style.display = 'inline-block';
+// ---- sağ alttaki kutu: "İntroyu atla" ya da sıradaki bölüm
+var geriSayimZaman = 0, kutuTur = '';
+function kutuKapat() { clearTimeout(geriSayimZaman); kutuTur = ''; $('kutu').style.display = 'none'; $('kutu').innerHTML = ''; }
+function kutuAcik() { return kutuTur !== ''; }
+// Videonun intro, özet ve jenerik aralıkları (sunucu: videonun bölümleri, AniSkip, IntroDB)
+function atlamalariAl() {
+  var i0 = iz, h = iz.o.hedef, yt = iz.resmi || iz.s.kaynak.yt;
+  if (yt || iz.atlaBakilan === iz.s.kaynak.hash || h.episode == null) return;
+  iz.atlaBakilan = iz.s.kaynak.hash;
+  istek('POST', '/api/atla', { url: iz.s.url, imdb: h.imdb, meta_id: iz.o.onizleme.id, sezon: h.season, bolum: h.episode, kitsu: h.kitsu || null }, 40000).then(function (r) {
+    if (iz !== i0 || !r) return;
+    iz.atla = r.list || [];
+    if (r.sonraki === false) { iz.sonrakiYok = true; bolumDugmesi(); }
+  }, function () {});
+}
+// Jeneriğin başı: biliniyorsa o; yoksa altyazıdaki son konuşmadan sonrası (en erken 4 dk kala)
+function jenerikBasi() {
+  var sure = v.duration;
+  if (!isFinite(sure) || sure < 300 || !iz.sonrakiBolum) return 0;
+  var l = iz.atla || [];
+  for (var i = 0; i < l.length; i++) if (l[i].tur === 'ed' && l[i].bas > sure * 0.6 && l[i].bas < sure - 5) return l[i].bas;
+  var a = iz.altyazilar[iz.altSecim >= 0 ? iz.altSecim : 0], son = 0;
+  if (a && a.l.length > 50 && !a.uymuyor) for (var j = a.l.length - 1; j >= 0 && !son; j--) if (!/sync|subtit|altyaz|çeviri|ceviri|www\.|http|\.com|\.org|\.net|opensub|addic7ed|translat|download|corrected|encoded/i.test(a.l[j][3] || a.l[j][2])) son = a.l[j][1] + iz.gecikme;
+  return Math.min(sure - 8, son ? Math.max(son + 3, sure - 240) : sure - 20);
+}
+function kutuBak() {
+  var t = v.currentTime, l = iz.atla || [], bu = null;
+  iz.jenerik = jenerikBasi();
+  if (iz.jenerik && t >= iz.jenerik) { if (kutuTur !== 'sonraki' && !iz.kutuKapandi) sonrakiKutu(15); return; }
+  iz.kutuKapandi = false;
+  if (kutuTur === 'sonraki') kutuKapat();
+  for (var i = 0; i < l.length; i++) if (l[i].tur !== 'ed' && t >= l[i].bas && t < l[i].son - 2) bu = l[i];
+  if (!bu) { if (kutuTur === 'atla') kutuKapat(); return; }
+  if (kutuTur === 'atla' || iz.atlanan === bu) return;
+  kutuTur = 'atla';
+  $('kutu').innerHTML = '<span class="dug atla odak" id="atlaBtn">' + (bu.tur === 'op' ? 'İntroyu atla' : 'Özeti atla') + ikon('ileri') + '</span>';
+  $('kutu').style.display = 'block';
+  $('atlaBtn').onclick = function () { iz.atlanan = bu; kutuKapat(); v.currentTime = bu.son; };
+}
+function sonrakiKutu(n) {
+  kutuKapat();
+  kutuTur = 'sonraki';
+  var b = iz.sonrakiBolum, i0 = iz, tum = n, r = !!iz.resmi;
+  var ad = r ? resmiAd(b) : b.season + '. sezon ' + b.episode + '. bölüm' + (b.title ? ' · ' + b.title : '');
+  var kapak = r ? 'https://i.ytimg.com/vi/' + b.id + '/mqdefault.jpg' : b.thumbnail;
+  $('kutu').innerHTML = '<div class="sonrakiKart">' + (kapak ? '<img src="' + esc(resim(kapak)) + '" onerror="this.style.display=\'none\'">' : '') +
+    '<div class="yazi"><div class="kucukYazi">Sıradaki bölüm</div><div class="adi">' + esc(ad) + '</div>' +
+    '<span class="dug odak" id="sonrakiBtn">' + ikon('oynat') + '<span id="sonrakiSay"></span></span><span class="dug" id="sonrakiIptal">Kapat</span></div></div>';
+  $('kutu').style.display = 'block';
+  $('sonrakiBtn').onclick = sonrakiBolumAc;
+  $('sonrakiIptal').onclick = kutuVazgec;
   (function say() {
-    if (!iz || !iz.sonrakiBolum) return;
-    $('sonraki').textContent = 'Sonraki bölüm ' + n + ' sn içinde ▶';
-    if (n-- <= 0) return sonrakiBolumAc();
+    if (iz !== i0 || kutuTur !== 'sonraki') return;
+    $('sonrakiSay').textContent = 'Şimdi izle (' + n + ')';
+    if (n <= 0) return sonrakiBolumAc();
+    if (!v.paused || iz.bitti) n--;
     geriSayimZaman = setTimeout(say, 1000);
   })();
 }
+function kutuVazgec() {
+  if (iz && kutuTur === 'sonraki') { iz.kutuKapandi = true; if (iz.bitti) { kutuKapat(); return oynaticiKapat(); } }
+  if (iz && kutuTur === 'atla') { var t = v.currentTime; (iz.atla || []).forEach(function (x) { if (t >= x.bas && t < x.son) iz.atlanan = x; }); }
+  kutuKapat();
+}
 function sonrakiBolumAc() {
-  clearTimeout(geriSayimZaman);
+  kutuKapat();
   if (!iz || !iz.sonrakiBolum) return;
   kaydet(true);
-  if (iz.resmi) { $('sonraki').textContent = 'Sonraki bölüm ▶'; v.pause(); return resmiOynat(iz.resmi.dt, iz.resmi.i + 1); }
+  if (iz.resmi) { v.pause(); return resmiOynat(iz.resmi.dt, iz.resmi.i + 1); }
   var b = iz.sonrakiBolum, o = iz.o;
   var hedef = JSON.parse(JSON.stringify(b.target));
   if (o.hedef.turkish) hedef.turkish = true;
-  $('sonraki').textContent = 'Sonraki bölüm ▶';
   v.pause();
   izle({ onizleme: o.onizleme, hedef: hedef, baslangic: 0, dublaj: !!(o.dublaj || o.dublajIstendi), bolumler: o.bolumler, bolum: b, kaynak: null });
 }
-$('sonraki').onclick = sonrakiBolumAc;
 
 // ---------------------------------------------------------------- altyazı
 // Altyazıyı televizyon değil bu sayfa çizer. Bilgisayardaki gibi: önce videonun
@@ -1825,7 +2085,6 @@ function odakTikla() {
 }
 // ekran değişince ya da içerik yenilenince çerçeveyi yeniden yerleştir
 setInterval(function () { if (simdiki !== 'oynat' && !odakHala()) ilkOdak(); }, 400);
-document.addEventListener('mousemove', function () { document.body.classList.remove('tus'); });
 
 // ---------------------------------------------------------------- kumanda
 // Oklar fare okunu gezdirir, OK tıklar. Ek olarak rakam tuşları.
@@ -1856,7 +2115,8 @@ document.addEventListener('keydown', function (e) {
       return;
     }
     var bitti = true;
-    if ((k === 13 || k === 53) && $('sonraki').style.display === 'inline-block') sonrakiBolumAc();
+    if ((k === 13 || k === 53) && kutuAcik()) { var kb = $('atlaBtn') || $('sonrakiBtn'); if (kb) kb.onclick(); e.preventDefault(); return; }
+    else if (k === 48 && kutuAcik()) { kutuVazgec(); e.preventDefault(); return; }
     else if (k === 13 || k === 53 || k === 19 || k === 415 || k === 10252 || k === 463 || k === 179) durOynat();
     else if (k === 37 || k === 52 || k === 412 || k === 227) sar(-10);
     else if (k === 39 || k === 54 || k === 417 || k === 228) sar(10);
@@ -1877,6 +2137,27 @@ document.addEventListener('keydown', function (e) {
   if (k === 13 || k === 53) { e.preventDefault(); odakTikla(); return; }
   if (k === 48) { e.preventDefault(); geriGit(); return; }
 }, true);
+
+// ---------------------------------------------------------------- simgeler ve imleç
+(function () { var l = document.querySelectorAll('[data-ik]'); for (var i = l.length - 1; i >= 0; i--) l[i].outerHTML = ikon(l[i].getAttribute('data-ik')); durDugmesi(); })();
+// Televizyonun kendi imleci bazı modellerde hiç çizilmiyor: sayfa kendi okunu çizer.
+// Kumandanın tuşlarıyla gezilirken gizlenir.
+if (TV) (function () {
+  var el = $('imlec'), zaman = 0, sx = -1, sy = -1;
+  el.innerHTML = '<svg viewBox="0 0 34 44"><path d="M3 2v33l8.5-7.6 5.4 12.6 6-2.6-5.3-12.3H29z" fill="#fff" stroke="#0b0b0f" stroke-width="2.5" stroke-linejoin="round"/></svg>';
+  function gizle() { el.style.display = 'none'; }
+  document.addEventListener('mousemove', function (e) {
+    if (e.clientX === sx && e.clientY === sy) return;   // ekran değişince de gelir, oynamamıştır
+    sx = e.clientX; sy = e.clientY;
+    var o = $('kok').getBoundingClientRect().width / 1280;
+    el.style.transform = 'translate(' + (sx / o - 3) + 'px,' + (sy / o - 2) + 'px)';
+    el.style.display = 'block';
+    document.documentElement.classList.add('imlecli');
+    clearTimeout(zaman);
+    zaman = setTimeout(gizle, simdiki === 'oynat' ? 5000 : 15000);
+  }, true);
+  document.addEventListener('keydown', gizle, true);
+})();
 
 // ---------------------------------------------------------------- başlangıç
 if (oturum.jeton) profilSec(); else girisGoster();

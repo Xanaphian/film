@@ -40,6 +40,11 @@ impl Entry {
         }
     }
 
+    /// Aynı dizinin bölümlerinde ortak olan ad
+    pub fn yapim(&self) -> &str {
+        if self.meta_id.is_empty() { &self.key } else { &self.meta_id }
+    }
+
     pub fn finished(&self) -> bool {
         self.duration > 0.0 && (self.duration - self.position < 180.0 || self.progress() > 0.94)
     }
@@ -89,9 +94,29 @@ pub fn save(list: &[Entry]) {
     }
 }
 
+/// "Kaldığın yerden devam et": yapım başına yalnız son açılan bölüm (3. bölüme geçildiyse
+/// yarım kalmış 2. bölüm durmaz); o da bittiyse hiç görünmez. Liste en yeniden eskiye.
+pub fn devam(list: &[Entry]) -> Vec<Entry> {
+    let mut gorulen = std::collections::HashSet::new();
+    list.iter().filter(|e| gorulen.insert(e.yapim().to_string()) && !e.finished()).cloned().collect()
+}
+
 /// Kaydı ekler/günceller, en yeniler başta, en fazla 60 kayıt.
 pub fn upsert(list: &mut Vec<Entry>, e: Entry) {
     list.retain(|x| x.key != e.key);
     list.insert(0, e);
     list.truncate(60);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devam_yapim_basina_tek() {
+        let e = |m: &str, b: u32, p: f64| Entry { key: format!("{m}:1:{b}"), meta_id: m.into(), episode: Some(b), position: p, duration: 2800.0, ..Default::default() };
+        // en yeni başta: a'nın 4'ü yarım, 3'ü çeyrekte; b'nin son bölümü bitmiş, öncekisi yarım
+        let l = devam(&[e("a", 4, 60.0), e("a", 3, 700.0), e("b", 2, 2790.0), e("b", 1, 500.0), e("c", 1, 500.0)]);
+        assert_eq!(l.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["a:1:4", "c:1:1"]);
+    }
 }

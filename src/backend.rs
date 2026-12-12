@@ -450,6 +450,10 @@ pub struct ResmiVideo {
     pub kanal: String,
     pub sezon: Option<u32>,
     pub bolum: Option<u32>,
+    /// birkaç bölüm arka arkaya
+    pub uzun: bool,
+    /// Katalogdaki karşılığı (sezon, bölüm); yalnız kanalın sırası doğrulanmış dizilerde
+    pub kart: Option<(u32, u32)>,
 }
 
 impl ResmiVideo {
@@ -462,12 +466,13 @@ impl ResmiVideo {
     }
 }
 
-/// Yabancı yapımın resmî kanallardaki Türkçe dublajlı bölümleri.
-pub fn resmi_dublaj(ad: &str, ad_tr: &str, dizi: bool, yil: u32) -> Result<Vec<ResmiVideo>> {
+/// Yapımın resmî kanallardaki Türkçe bölümleri.
+pub fn resmi_dublaj(id: &str, ad: &str, ad_tr: &str, dizi: bool, yil: u32) -> Result<Vec<ResmiVideo>> {
     let v: Value = send(
         CLIENT
             .get(url(&format!(
-                "/api/dublaj/resmi?dizi={}&yil={yil}&ad={}&ad_tr={}",
+                "/api/dublaj/resmi?id={}&dizi={}&yil={yil}&ad={}&ad_tr={}",
+                urlencoding::encode(id),
                 dizi as u8,
                 urlencoding::encode(ad),
                 urlencoding::encode(ad_tr)

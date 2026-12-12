@@ -26,6 +26,9 @@ class Kaynak {
   const Kaynak._(this.json);
   static const top = Kaynak._('Top');
   static const trend = Kaynak._('Trending');
+
+  /// Resmî kanallardan Türkçe dublajıyla izlenebilenler (server/dublaj.py)
+  static const dublaj = Kaynak._('Dublaj');
   static Kaynak tur(String g) => Kaynak._({'Genre': g});
   static Kaynak dil(String d) => Kaynak._({'Lang': d});
   static Kaynak ara(String q) => Kaynak._({'Search': q});

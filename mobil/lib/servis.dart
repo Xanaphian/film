@@ -553,12 +553,16 @@ Future<List<YtVideo>> youtubeAra(String q) async {
 class ResmiVideo {
   final String id, ad, kanal;
   final int? sezon, bolum;
+
+  /// Birkaç bölüm arka arkaya
+  final bool uzun;
   ResmiVideo.oku(Map<String, dynamic> j)
       : id = '${j['id']}',
         ad = '${j['ad'] ?? ''}',
         kanal = '${j['kanal'] ?? ''}',
         sezon = (j['sezon'] as num?)?.toInt(),
-        bolum = (j['bolum'] as num?)?.toInt();
+        bolum = (j['bolum'] as num?)?.toInt(),
+        uzun = j['uzun'] == true;
   String get etiket => sezon == null || bolum == null
       ? ad
       : ad == '$bolum. bölüm'
@@ -567,10 +571,10 @@ class ResmiVideo {
   String get kapak => 'https://i.ytimg.com/vi/$id/mqdefault.jpg';
 }
 
-/// Yabancı yapımın resmî kanallardaki Türkçe dublajlı bölümleri.
-Future<List<ResmiVideo>> resmiDublaj(String ad, String adTr, {required bool dizi, required int yil}) async {
+/// Yapımın resmî kanallardaki Türkçe bölümleri.
+Future<List<ResmiVideo>> resmiDublaj(String id, String ad, String adTr, {required bool dizi, required int yil}) async {
   final v = await _api.get(
-      '/api/dublaj/resmi?dizi=${dizi ? 1 : 0}&yil=$yil&ad=${Uri.encodeQueryComponent(ad)}&ad_tr=${Uri.encodeQueryComponent(adTr)}',
+      '/api/dublaj/resmi?id=${Uri.encodeQueryComponent(id)}&dizi=${dizi ? 1 : 0}&yil=$yil&ad=${Uri.encodeQueryComponent(ad)}&ad_tr=${Uri.encodeQueryComponent(adTr)}',
       sure: const Duration(seconds: 20));
   return [for (final x in (v as Map)['videolar'] as List) ResmiVideo.oku((x as Map).cast<String, dynamic>())];
 }

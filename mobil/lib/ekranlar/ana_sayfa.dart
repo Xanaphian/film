@@ -30,7 +30,7 @@ class AnaSayfa extends StatefulWidget {
 
 class AnaSayfaState extends State<AnaSayfa> {
   late List<_Satir> _satirlar;
-  List<GecmisKaydi> _devam = [];
+  List<GecmisKaydi> _devam = [], _gecmis = [];
   final _sayfa = PageController();
   int _oneCikanNo = 0;
   Timer? _zamanlayici;
@@ -58,6 +58,8 @@ class AnaSayfaState extends State<AnaSayfa> {
     _satirlar = [
       _Satir('Çok izlenen filmler', Tur.movie, Kaynak.top),
       _Satir('Çok izlenen diziler', Tur.series, Kaynak.top),
+      _Satir('Türkçe dublajlı diziler ve çizgi filmler', Tur.series, Kaynak.dublaj),
+      _Satir('Türkçe dublajlı filmler', Tur.movie, Kaynak.dublaj),
       _Satir('Türk dizileri', Tur.series, Kaynak.dil('tr')),
       _Satir('Şu an trend animeler', Tur.anime, Kaynak.trend),
       _Satir('Türk filmleri', Tur.movie, Kaynak.dil('tr')),
@@ -76,7 +78,14 @@ class AnaSayfaState extends State<AnaSayfa> {
   Future<void> gecmisYenile() async {
     try {
       final g = await gecmis();
-      if (mounted) setState(() => _devam = g.where((e) => !e.bitti && e.hash.isNotEmpty).take(20).toList());
+      // yapım başına yalnız son açılan bölüm; o da bittiyse hiç görünmez
+      final gorulen = <String>{};
+      _gecmis = g;
+      final l = g
+          .where((e) => gorulen.add(e.metaId.isEmpty ? e.anahtar : e.metaId) && !e.bitti && e.hash.isNotEmpty)
+          .take(20)
+          .toList();
+      if (mounted) setState(() => _devam = l);
     } catch (_) {}
   }
 
@@ -104,6 +113,8 @@ class AnaSayfaState extends State<AnaSayfa> {
           SliverToBoxAdapter(child: _oneCikan()),
           if (_devam.isNotEmpty) SliverToBoxAdapter(child: _devamSatiri()),
           for (final s in _satirlar)
+            // dublaj listesi henüz yoksa boş satır görünmesin
+            if (s.src != Kaynak.dublaj || (s.ogeler?.isNotEmpty ?? false))
             SliverToBoxAdapter(
               child: PosterSatiri(baslik: s.baslik, ogeler: s.ogeler, hata: s.hata, ac: _ac),
             ),
@@ -316,6 +327,10 @@ class AnaSayfaState extends State<AnaSayfa> {
             onTap: () async {
               Navigator.pop(c);
               try {
+                // dizinin öbür yarım bölümleri de gider, yoksa yerine onlar çıkardı
+                for (final x in _gecmis.where((x) => x.metaId.isNotEmpty && x.metaId == e.metaId && !x.bitti && x.anahtar != e.anahtar)) {
+                  await gecmistenSil(x.anahtar);
+                }
                 await gecmistenSil(e.anahtar);
                 setState(() => _devam.remove(e));
               } catch (x) {

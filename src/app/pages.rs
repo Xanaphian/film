@@ -716,7 +716,8 @@ impl App {
     }
 
     fn continue_row(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
-        let items: Vec<Entry> = self.history.iter().filter(|e| !e.finished()).take(30).cloned().collect();
+        let mut items = history::devam(&self.history);
+        items.truncate(30);
         if items.is_empty() {
             return;
         }
@@ -739,6 +740,14 @@ impl App {
         let more = |k: Kind| Some(Action::Nav(Page::Browse(k)));
         self.poster_row(ui, Feed::new(Kind::Movie, Src::Top), "Çok izlenen filmler", more(Kind::Movie), acts);
         self.poster_row(ui, Feed::new(Kind::Series, Src::Top), "Çok izlenen diziler", more(Kind::Series), acts);
+        // resmî YouTube kanallarından; oturum yoksa ya da liste alınamadıysa boş satır görünmez
+        for (k, ad) in [(Kind::Series, "Türkçe dublajlı diziler ve çizgi filmler"), (Kind::Movie, "Türkçe dublajlı filmler")] {
+            let f = Feed::new(k, Src::Dublaj);
+            self.ensure_feed(&f, &ctx);
+            if self.rows.get(&f).is_some_and(|r| !r.items.is_empty()) {
+                self.poster_row(ui, f, ad, None, acts);
+            }
+        }
         if tmdb::enabled() {
             self.poster_row(ui, Feed::new(Kind::Series, Src::Lang("tr".into())), "Türk dizileri", None, acts);
         }
@@ -798,6 +807,9 @@ impl App {
             if kind != Kind::Anime && tmdb::enabled() && t::chip(ui, "Türk yapımları", None, sel.as_deref() == Some("lang:tr")).clicked() {
                 acts.push(Action::BrowseGenre(Some("lang:tr".into())));
             }
+            if kind != Kind::Anime && t::chip(ui, "Türkçe dublajlı", None, sel.as_deref() == Some("dublaj")).clicked() {
+                acts.push(Action::BrowseGenre(Some("dublaj".into())));
+            }
             for (g, tr) in genres_for(kind) {
                 if t::chip(ui, tr, None, sel.as_deref() == Some(*g)).clicked() {
                     acts.push(Action::BrowseGenre(Some(g.to_string())));
@@ -808,6 +820,7 @@ impl App {
         let src = match sel.as_deref() {
             None => Src::Top,
             Some("lang:tr") => Src::Lang("tr".into()),
+            Some("dublaj") if kind != Kind::Anime => Src::Dublaj,
             Some(g) if genres_for(kind).iter().any(|(e, _)| *e == g) => Src::Genre(g.to_string()),
             Some(_) => Src::Top,
         };
@@ -1005,6 +1018,12 @@ impl App {
                 self.with_social(|s, app| s.detail_section(ui, &pv, app));
             });
         });
+        // Alt arayüz sayfada yer ayırmaz: içerik kapaktan uzunsa taşan kadar yer açılır,
+        // yoksa bölümler düğmelerin üstüne biner
+        let tasan = cui.min_rect().bottom() + 12.0 - rect.bottom();
+        if tasan > 0.0 {
+            ui.add_space(tasan);
+        }
 
         if let Some(m) = &meta {
             if !m.episodes.is_empty() {
@@ -1130,37 +1149,20 @@ impl App {
                     }
                 }
                 // hak sahibinin Türkçe YouTube kanalındaki bölümler
-                match resmi.as_slice() {
-                    [] => {}
-                    [v] => {
-                        if t::chip(ui, "▶ Türkçe izle · YouTube", None, false).on_hover_text(&v.kanal).clicked() {
-                            acts.push(Action::WatchResmi(v.id.clone(), format!("{} · {}", m.preview.name, v.etiket())));
-                        }
-                    }
-                    l => {
-                        let ad = format!("Türkçe bölümler ({}) · YouTube", l.len());
-                        if t::chip(ui, &ad, None, resmi_acik).on_hover_text("Resmî kanallardan Türkçe dublajlı tam bölümler").clicked() {
-                            acts.push(Action::ToggleResmi);
-                        }
-                    }
-                }
+                resmi_dugme(ui, &resmi, resmi_acik, &m.preview.name, acts);
             });
             if let Some(l) = extras.as_ref().map(|x| &x.nerede).filter(|l| !l.is_empty()) {
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("Türkiye'de: {}", l.join(", "))).font(t::f(12.5)).color(t::TEXT_DIM)).on_hover_text("Kaynak: JustWatch");
             }
             if resmi_acik && resmi.len() > 1 {
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().id_salt("resmi_bolumler").max_height(230.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                        for v in &resmi {
-                            if t::chip(ui, &clip(&v.etiket(), 44), None, false).on_hover_text(&v.kanal).clicked() {
-                                acts.push(Action::WatchResmi(v.id.clone(), format!("{} · {}", m.preview.name, v.etiket())));
-                            }
-                        }
-                    });
-                });
+                resmi_liste(ui, &resmi, &m.preview, acts);
+            }
+            ui.add_space(8.0);
+        } else if !resmi.is_empty() {
+            ui.horizontal(|ui| resmi_dugme(ui, &resmi, resmi_acik, &m.preview.name, acts));
+            if resmi_acik && resmi.len() > 1 {
+                resmi_liste(ui, &resmi, &m.preview, acts);
             }
             ui.add_space(8.0);
         }
@@ -1260,6 +1262,7 @@ impl App {
         let season = d.season;
         let from = d.ep_from;
         let current = d.target.clone();
+        let resmi = d.resmi.clone();
         let seasons: BTreeSet<u32> = m.episodes.iter().map(|e| e.season).collect();
         let all: Vec<_> = m.episodes.iter().filter(|e| e.season == season).cloned().collect();
         ui.horizontal_wrapped(|ui| {
@@ -1334,7 +1337,14 @@ impl App {
                         }
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(RichText::new(format!("{}. {}", e.episode, e.title)).font(t::fs(13.5))).truncate());
-                        if let Some(o) = &e.overview {
+                        // resmî kanaldaki Türkçe dublajı
+                        if let Some(v) = resmi.iter().find(|v| v.kart == Some((e.season, e.episode))) {
+                            let ad = if v.ad == format!("{}. bölüm", e.episode) { "▶ Türkçe izle".to_string() } else { format!("▶ Türkçe: {}", v.ad) };
+                            let r = ui.add(egui::Label::new(RichText::new(ad).font(t::fm(12.5)).color(t::TEXT).underline()).truncate().sense(Sense::click()));
+                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} · YouTube", v.kanal)).clicked() {
+                                acts.push(Action::WatchResmi(v.id.clone(), format!("{} · {}", m.preview.name, v.etiket())));
+                            }
+                        } else if let Some(o) = &e.overview {
                             ui.add(egui::Label::new(RichText::new(clip(o, 90)).font(t::f(12.0)).color(t::TEXT_FAINT)).wrap());
                         }
                         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Tıkla: hemen izle");
@@ -1504,7 +1514,7 @@ impl App {
         ui.add_space(18.0);
         match tab {
             LibTab::Continue => {
-                let items: Vec<Entry> = self.history.iter().filter(|e| !e.finished()).cloned().collect();
+                let items = history::devam(&self.history);
                 if items.is_empty() {
                     self.empty_note(ui, "Yarım bıraktığın bir şey yok. İzlemeye başladıkların burada görünür.");
                 }
@@ -1738,4 +1748,93 @@ impl App {
             ui.add_space(8.0);
         }
     }
+}
+
+/// Resmî kanaldaki Türkçe bölümlerin düğmesi: tek video hemen oynar, çoksa liste açılır.
+fn resmi_dugme(ui: &mut Ui, resmi: &[crate::backend::ResmiVideo], acik: bool, ad: &str, acts: &mut Vec<Action>) {
+    match resmi {
+        [] => {}
+        [v] => {
+            if t::chip(ui, "▶ Türkçe izle · YouTube", None, false).on_hover_text(&v.kanal).clicked() {
+                acts.push(Action::WatchResmi(v.id.clone(), format!("{ad} · {}", v.etiket())));
+            }
+        }
+        l => {
+            let yazi = format!("Türkçe bölümler ({}) · YouTube", l.len());
+            if t::chip(ui, &yazi, None, acik).on_hover_text("Resmî kanallardan Türkçe tam bölümler").clicked() {
+                acts.push(Action::ToggleResmi);
+            }
+        }
+    }
+}
+
+/// Türkçe bölümler: sezon düğmeleri, adla arama ve liste.
+fn resmi_liste(ui: &mut Ui, resmi: &[crate::backend::ResmiVideo], p: &Preview, acts: &mut Vec<Action>) {
+    // seçili bölme: sezon, UZUN ya da hepsi (None)
+    const UZUN: u32 = u32::MAX;
+    let kimlik = egui::Id::unique("resmi_suz").with(&p.id);
+    let (mut sec, mut aranan): (Option<u32>, String) = ui.data(|d| d.get_temp(kimlik)).unwrap_or_default();
+    let mut bolmeler: Vec<u32> = resmi.iter().filter(|v| !v.uzun).filter_map(|v| v.sezon).collect::<BTreeSet<_>>().into_iter().collect();
+    if resmi.iter().any(|v| v.uzun) && resmi.iter().any(|v| !v.uzun) {
+        bolmeler.push(UZUN);
+    }
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        if resmi.len() > 20 {
+            let kutu = egui::TextEdit::singleline(&mut aranan).hint_text("Bölüm ara").margin(Vec2::new(10.0, 6.0)).desired_width(150.0);
+            ui.add(kutu);
+        }
+        if bolmeler.len() > 1 || (bolmeler.len() == 1 && resmi.len() > 20) {
+            if t::chip(ui, "Hepsi", None, sec.is_none()).clicked() {
+                sec = None;
+            }
+            for b in &bolmeler {
+                let ad = if *b == UZUN { "Uzun videolar".to_string() } else { format!("{b}. Sezon") };
+                if t::chip(ui, &ad, None, sec == Some(*b)).clicked() {
+                    sec = Some(*b);
+                }
+            }
+        }
+    });
+    ui.add_space(6.0);
+    let soz = kucuk_tr(aranan.trim());
+    let uyan: Vec<_> = resmi
+        .iter()
+        .filter(|v| match sec {
+            None => true,
+            Some(UZUN) => v.uzun,
+            Some(s) => !v.uzun && v.sezon == Some(s),
+        })
+        .filter(|v| soz.is_empty() || kucuk_tr(&v.etiket()).contains(&soz))
+        .collect();
+    egui::ScrollArea::vertical().id_salt("resmi_bolumler").min_scrolled_height(230.0).max_height(230.0).show(ui, |ui| {
+        if uyan.is_empty() {
+            ui.label(RichText::new("Bu adda Türkçe bölüm yok").font(t::f(13.0)).color(t::TEXT_FAINT));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+            for v in uyan {
+                if t::chip(ui, &clip(&v.etiket(), 44), None, false).on_hover_text(&v.kanal).clicked() {
+                    acts.push(Action::WatchResmi(v.id.clone(), format!("{} · {}", p.name, v.etiket())));
+                }
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(kimlik, (sec, aranan)));
+}
+
+/// Aramada büyük/küçük harf ve Türkçe harf ayrımı gözetilmez ("SAPOTİLER" = "sapotiler").
+fn kucuk_tr(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ı' | 'İ' | 'I' => 'i',
+            'ş' | 'Ş' => 's',
+            'ğ' | 'Ğ' => 'g',
+            'ç' | 'Ç' => 'c',
+            'ö' | 'Ö' => 'o',
+            'ü' | 'Ü' => 'u',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
 }

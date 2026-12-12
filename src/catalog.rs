@@ -180,6 +180,8 @@ pub enum Src {
     Search(String),
     /// TMDB: orijinal dili verilen popüler yapımlar (ör. "tr")
     Lang(String),
+    /// Resmî kanallardan Türkçe dublajıyla izlenebilenler (yalnız sunucuda; server/dublaj.py)
+    Dublaj,
 }
 
 fn skip_part(skip: usize) -> String {
@@ -269,6 +271,7 @@ pub fn feed(kind: Kind, src: &Src, skip: usize) -> Result<Vec<Preview>> {
             }
             return catalog(kind, q);
         }
+        (_, Src::Dublaj) => return Ok(vec![]),
         (_, Src::Lang(lang)) => {
             return dil_listesi(kind != Kind::Movie, lang, skip);
         }
