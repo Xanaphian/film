@@ -55,6 +55,8 @@ pub struct Preview {
     pub background: Option<String>,
     pub rating: Option<String>,
     pub description: Option<String>,
+    /// Geçmişten açılan kayıtta bulunmaz
+    #[serde(default)]
     pub genres: Vec<String>,
 }
 
@@ -197,6 +199,62 @@ fn extra(parts: &[String]) -> String {
     }
 }
 
+/// Bir dilin TMDB'den şimdiye dek gelen yapımları (tekrarsız, sıralı).
+#[derive(Clone, Default)]
+struct DilListesi {
+    liste: Vec<Preview>,
+    /// Okunan son sayfa
+    sayfa: usize,
+    bitti: bool,
+}
+
+impl DilListesi {
+    /// `skip`ten sonrasını verir, gerekirse yeni sayfalar okur. Afişsiz ve tekrar eden
+    /// yapımlar elendiği için sayfa numarası `skip`ten hesaplanamaz.
+    fn devami(&mut self, skip: usize, mut oku: impl FnMut(usize) -> Result<Option<Vec<Preview>>>) -> Result<Vec<Preview>> {
+        while self.liste.len() <= skip && !self.bitti {
+            match oku(self.sayfa + 1)? {
+                Some(yeni) => {
+                    self.sayfa += 1;
+                    for p in yeni {
+                        if !self.liste.iter().any(|e| e.id == p.id) {
+                            self.liste.push(p);
+                        }
+                    }
+                }
+                None => self.bitti = true,
+            }
+        }
+        Ok(self.liste.get(skip..).unwrap_or_default().to_vec())
+    }
+}
+
+const DIL_SAYFA: usize = 50;
+const DIL_OMUR: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
+
+fn dil_listesi(tv: bool, lang: &str, skip: usize) -> Result<Vec<Preview>> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    type Onbellek = HashMap<(bool, String), (Instant, DilListesi)>;
+    static ONBELLEK: LazyLock<Mutex<Onbellek>> = LazyLock::new(Default::default);
+
+    let anahtar = (tv, lang.to_string());
+    let kilit = || ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
+    // ağ beklenirken kilit tutulmaz
+    let (zaman, mut l) = kilit().get(&anahtar).filter(|(z, _)| z.elapsed() < DIL_OMUR).cloned().unwrap_or_else(|| (Instant::now(), DilListesi::default()));
+    let sayfa = l.sayfa;
+    let sonuc = l.devami(skip, |s| if s > DIL_SAYFA { Ok(None) } else { crate::tmdb::discover_sayfa(tv, lang, s) });
+    if l.sayfa > sayfa || l.bitti {
+        let mut o = kilit();
+        // aynı anda daha çok okuyan olduysa onunki kalsın
+        if o.get(&anahtar).is_none_or(|(z, e)| z.elapsed() >= DIL_OMUR || e.sayfa <= l.sayfa) {
+            o.insert(anahtar, (zaman, l));
+        }
+    }
+    sonuc
+}
+
 /// Sayfalı katalog: `skip` o ana kadar yüklenmiş öğe sayısı.
 /// Boş liste dönerse listenin sonuna gelinmiştir.
 pub fn feed(kind: Kind, src: &Src, skip: usize) -> Result<Vec<Preview>> {
@@ -212,11 +270,7 @@ pub fn feed(kind: Kind, src: &Src, skip: usize) -> Result<Vec<Preview>> {
             return catalog(kind, q);
         }
         (_, Src::Lang(lang)) => {
-            let page = skip / 20 + 1;
-            if page > 50 {
-                return Ok(vec![]);
-            }
-            return crate::tmdb::discover(kind != Kind::Movie, lang, page);
+            return dil_listesi(kind != Kind::Movie, lang, skip);
         }
         (Kind::Anime, Src::Trending) if skip == 0 => format!("{host}/catalog/anime/kitsu-anime-trending.json"),
         (Kind::Anime, Src::Trending | Src::Top) => {
@@ -426,5 +480,38 @@ pub fn movie_target(m: &Meta) -> Target {
         },
         turkish: is_turkish_country(m.country.as_deref()),
         ses_dili: None,
+    }
+}
+
+#[cfg(test)]
+mod liste_testleri {
+    use super::*;
+
+    fn p(id: usize) -> Preview {
+        Preview { id: id.to_string(), kind: Kind::Series, stype: "series".into(), name: id.to_string(), poster: None, year: None, background: None, rating: None, description: None, genres: vec![] }
+    }
+
+    /// Afişsizler elendiği için 19'luk, tekrarlı ve bomboş sayfalar listeyi erken bitirmemeli
+    #[test]
+    fn dil_listesi_eksik_sayfada_takilmaz() {
+        let sayfalar: Vec<Vec<usize>> = vec![(0..19).collect(), (18..38).collect(), vec![], (40..60).collect()];
+        let mut d = DilListesi::default();
+        let mut gelen: Vec<String> = vec![];
+        loop {
+            let l = d.devami(gelen.len(), |s| Ok(sayfalar.get(s - 1).map(|v| v.iter().map(|i| p(*i)).collect()))).unwrap();
+            if l.is_empty() {
+                break;
+            }
+            gelen.extend(l.into_iter().map(|x| x.id));
+        }
+        assert_eq!(gelen, (0..38).chain(40..60).map(|i: usize| i.to_string()).collect::<Vec<_>>());
+    }
+
+    /// Ağ hatası listeyi bitmiş saymaz, sonraki istek kaldığı yerden sürer
+    #[test]
+    fn dil_listesi_hatadan_sonra_surer() {
+        let mut d = DilListesi::default();
+        assert!(d.devami(0, |_| Err("ağ".into())).is_err());
+        assert_eq!(d.devami(0, |_| Ok(Some(vec![p(1)]))).unwrap().len(), 1);
     }
 }

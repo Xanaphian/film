@@ -103,6 +103,30 @@ pub struct Extras {
     pub cast: Vec<CastMember>,
     pub trailer: Option<String>,
     pub reviews: Vec<Review>,
+    /// Türkiye'deki adı ("Esrarengiz Kasaba")
+    #[serde(default)]
+    pub ad_tr: Option<String>,
+    /// Türkiye'de abonelikle izlenebildiği platformlar (TMDB, veri JustWatch'tan)
+    #[serde(default)]
+    pub nerede: Vec<String>,
+}
+
+/// TMDB "watch/providers" yanıtından Türkiye'deki abonelik ve ücretsiz platformlar.
+fn platformlar(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(tr) = v.pointer("/watch~1providers/results/TR") else { return out };
+    for tur in ["flatrate", "free", "ads"] {
+        for p in tr.get(tur).and_then(Value::as_array).into_iter().flatten() {
+            if let Some(ad) = s(p, "provider_name") {
+                // "Netflix Standard with Ads", "HBO Max Amazon Channel" aynı platformun türevleri
+                if !out.iter().any(|o| ad.starts_with(o.as_str())) {
+                    out.push(ad);
+                }
+            }
+        }
+    }
+    out.truncate(5);
+    out
 }
 
 impl Extras {
@@ -163,7 +187,7 @@ pub fn extras(tmdb_id: u64, tv: bool) -> Result<Extras> {
         &format!("/{t}/{tmdb_id}"),
         &[
             ("language", "tr-TR".into()),
-            ("append_to_response", "credits,videos".into()),
+            ("append_to_response", "credits,videos,watch/providers".into()),
             ("include_video_language", "tr,en,null".into()),
         ],
     )?;
@@ -194,6 +218,8 @@ pub fn extras(tmdb_id: u64, tv: bool) -> Result<Extras> {
         cast,
         trailer,
         reviews,
+        ad_tr: s(&v, if tv { "name" } else { "title" }),
+        nerede: platformlar(&v),
     })
 }
 
@@ -332,9 +358,16 @@ pub fn person(id: u64) -> Result<PersonPage> {
 }
 
 /// Belirli dildeki popüler yapımlar (ör. Türk dizileri). `page` 1'den başlar.
+#[cfg(feature = "sunucu")]
 pub fn discover(tv: bool, lang: &str, page: usize) -> Result<Vec<Preview>> {
+    Ok(discover_sayfa(tv, lang, page)?.unwrap_or_default())
+}
+
+/// `discover` gibi, ama liste bittiyse None (sayfadakilerin hepsi afişsizse boş liste).
+pub fn discover_sayfa(tv: bool, lang: &str, page: usize) -> Result<Option<Vec<Preview>>> {
     if uzak() {
-        return crate::uzak::cagir("tmdb/discover", json!({ "tv": tv, "lang": lang, "page": page }));
+        let l: Vec<Preview> = crate::uzak::cagir("tmdb/discover", json!({ "tv": tv, "lang": lang, "page": page }))?;
+        return Ok((!l.is_empty()).then_some(l));
     }
     let t = if tv { "tv" } else { "movie" };
     let mut q = vec![
@@ -352,13 +385,20 @@ pub fn discover(tv: bool, lang: &str, page: usize) -> Result<Vec<Preview>> {
     let v = get(&format!("/discover/{t}"), &q)?;
     Ok(v.get("results")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| preview_of(x, t)).filter(|p| p.poster.is_some()).collect())
-        .unwrap_or_default())
+        .filter(|a| !a.is_empty())
+        .map(|a| a.iter().filter_map(|x| preview_of(x, t)).filter(|p| p.poster.is_some()).collect()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turkiyedeki_platformlar() {
+        let v = serde_json::json!({"watch/providers": {"results": {"TR": {"flatrate": [{"provider_name": "Netflix"}, {"provider_name": "Netflix Standard with Ads"}, {"provider_name": "Disney Plus"}], "rent": [{"provider_name": "Apple TV"}]}}}});
+        assert_eq!(platformlar(&v), ["Netflix", "Disney Plus"]);
+        assert!(platformlar(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn original_title_rules() {

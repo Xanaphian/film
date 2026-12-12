@@ -1,6 +1,7 @@
 # main'e her push'ta Cargo.toml'daki sürümün etiketi (vX.Y.Z) yoksa
-# release'i hemen açar; her platform derlenince dosyasını kendisi ekler
-# (Windows, Mac kuyruğunu beklemez).
+# release'i ön sürüm olarak açar; her platform derlenince dosyasını kendisi ekler.
+# Ön sürüm "latest" sayılmaz: site ve güncelleyici yeni sürümü ancak bütün dosyalar
+# yüklenince (yayinla işi) görür, yarım dosya listesi görünmez.
 # Uygulama içi güncelleyici bu release dosyalarını indirir.
 name: release
 
@@ -32,14 +33,14 @@ jobs:
           else
             echo "is_new=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Release'i hemen oluştur (dosyalar hazır oldukça eklenir)
+      - name: Ön sürümü oluştur (dosyalar hazır oldukça eklenir)
         if: steps.v.outputs.is_new == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v${{ steps.v.outputs.version }}" \
             --title "torbank v${{ steps.v.outputs.version }}" \
-            --target "${{ github.sha }}" --generate-notes
+            --target "${{ github.sha }}" --generate-notes --prerelease
 
   build:
     needs: version
@@ -67,7 +68,7 @@ jobs:
       - name: Dosyayı adlandır
         shell: bash
         run: cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${{ matrix.asset }}"
-      - name: Release'e ekle (diğer platformları beklemeden)
+      - name: Release'e ekle
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,3 +91,19 @@ jobs:
     with:
       surum: ${{ needs.version.outputs.version }}
     secrets: inherit
+
+  # Bütün platformlar bitince sürüm herkese görünür. Android ya da Mac derlenemezse
+  # Windows bekletilmez (eksik dosya işi yeniden çalıştırınca eklenir); Windows
+  # derlenemezse sürüm ön sürüm olarak kalır.
+  yayinla:
+    needs: [version, build, android, mac]
+    if: ${{ !cancelled() && needs.version.outputs.is_new == 'true' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sürümü yayına al
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v${{ needs.version.outputs.version }}" --prerelease=false --latest --repo "${{ github.repository }}"
+      - name: Eksik platform uyarısı
+        if: needs.android.result != 'success' || needs.mac.result != 'success'
+        run: echo "::warning::Eksik dosya var (android ${{ needs.android.result }}, mac ${{ needs.mac.result }})"

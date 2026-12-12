@@ -996,15 +996,28 @@ TRANSLATE_SYSTEM = (
     "doğal, akıcı, günlük konuşma Türkçesine çevir. Her numara için ayrı bir eleman ver: no, girdideki "
     "numara; tr, yalnız o satırın çevirisi. Cümle birkaç satıra bölünmüşse çevirisini de aynı satırlara "
     "böl; satır birleştirme, atlama. Satır içindeki satır sonlarını \\n olarak koru. Özel isimleri "
-    "çevirme. Küfür ve argoyu yumuşatmadan karşılığıyla çevir. Şarkı sözleri ve efekt notları da çevrilir."
+    "çevirme. Küfür ve argoyu yumuşatmadan karşılığıyla çevir. Şarkı sözleri ve efekt notları da çevrilir. "
+    "Kişilerin birbirine hitabı (sen/siz), takma adlar ve terimler yapım boyunca aynı kalsın. 'Önceki "
+    "satırlar' verilirse yalnız sahneyi ve bu seçimleri anlamak içindir: onları çevirme, yanıta koyma."
 )
 
 
-def cevir_satirlar(satirlar: list[str], baslik: str | None, deneme: int = 4) -> tuple[list[str], bool]:
+def _baglam_yaz(onceki: list[list[str]] | None) -> str:
+    """Çevrilecek parçadan önceki satırlar: 'özgün → çeviri' (çevirisi hazırsa)."""
+    l = [" → ".join(x.replace("\n", " ").strip()[:200] for x in p[:2] if x.strip()) for p in (onceki or [])[-8:] if p and p[0].strip()]
+    if not l:
+        return ""
+    return ("Önceki satırlar (özgün → Türkçesi; yalnız bağlam, çevirme):\n" + "\n".join(l) + "\n"
+            "Sahne buradan sürüyor. Önce yukarıda kimin kime 'siz', kimin kime 'sen' dediğini çıkar ('Oturun', "
+            "'görünüyorsunuz' = siz); aşağıda aynı kişiler konuşurken aynı hitabı kullan.\n\n")
+
+
+def cevir_satirlar(satirlar: list[str], baslik: str | None, deneme: int = 4,
+                   onceki: list[list[str]] | None = None) -> tuple[list[str], bool]:
     """(çeviri, tam mı). Satırlar numarasıyla istenir: model birini atlar ya da
     öncekine katarsa ötekiler kaymaz, yalnız eksik numaralar yeniden sorulur.
     Yine de gelmeyen satır boş kalır: ekranda yabancı dilde satır görünmez."""
-    ctx = f"Yapım: {baslik}\n" if baslik else ""
+    ctx = (f"Yapım: {baslik}\n" if baslik else "") + _baglam_yaz(onceki)
     tr: dict[int, str] = {}
     for d in range(deneme):
         kalan = [i for i, s in enumerate(satirlar) if i not in tr and s.strip()]
@@ -1037,6 +1050,8 @@ class TranslateIn(BaseModel):
     lines: list[str] = Field(min_length=1, max_length=60)
     title: str | None = Field(default=None, max_length=200)
     source_lang: str | None = Field(default=None, max_length=16)
+    # parçadan hemen önceki satırlar: [[özgün, çeviri ya da ""], …]
+    onceki: list[list[str]] | None = Field(default=None, max_length=12)
 
 
 @app.post("/api/ai/translate")
@@ -1049,7 +1064,7 @@ def translate(body: TranslateIn, acc: int = Depends(current_account)):
     if hit:
         return {"lines": json.loads(hit["data"]), "cached": True}
     take_quota(acc, "translate")
-    lines, tam = cevir_satirlar(body.lines, body.title)
+    lines, tam = cevir_satirlar(body.lines, body.title, onceki=body.onceki)
     if tam:
         with db() as c:
             c.execute(
@@ -1109,19 +1124,21 @@ def translate_srt(body: SrtIn, acc: int = Depends(current_account)):
     texts = [t for _, t in cues]
     chunks = [texts[i : i + 40] for i in range(0, len(texts), 40)]
 
-    def run(chunk: list[str]) -> list[str]:
+    def run(no: int) -> list[str]:
+        chunk = chunks[no]
         # Boş satırları göndermeden çevir
         idx = [i for i, t in enumerate(chunk) if t.strip()]
         if not idx:
             return chunk
-        res = translate(TranslateIn(lines=[chunk[i] for i in idx], title=body.title), acc)["lines"]
+        res = translate(TranslateIn(lines=[chunk[i] for i in idx], title=body.title,
+                                    onceki=[[t, ""] for t in texts[max(0, no * 40 - 8) : no * 40]]), acc)["lines"]
         out = list(chunk)
         for i, t in zip(idx, res):
             out[i] = t
         return out
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        done = list(pool.map(run, chunks))
+        done = list(pool.map(run, range(len(chunks))))
     translated = [t for ch in done for t in ch]
     parts = [f"{n}\n{tm}\n{tx}\n" for n, ((tm, _), tx) in enumerate(zip(cues, translated), start=1)]
     return {"srt": "\n".join(parts)}
@@ -1135,9 +1152,12 @@ from youtube import make_router as youtube_router  # noqa: E402
 import esitle  # noqa: E402
 import indir  # noqa: E402
 import birlikte  # noqa: E402
+import dublaj  # noqa: E402
+import yerli  # noqa: E402
 import spor_yayin  # noqa: E402
 
 app.include_router(youtube_router(current_account))
+app.include_router(dublaj.make_router(current_account, DATA_DIR))
 app.include_router(indir.make_router(current_account))
 app.include_router(spor_yayin.make_router(current_account))
 app.include_router(birlikte.make_router(current_account))
@@ -1157,6 +1177,17 @@ _cekirdek_http = httpx.Client(timeout=httpx.Timeout(150.0, connect=5.0), trust_e
 _cekirdek_sayac: dict[tuple[int, str], int] = {}
 _cekirdek_kilit = threading.Lock()
 CEKIRDEK_YOL = re.compile(r"^[a-z_]+/[a-z_]+$")
+
+
+def _cekirdek_sor(yol: str, govde: dict):
+    r = _cekirdek_http.post(f"{CEKIRDEK}/cekirdek/{yol}", json=govde, timeout=45)
+    v = r.json()
+    if r.status_code != 200 or "sonuc" not in v:
+        raise RuntimeError(v.get("hata") or v.get("error") or f"çekirdek {r.status_code}")
+    return v["sonuc"]
+
+
+app.include_router(yerli.make_router(current_account, _cekirdek_sor))
 
 
 @app.post("/api/cekirdek/{yol:path}")

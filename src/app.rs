@@ -70,6 +70,8 @@ enum Msg {
     Meta(String, Result<Meta, String>),
     Sources(String, Vec<Source>, Vec<String>),
     Youtube(String, Result<Vec<crate::youtube::Video>, String>),
+    /// Detay kimliği, resmî Türkçe bölümler
+    Resmi(String, Vec<crate::backend::ResmiVideo>),
     Image(String, Option<ColorImage>),
     Watch(Event),
     WatchDone(Result<Outcome, String>),
@@ -122,6 +124,11 @@ struct Detail {
     yt: Vec<crate::youtube::Video>,
     yt_key: String,
     yt_loading: bool,
+    /// Oynatılamayan resmî yayın: başka kaynak da yoksa tarayıcıda açılır
+    yt_olmadi: Option<String>,
+    /// Resmî YouTube kanallarındaki Türkçe dublajlı bölümler, listesi açık mı
+    resmi: Vec<crate::backend::ResmiVideo>,
+    resmi_acik: bool,
 }
 
 struct Playback {
@@ -161,6 +168,9 @@ enum Action {
     FindSources(Target, bool),
     Watch(Target, Source),
     WatchYoutube(Target, crate::youtube::Video),
+    /// Resmî Türkçe bölüm: YouTube kimliği, ekranda görünecek ad
+    WatchResmi(String, String),
+    ToggleResmi,
     Resume(Entry),
     Forget(String),
     Season(u32),
@@ -532,6 +542,9 @@ impl App {
             yt: vec![],
             yt_key: String::new(),
             yt_loading: false,
+            yt_olmadi: None,
+            resmi: vec![],
+            resmi_acik: false,
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("scroll_top"), true));
     }
@@ -589,7 +602,7 @@ impl App {
         }
     }
 
-    /// Türk yapımı için YouTube'da tam bölüm/film ara (bir hedef için bir kez).
+    /// Türk yapımının resmî YouTube yayınını bulur (bir hedef için bir kez).
     fn find_youtube(&mut self, ctx: &egui::Context) {
         if !self.detail_turkish() {
             return;
@@ -603,28 +616,72 @@ impl App {
         d.yt_key = key.clone();
         d.yt.clear();
         d.yt_loading = true;
-        // Türk dizilerinde bölümler sezonlar boyunca sürer (2. sezonun 1. bölümü = 40. bölüm gibi)
-        let abs = d.meta.as_ref().and_then(|m| {
-            let (s, e) = (target.season?, target.episode?);
-            let before = m.episodes.iter().filter(|x| x.season > 0 && x.season < s).count() as u32;
-            Some(before + e)
-        });
-        let year = d.meta.as_ref().and_then(|m| m.preview.year.clone());
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
+        let p = d.meta.as_ref().map(|m| &m.preview).unwrap_or(&d.preview).clone();
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let res = crate::youtube::find(&target, abs, year.as_deref());
+            let res = crate::backend::yerli(&p, target.season.zip(target.episode)).map(|v| v.into_iter().collect());
             let _ = tx.send(Msg::Youtube(key, res));
             ctx.request_repaint();
         });
     }
 
+    /// Yabancı yapımın resmî YouTube kanallarındaki Türkçe dublajlı bölümleri.
+    fn resmi_bak(&mut self, ctx: &egui::Context) {
+        if self.detail_turkish() {
+            return;
+        }
+        let Some(d) = self.detail.as_ref() else { return };
+        let Some(m) = d.meta.as_ref() else { return };
+        let x = d.extras.clone().unwrap_or_default();
+        let ad = x.original_title.filter(|_| x.original_language == "en").unwrap_or_else(|| m.preview.name.clone());
+        let yil = m.preview.year.as_deref().and_then(|y| y.get(..4)).and_then(|y| y.parse().ok()).unwrap_or(0);
+        let (id, dizi, ad_tr) = (d.preview.id.clone(), !m.episodes.is_empty(), x.ad_tr.unwrap_or_default());
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if let Ok(l) = crate::backend::resmi_dublaj(&ad, &ad_tr, dizi, yil) {
+                let _ = tx.send(Msg::Resmi(id, l));
+                ctx.request_repaint();
+            }
+        });
+    }
+
     fn watch_youtube(&mut self, target: Target, video: crate::youtube::Video, ctx: &egui::Context) {
-        let label = match (target.season, target.episode) {
-            (Some(s), Some(e)) => format!("{} · S{s:02}E{e:02}", target.title),
-            _ => target.title.clone(),
+        let kaynak = Source {
+            hash: video.kaynak(),
+            title: video.title,
+            size: None,
+            seeders: None,
+            cached: true,
+            origin: String::new(),
+            filename: None,
+            score: 0,
+            tags: vec![],
+            audio_tr: None,
+            sesler: vec![],
         };
-        self.play_id(video.id, label, ctx);
+        self.watch_with_history(target, kaynak, ctx);
+    }
+
+    /// YouTube'dan açılamayan yapım öteki kaynaklardan açılır.
+    fn youtube_acilmadi(&mut self, e: &Entry, ctx: &egui::Context) -> bool {
+        let Some(id) = crate::youtube::Video::kimlik(&e.hash).map(String::from) else { return false };
+        let Some(d) = self.detail.as_mut().filter(|d| d.target_key == e.key) else { return false };
+        let Some(t) = d.target.clone() else { return false };
+        d.yt.clear();
+        d.yt_olmadi = Some(id);
+        self.find_sources(t, true, ctx);
+        true
+    }
+
+    /// Hiç kaynak çıkmadı: bilinen resmî yayın varsa YouTube'un sitesinde açılır.
+    fn kaynak_yok(&mut self, ctx: &egui::Context) {
+        match self.detail.as_mut().and_then(|d| d.yt_olmadi.take()) {
+            Some(id) => {
+                ctx.open_url(egui::OpenUrl::new_tab(format!("https://www.youtube.com/watch?v={id}")));
+                self.toast(ctx, "Uygulamada açılamadı, YouTube'da açıldı", false);
+            }
+            None => self.toast(ctx, "Uygun kaynak bulunamadı", true),
+        }
     }
 
     /// YouTube'daki bir videoyu ya da canlı yayını oynatır.
@@ -787,6 +844,18 @@ impl App {
             d.autoplay |= autoplay;
             return;
         }
+        // Türk yapımının resmî yayını biliniyorsa kaynak aranmasını beklemez
+        if autoplay && d.yt_key == key {
+            if let Some(v) = d.yt.first().cloned() {
+                self.watch_youtube(target, v, ctx);
+                return;
+            }
+        }
+        // resmî yayın hâlâ aranıyorsa sonucu beklenir (Msg::Youtube oynatır)
+        if autoplay && d.yt_key == key && d.yt_loading {
+            d.autoplay = true;
+            return;
+        }
         // aynı hedefin kaynakları zaten varsa hemen oynat
         if autoplay && d.target_key == key && !d.sources.is_empty() {
             if let Some(s) = self.en_iyi_kaynak(&self.usable_sources()) {
@@ -804,12 +873,14 @@ impl App {
         d.alt_open = false;
         let tb = self.tb();
         let tx = self.tx.clone();
+        let ctx_yt = ctx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let (list, warn) = sources::find(&tb, &target);
             let _ = tx.send(Msg::Sources(key, list, warn));
             ctx.request_repaint();
         });
+        self.find_youtube(&ctx_yt);
     }
 
     fn history_entry(&self, target: &Target, source: &Source) -> Entry {
@@ -917,6 +988,13 @@ impl App {
         let bolum = target.season.zip(target.episode);
         let bolumler = bolum.map(|_| self.bolum_listesi(&entry_meta));
         let (tb, cfg) = (self.tb(), self.cfg.clone());
+        if let Some(id) = crate::youtube::Video::kimlik(&source.hash).map(String::from) {
+            let baslik = label.clone();
+            self.oynat(Playback::new(label, "YouTube hazırlanıyor…", Some(entry)), ctx, move |opts, cancel, emit| {
+                play::play_youtube(&cfg, &id, &baslik, PlayOptions { start, bolumler, bolum, ..opts }, cancel, emit)
+            });
+            return;
+        }
         self.oynat(Playback::new(label, "Hazırlanıyor…", Some(entry)), ctx, move |opts, cancel, emit| {
             play::watch(&tb, &cfg, &target, &source, PlayOptions { start, bolumler, bolum, ..opts }, cancel, emit)
         });
@@ -1050,11 +1128,15 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Catalog(feed, id, skip, res) => self.on_catalog(feed, id, skip, res),
+                Msg::Resmi(id, l) => {
+                    if let Some(d) = self.detail.as_mut().filter(|d| d.preview.id == id) {
+                        d.resmi = l;
+                    }
+                }
                 Msg::Extras(id, res) => {
                     self.on_extras(id, res);
-                    if self.detail.as_ref().is_some_and(|d| !d.sources_loading && d.target.is_some()) {
-                        self.find_youtube(ctx);
-                    }
+                    self.resmi_bak(ctx);
+                    self.find_youtube(ctx);
                 }
                 Msg::People(q, res) => {
                     if q == self.query.trim() {
@@ -1088,19 +1170,30 @@ impl App {
                 }
                 Msg::Youtube(key, res) => {
                     let mut play: Option<(Target, crate::youtube::Video)> = None;
+                    let mut oteki: Option<Target> = None;
                     if let Some(d) = self.detail.as_mut().filter(|d| d.yt_key == key) {
                         d.yt_loading = false;
                         d.yt = res.unwrap_or_default();
-                        // Kaynak bulunamamış ve "İzle"ye basılmışsa YouTube'dan aç
-                        if d.autoplay && !d.sources_loading {
-                            d.autoplay = false;
+                        // "İzle"ye basılmış, resmî yayın bekleniyordu: varsa o, yoksa öteki kaynaklar
+                        if d.autoplay {
                             if let (Some(t), Some(v)) = (d.target.clone(), d.yt.first().cloned()) {
+                                d.autoplay = false;
                                 play = Some((t, v));
+                            } else if !d.sources_loading {
+                                oteki = d.target.clone();
                             }
                         }
                     }
                     if let Some((t, v)) = play {
                         self.watch_youtube(t, v, ctx);
+                    } else if let Some(t) = oteki {
+                        if let Some(d) = self.detail.as_mut() {
+                            d.autoplay = false;
+                        }
+                        match self.en_iyi_kaynak(&self.usable_sources()) {
+                            Some(s) => self.watch_with_history(t, s, ctx),
+                            None => self.kaynak_yok(ctx),
+                        }
                     }
                 }
                 Msg::Sources(key, list, warn) => {
@@ -1120,15 +1213,16 @@ impl App {
                         if d.autoplay {
                             d.autoplay = false;
                             match (d.target.clone(), pick) {
+                                // Türk yapımında önce resmî YouTube yayını (aranıyorsa beklenir)
+                                (Some(t), _) if !d.yt.is_empty() || d.yt_loading => yt_auto = Some(t),
                                 (Some(t), Some(s)) => auto = Some((t, s)),
-                                (Some(t), None) if !d.yt.is_empty() || d.yt_loading => yt_auto = Some(t),
                                 _ => none = true,
                             }
                         }
                         self.find_youtube(ctx);
                     }
                     if none {
-                        self.toast(ctx, "Uygun kaynak bulunamadı", true);
+                        self.kaynak_yok(ctx);
                     }
                     if let Some(t) = yt_auto {
                         let first = self.detail.as_ref().and_then(|d| d.yt.first().cloned());
@@ -1214,6 +1308,7 @@ impl App {
                 }
                 Msg::WatchDone(res) => {
                     let mut sonraki = None;
+                    let mut yt_hata: Option<Entry> = None;
                     match res {
                         Ok(o) => {
                             if let Some(t) = o.next.clone() {
@@ -1241,9 +1336,20 @@ impl App {
                                 self.toast(ctx, o.note, true);
                             }
                         }
-                        Err(e) => self.toast(ctx, e, true),
+                        Err(e) => {
+                            let iptal = self.playback.as_ref().is_none_or(|p| p.cancel.load(std::sync::atomic::Ordering::Relaxed));
+                            yt_hata = self.playback.as_ref().and_then(|p| p.entry.clone()).filter(|x| !iptal && crate::youtube::Video::kimlik(&x.hash).is_some());
+                            if yt_hata.is_none() {
+                                self.toast(ctx, e, true);
+                            }
+                        }
                     }
                     self.playback = None;
+                    if let Some(e) = yt_hata {
+                        if !self.youtube_acilmadi(&e, ctx) {
+                            self.toast(ctx, "YouTube yayını açılamadı", true);
+                        }
+                    }
                     if let Some((t, e)) = sonraki {
                         self.sonraki_bolum(t, e, ctx);
                     }
@@ -1328,6 +1434,12 @@ impl App {
                 Action::Back => self.detail = None,
                 Action::FindSources(tg, auto) => self.find_sources(tg, auto, ctx),
                 Action::Watch(tg, s) => self.watch_with_history(tg, s, ctx),
+                Action::WatchResmi(id, ad) => self.play_id(id, ad, ctx),
+                Action::ToggleResmi => {
+                    if let Some(d) = self.detail.as_mut() {
+                        d.resmi_acik = !d.resmi_acik;
+                    }
+                }
                 Action::WatchYoutube(tg, v) => self.watch_youtube(tg, v, ctx),
                 Action::Resume(e) => self.resume(e, ctx),
                 Action::Forget(key) => {

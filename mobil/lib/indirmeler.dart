@@ -453,7 +453,7 @@ class Indirmeler extends ChangeNotifier {
           satirlar: satirlar,
           konum: () => 0,
           surer: () => !_iptal && liste.contains(d),
-          cevir: (l) => satirlariCevir(l, h.baslik),
+          cevir: (l, o) => satirlariCevir(l, h.baslik, o),
           guncelle: (m, bitti) {
             if (bitti && !m.contains(null)) metinler[yapayAltyazi] = srtYaz(satirlar, m);
           },

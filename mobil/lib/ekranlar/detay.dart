@@ -33,6 +33,9 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
   bool _dublajVar = false, _dublajBakildi = false;
   bool? _dublajSecim;
 
+  /// Resmî YouTube kanallarındaki Türkçe dublajlı bölümler
+  List<ResmiVideo> _resmi = [];
+
   @override
   void initState() {
     super.initState();
@@ -52,6 +55,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
         final e = await ekler(d.tmdbId!, d.onizleme.tur != Tur.movie);
         if (mounted) setState(() => _e = e);
       }
+      unawaited(_resmiBak());
       await _gecmisYukle();
       unawaited(_dublajBak());
     } catch (e) {
@@ -79,6 +83,53 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _resmiBak() async {
+    final d = _d;
+    if (d == null || _turkce) return;
+    final e = _e;
+    final ad = e != null && e.orijinalDil == 'en' ? e.orijinalAd ?? d.onizleme.ad : d.onizleme.ad;
+    final yil = int.tryParse(RegExp(r'^\d{4}').stringMatch(d.onizleme.yil ?? '') ?? '') ?? 0;
+    try {
+      final l = await resmiDublaj(ad, e?.adTr ?? '', dizi: d.bolumler.isNotEmpty, yil: yil);
+      if (mounted) setState(() => _resmi = l);
+    } catch (_) {}
+  }
+
+  void _resmiOynat(ResmiVideo v) => youtubeOynat(context, v.id, '${_p.ad} · ${v.etiket}');
+
+  void _resmiAc() {
+    if (_resmi.length == 1) return _resmiOynat(_resmi.first);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.75,
+        maxChildSize: 0.95,
+        builder: (c, kaydir) => ListView.builder(
+          controller: kaydir,
+          itemCount: _resmi.length,
+          itemBuilder: (c, i) {
+            final v = _resmi[i];
+            return ListTile(
+              leading: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(width: 96, height: 54, child: Resim(v.kapak)),
+              ),
+              title: Text(v.etiket, maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text(v.kanal, maxLines: 1, style: const TextStyle(color: R.soluk, fontSize: 12)),
+              onTap: () {
+                Navigator.pop(c);
+                _resmiOynat(v);
+              },
+            );
+          },
+        ),
+      ),
+    );
   }
 
   /// Seçilmediyse bu yapımın son izlendiği ses
@@ -241,10 +292,22 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
                 selected: _dublaj == tr,
                 onSelected: (_) => setState(() => _dublajSecim = tr),
               ),
-            if (!_dublajVar && !_dublaj)
+            if (_resmi.isNotEmpty)
+              ActionChip(
+                avatar: const Icon(Icons.smart_display, size: 18, color: R.metin),
+                label: Text(_resmi.length == 1 ? 'Türkçe izle · YouTube' : 'Türkçe bölümler (${_resmi.length}) · YouTube',
+                    style: const TextStyle(color: R.metin)),
+                onPressed: _resmiAc,
+              )
+            else if (!_dublajVar && !_dublaj)
               Text(_dublajBakildi ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…',
                   style: const TextStyle(color: R.silik, fontSize: 12.5)),
           ]),
+          if (_e?.nerede.isNotEmpty ?? false)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text("Türkiye'de: ${_e!.nerede.join(', ')} (JustWatch)", style: const TextStyle(color: R.soluk, fontSize: 12.5)),
+            ),
         ],
         const SizedBox(height: 14),
         Wrap(spacing: 10, runSpacing: 10, children: [

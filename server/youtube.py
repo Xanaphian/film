@@ -6,6 +6,8 @@ bu sunucuda olur:
   GET /api/youtube/ara?q=...&n=8      → arama sonuçları (id, başlık, kanal, süre, izlenme)
   GET /api/youtube/hazirla/{video_id} → { video, audio, title, duration }: oynatıcıya
                                          verilecek akış adresleri (bu sunucuda)
+                                         (?tek=1: görüntü+ses tek HLS adresinde, TV ve tarayıcı için;
+                                         ?tek=2: aynısı tek mp4 dosyası olarak, HLS çalamayan cihaza)
   GET /api/youtube/akis/{anahtar}/{v|a} → videonun/sesin kendisi, Range destekli
   GET /api/youtube/canli/{anahtar}/...  → canlı yayın (HLS): listeler ve parçalar
 
@@ -116,7 +118,8 @@ def _bicim_sec(formatlar: list[dict]) -> tuple[dict | None, dict | None]:
         return (f.get("height") or 0, 1 if str(f.get("vcodec", "")).startswith("avc1") else 0, f.get("tbr") or 0)
 
     def apuan(f: dict) -> tuple:
-        return (1 if f.get("ext") == "m4a" else 0, f.get("abr") or f.get("tbr") or 0)
+        # çok sesli videoda yapay çeviri değil videonun kendi sesi
+        return (f.get("language_preference") or -1, 1 if f.get("ext") == "m4a" else 0, f.get("abr") or f.get("tbr") or 0)
 
     if videolar and sesler:
         return max(videolar, key=vpuan), max(sesler, key=apuan)
@@ -129,7 +132,7 @@ def _kaynak(f: dict) -> dict:
     return {
         "url": f["url"],
         "headers": dict(f.get("http_headers") or {}),
-        "boyut": f.get("filesize") or f.get("filesize_approx") or None,
+        "boyut": f.get("filesize") or None,   # tahmini boyut (filesize_approx) akışı yarıda keser
         "tur": f"{'video' if f.get('vcodec') not in (None, 'none') else 'audio'}/{f.get('ext') or 'mp4'}",
     }
 
@@ -167,16 +170,19 @@ def liste_cevir(metin: str, kok: str, anahtar: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def _coz_canli(info: dict) -> dict:
-    """Canlı yayında görüntü ve ses ayrı HLS listeleridir: ikisini birleştiren ana
+def _coz_canli(info: dict, canli: bool = True) -> dict:
+    """Canlı yayında (ve uzun videolarda) görüntü ve ses ayrı HLS listeleridir: ikisini birleştiren ana
     listeyi biz yazarız (tarayıcıların da çözdüğü h264 + AAC)."""
     hls = [f for f in info.get("formats") or [] if (f.get("protocol") or "").startswith("m3u8") and f.get("url")]
     goruntu = [f for f in hls if str(f.get("vcodec") or "").startswith("avc1") and 360 <= (f.get("height") or 0) <= 1080]
     # sesli biçimlerin kodeği bilinmez; 234 yüksek, 233 düşük bit hızlı AAC
-    sesler = sorted((f for f in hls if f.get("vcodec") == "none"), key=lambda f: str(f.get("format_id")), reverse=True)
+    if not canli:   # bazı cihazlar en düşükten başlayıp orada kalıyor
+        goruntu = [f for f in goruntu if f["height"] >= 480] or goruntu
+    sesler = sorted((f for f in hls if f.get("vcodec") == "none"),
+                    key=lambda f: (f.get("language_preference") or -1, str(f.get("format_id"))), reverse=True)
     birlesik = [f for f in goruntu if f.get("acodec") not in (None, "none")]
     if not goruntu or not (sesler or birlesik):
-        raise HTTPException(502, "Bu canlı yayın açılamadı")
+        raise HTTPException(502, "Bu yayın burada oynatılamıyor")
     anahtar = secrets.token_urlsafe(24)
     satir = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
     if not birlesik:
@@ -191,18 +197,58 @@ def _coz_canli(info: dict) -> dict:
     bitis = time.time() + 5 * 3600
     with _kilit:
         _akis[anahtar] = {"canli": "\n".join(satir) + "\n", "v": None, "a": None, "bitis": bitis}
-    return {"video": f"/api/youtube/canli/{anahtar}/liste.m3u8", "audio": None, "canli": True,
-            "title": info.get("title") or "", "duration": 0, "height": secilen[0]["height"], "bitis": int(bitis)}
+    return {"video": f"/api/youtube/canli/{anahtar}/liste.m3u8", "audio": None, "canli": canli,
+            "title": info.get("title") or "", "duration": 0 if canli else info.get("duration") or 0, "height": secilen[0]["height"], "bitis": int(bitis)}
 
 
-def _coz(video_id: str) -> dict:
+# YouTube sunucudan giriş/robot doğrulaması isteyince ısrar edilmez: bir süre hiç
+# sorulmaz, uygulamalar öteki yola geçer (web'de YouTube'un gömülü oynatıcısı).
+DINLENME_SN = 300
+_dinlen = 0.0
+
+
+def _dogrulama_istedi(e: Exception) -> bool:
+    return "not a bot" in str(e) or "HTTP Error 429" in str(e)
+
+
+def _coz_hls(info: dict) -> dict:
+    """Görüntü ve sesi bir arada olan HLS: televizyonun ve tarayıcının tek adresle
+    çaldığı biçim. Çok sesli videoda videonun kendi sesi (Türkçe kanalda Türkçe) seçilir."""
+    f = [x for x in info.get("formats") or [] if (x.get("protocol") or "").startswith("m3u8") and x.get("url")
+         and str(x.get("vcodec") or "").startswith("avc1") and x.get("acodec") not in (None, "none")
+         and 240 <= (x.get("height") or 0) <= 1080]
+    if not f:
+        return _coz_canli(info, canli=False)   # uzun videolarda ses ayrı listededir
+    # bazı cihazlar en düşükten başlayıp orada kalıyor
+    f = [x for x in f if x["height"] >= 480] or f
+    ses = max(x.get("language_preference") or -1 for x in f)
+    secilen = sorted({x["height"]: x for x in f if (x.get("language_preference") or -1) == ses}.values(), key=lambda x: -x["height"])
+    anahtar = secrets.token_urlsafe(24)
+    satir = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    for x in secilen:
+        satir.append(f'#EXT-X-STREAM-INF:BANDWIDTH={int((x.get("tbr") or 3000) * 1000) + 160000},CODECS="{x["vcodec"]},{x["acodec"]}",'
+                     f'RESOLUTION={x.get("width") or x["height"] * 16 // 9}x{x["height"]}')
+        satir.append(_parca_yolu(anahtar, x["url"]))
+    bitis = time.time() + 5 * 3600
+    with _kilit:
+        _akis[anahtar] = {"canli": "\n".join(satir) + "\n", "v": None, "a": None, "bitis": bitis}
+    return {"video": f"/api/youtube/canli/{anahtar}/liste.m3u8", "audio": None, "title": info.get("title") or "",
+            "duration": info.get("duration") or 0, "height": secilen[0]["height"], "bitis": int(bitis)}
+
+
+def _coz(video_id: str, tek: int = 0) -> dict:
     from yt_dlp import YoutubeDL
 
     with YoutubeDL(_ydl_ayar()) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False) or {}
     if info.get("is_live") or info.get("live_status") == "is_live":
         return _coz_canli(info)
-    v, a = _bicim_sec(info.get("formats") or [])
+    if tek == 1:
+        return _coz_hls(info)
+    formatlar = info.get("formats") or []
+    if tek:   # görüntü+ses tek mp4 dosyasında (düşük çözünürlük, her cihaz çalar)
+        formatlar = [f for f in formatlar if f.get("vcodec") not in (None, "none") and f.get("acodec") not in (None, "none")]
+    v, a = _bicim_sec(formatlar)
     if not v:
         raise HTTPException(502, "Bu video için oynatılabilir akış bulunamadı")
     anahtar = secrets.token_urlsafe(24)
@@ -261,25 +307,31 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
         return {"entries": sonuc}
 
     @r.get("/api/youtube/hazirla/{video_id}")
-    def hazirla(video_id: str, acc: int = Depends(current_account)):
+    def hazirla(video_id: str, tek: int = 0, acc: int = Depends(current_account)):
         if not (6 <= len(video_id) <= 20) or not set(video_id) <= VIDEO_ID:
             raise HTTPException(400, "Geçersiz video")
         with _kilit:
-            hit = _hazir.get(video_id)
+            hit = _hazir.get(f"{video_id}/{tek}")
         if hit and hit[0] > time.time():
             return hit[1]
+        global _dinlen
+        if time.time() < _dinlen:
+            raise HTTPException(503, "YouTube şu an sunucuya video vermiyor")
         _kota(acc, "hazirla", GUNLUK_HAZIRLAMA)
         try:
-            yanit = _coz(video_id)
+            yanit = _coz(video_id, tek)
         except HTTPException:
             raise
         except Exception as e:
             log.warning("youtube çözme %s: %s", video_id, e)
+            if _dogrulama_istedi(e):
+                _dinlen = time.time() + DINLENME_SN
+                raise HTTPException(503, "YouTube şu an sunucuya video vermiyor")
             raise HTTPException(502, "YouTube videosu açılamadı")
         with _kilit:
             # aynı video kısa süre içinde tekrar açılırsa aynı akış kullanılır
             # (canlı yayın bitebilir: o kısa süre saklanır)
-            _hazir[video_id] = (time.time() + (600 if yanit.get("canli") else 3 * 3600), yanit)
+            _hazir[f"{video_id}/{tek}"] = (time.time() + (600 if yanit.get("canli") else 3 * 3600), yanit)
         return yanit
 
     @r.get("/api/youtube/canli/{anahtar}/{parca}")

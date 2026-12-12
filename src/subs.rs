@@ -364,11 +364,12 @@ pub fn zamani_aktar(kaynak: &str, ceviri: &str) -> Option<String> {
 }
 
 /// Bir parça satırı sunucuda çevirir (sunucu aynı parçayı önbellekten verir).
-fn translate_lines(backend: &str, lines: &[String], title: &str) -> Result<Vec<String>> {
+/// `onceki`: parçadan önceki satırlar [özgün, çeviri]; sahne ve hitap (sen/siz) tutsun diye.
+fn translate_lines(backend: &str, onceki: &[[String; 2]], lines: &[String], title: &str) -> Result<Vec<String>> {
     let mut req = CLIENT
         .post(format!("{backend}/api/ai/translate"))
         .timeout(std::time::Duration::from_secs(120))
-        .json(&serde_json::json!({ "lines": lines, "title": title }));
+        .json(&serde_json::json!({ "lines": lines, "title": title, "onceki": onceki }));
     let tok = std::env::var("TORBANK_TOKEN").unwrap_or_else(|_| crate::uzak::jeton());
     if !tok.is_empty() {
         req = req.bearer_auth(tok);
@@ -408,19 +409,20 @@ pub fn translate_progressive(
     konum: impl Fn() -> f64 + Sync,
     update: impl Fn(String, bool) + Sync,
 ) -> Result<()> {
-    parca_cevir(srt, konum, update, |l| translate_lines(backend, l, title), std::time::Duration::from_secs(1))
+    parca_cevir(srt, konum, update, |o, l| translate_lines(backend, o, l, title), std::time::Duration::from_secs(1))
 }
 
 fn parca_cevir(
     srt: &str,
     konum: impl Fn() -> f64 + Sync,
     update: impl Fn(String, bool) + Sync,
-    cevir: impl Fn(&[String]) -> Result<Vec<String>> + Sync,
+    cevir: impl Fn(&[[String; 2]], &[String]) -> Result<Vec<String>> + Sync,
     ara: std::time::Duration,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const CHUNK: usize = 40;
     const DENEME: u32 = 6;
+    const ONCEKI: usize = 8;
     let cues = parse_srt(srt);
     if cues.is_empty() {
         return Err("altyazı okunamadı".into());
@@ -452,13 +454,17 @@ fn parca_cevir(
                     let r = chunks[ci].clone();
                     let idx: Vec<usize> = r.clone().filter(|&i| !cues[i].text.trim().is_empty()).collect();
                     let lines: Vec<String> = idx.iter().map(|&i| cues[i].text.clone()).collect();
-                    let mut res = if lines.is_empty() { Ok(vec![]) } else { cevir(&lines) };
+                    let onceki: Vec<[String; 2]> = {
+                        let t = texts.lock().unwrap();
+                        (r.start.saturating_sub(ONCEKI)..r.start).map(|i| [cues[i].text.clone(), t[i].clone().unwrap_or_default()]).collect()
+                    };
+                    let mut res = if lines.is_empty() { Ok(vec![]) } else { cevir(&onceki, &lines) };
                     for d in 0..DENEME - 1 {
                         if !res.as_ref().is_err_and(|e| !ceviri_kalici_hata(e)) || dur() {
                             break;
                         }
                         std::thread::sleep(ara * (1 << d).min(10));
-                        res = cevir(&lines);
+                        res = cevir(&onceki, &lines);
                     }
                     match res {
                         Ok(tr) => {
@@ -581,7 +587,7 @@ mod tests {
     fn ceviri_yabanci_satir_gostermez_ve_izlenen_yerden_baslar() {
         let cikan = std::sync::Mutex::new(Vec::<(String, bool)>::new());
         let sira = std::sync::Mutex::new(Vec::<String>::new());
-        let cevir = |l: &[String]| {
+        let cevir = |_: &[[String; 2]], l: &[String]| {
             sira.lock().unwrap().push(l[0].clone());
             Ok(l.iter().map(|x| x.replace("line", "satır")).collect())
         };
@@ -596,7 +602,7 @@ mod tests {
     #[test]
     fn ceviri_gecici_hatada_yeniden_dener_sinirda_durur() {
         let n = std::sync::Mutex::new(std::collections::HashMap::<String, u32>::new());
-        let cevir = |l: &[String]| {
+        let cevir = |_: &[[String; 2]], l: &[String]| {
             // her parçanın ilk iki denemesi boşa gider
             let mut n = n.lock().unwrap();
             let k = n.entry(l[0].clone()).or_default();
@@ -605,11 +611,27 @@ mod tests {
         };
         super::parca_cevir(&uzun_srt(200), || 0.0, |_, _| {}, cevir, std::time::Duration::ZERO).unwrap();
         let n = std::sync::atomic::AtomicUsize::new(0);
-        let r = super::parca_cevir(&uzun_srt(2000), || 0.0, |_, _| {}, |_| {
+        let r = super::parca_cevir(&uzun_srt(2000), || 0.0, |_, _| {}, |_, _| {
             n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err("Bugünlük yapay zekâ sınırına ulaştın".to_string())
         }, std::time::Duration::ZERO);
         assert!(r.is_err() && n.load(std::sync::atomic::Ordering::SeqCst) <= 8);
+    }
+
+    /// Parça, kendisinden önceki satırları (varsa çevirisiyle) bağlam olarak alır
+    #[test]
+    fn ceviri_onceki_satirlari_gonderir() {
+        let gelen = std::sync::Mutex::new(vec![]);
+        let cevir = |o: &[[String; 2]], l: &[String]| {
+            gelen.lock().unwrap().push((l[0].clone(), o.to_vec()));
+            Ok(l.iter().map(|x| x.replace("line", "satır")).collect())
+        };
+        super::parca_cevir(&uzun_srt(400), || 0.0, |_, _| {}, cevir, std::time::Duration::ZERO).unwrap();
+        for (ilk, o) in gelen.into_inner().unwrap() {
+            let n: usize = ilk[5..].parse().unwrap();
+            assert_eq!(o.len(), if n == 0 { 0 } else { 8 });
+            assert!(o.last().is_none_or(|x| x[0] == format!("line {}", n - 1) && (x[1].is_empty() || x[1] == format!("satır {}", n - 1))));
+        }
     }
 
     #[test]

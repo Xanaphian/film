@@ -425,13 +425,56 @@ pub fn altyazi_esitle(stream: &str, video: &str, baslangic: f64, konum: Option<f
     )
 }
 
-/// YouTube araması (sunucuda yt-dlp). Yanıt: {"entries":[{id,title,channel,duration,view_count}]}
-pub fn youtube_search(query: &str, n: u32) -> Result<Value> {
-    send(
+/// Türk yapımının (dizide o bölümün) resmî YouTube yayını; yoksa `None`.
+pub fn yerli(p: &crate::catalog::Preview, bolum: Option<(u32, u32)>) -> Result<Option<crate::youtube::Video>> {
+    let mut yol = format!(
+        "/api/youtube/yerli?id={}&kind={}&stype={}&ad={}",
+        urlencoding::encode(&p.id),
+        p.kind.key(),
+        urlencoding::encode(&p.stype),
+        urlencoding::encode(&p.name)
+    );
+    if let Some((s, b)) = bolum {
+        yol.push_str(&format!("&sezon={s}&bolum={b}"));
+    }
+    let v: Value = send(CLIENT.get(url(&yol)).timeout(Duration::from_secs(60)))?;
+    serde_json::from_value(v.get("video").cloned().unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+/// Hak sahibinin Türkçe YouTube kanalındaki tam bölüm ya da film
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ResmiVideo {
+    pub id: String,
+    pub ad: String,
+    pub kanal: String,
+    pub sezon: Option<u32>,
+    pub bolum: Option<u32>,
+}
+
+impl ResmiVideo {
+    pub fn etiket(&self) -> String {
+        match (self.sezon, self.bolum) {
+            (Some(s), Some(b)) if self.ad == format!("{b}. bölüm") => format!("S{s} B{b}"),
+            (Some(s), Some(b)) => format!("S{s} B{b} · {}", self.ad),
+            _ => self.ad.clone(),
+        }
+    }
+}
+
+/// Yabancı yapımın resmî kanallardaki Türkçe dublajlı bölümleri.
+pub fn resmi_dublaj(ad: &str, ad_tr: &str, dizi: bool, yil: u32) -> Result<Vec<ResmiVideo>> {
+    let v: Value = send(
         CLIENT
-            .get(url(&format!("/api/youtube/ara?q={}&n={n}", urlencoding::encode(query))))
-            .timeout(Duration::from_secs(60)),
-    )
+            .get(url(&format!(
+                "/api/dublaj/resmi?dizi={}&yil={yil}&ad={}&ad_tr={}",
+                dizi as u8,
+                urlencoding::encode(ad),
+                urlencoding::encode(ad_tr)
+            )))
+            .timeout(Duration::from_secs(20)),
+    )?;
+    serde_json::from_value(v.get("videolar").cloned().unwrap_or_default()).map_err(|e| e.to_string())
 }
 
 /// YouTube videosunun oynatma bilgisi: sunucudan akan görüntü ve (varsa) ayrı ses.

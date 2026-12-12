@@ -1060,6 +1060,7 @@ impl App {
         let alt_open = d.alt_open;
         let (dublaj_var, dublaj) = (self.dublaj_var(), self.dublaj_secili());
         let warnings = d.warnings.clone();
+        let (resmi, resmi_acik) = (d.resmi.clone(), d.resmi_acik);
         let best = self.en_iyi_kaynak(&sources);
         let alts: Vec<Source> = sources::alternatives(&sources, best.as_ref(), only_cached, 4).into_iter().cloned().collect();
         let ep_label = match (target.season, target.episode, &target.kitsu) {
@@ -1074,8 +1075,9 @@ impl App {
             let label = format!("▶  İzle{ep_label}");
             if t::pill(ui, &label, true).clicked() {
                 match (&best, yt.first()) {
-                    (Some(s), _) => acts.push(Action::Watch(target.clone(), s.clone())),
-                    (None, Some(v)) if !loading => acts.push(Action::WatchYoutube(target.clone(), v.clone())),
+                    // Türk yapımında önce resmî yayın
+                    (_, Some(v)) => acts.push(Action::WatchYoutube(target.clone(), v.clone())),
+                    (Some(s), _) if !yt_loading => acts.push(Action::Watch(target.clone(), s.clone())),
                     _ => acts.push(Action::FindSources(target.clone(), true)),
                 }
             }
@@ -1123,17 +1125,63 @@ impl App {
                 } else {
                     t::segmented(ui, &mut v, &["Altyazılı"]);
                     let not = if loading { "Türkçe dublaj aranıyor…" } else { "Türkçe dublajı yok" };
-                    if loading || best.is_some() {
+                    if resmi.is_empty() && (loading || best.is_some()) {
                         ui.label(RichText::new(not).font(t::f(12.5)).color(t::TEXT_FAINT));
                     }
                 }
+                // hak sahibinin Türkçe YouTube kanalındaki bölümler
+                match resmi.as_slice() {
+                    [] => {}
+                    [v] => {
+                        if t::chip(ui, "▶ Türkçe izle · YouTube", None, false).on_hover_text(&v.kanal).clicked() {
+                            acts.push(Action::WatchResmi(v.id.clone(), format!("{} · {}", m.preview.name, v.etiket())));
+                        }
+                    }
+                    l => {
+                        let ad = format!("Türkçe bölümler ({}) · YouTube", l.len());
+                        if t::chip(ui, &ad, None, resmi_acik).on_hover_text("Resmî kanallardan Türkçe dublajlı tam bölümler").clicked() {
+                            acts.push(Action::ToggleResmi);
+                        }
+                    }
+                }
             });
+            if let Some(l) = extras.as_ref().map(|x| &x.nerede).filter(|l| !l.is_empty()) {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("Türkiye'de: {}", l.join(", "))).font(t::f(12.5)).color(t::TEXT_DIM)).on_hover_text("Kaynak: JustWatch");
+            }
+            if resmi_acik && resmi.len() > 1 {
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().id_salt("resmi_bolumler").max_height(230.0).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                        for v in &resmi {
+                            if t::chip(ui, &clip(&v.etiket(), 44), None, false).on_hover_text(&v.kanal).clicked() {
+                                acts.push(Action::WatchResmi(v.id.clone(), format!("{} · {}", m.preview.name, v.etiket())));
+                            }
+                        }
+                    });
+                });
+            }
             ui.add_space(8.0);
         }
 
         // En iyi sürüm kartı: boyut yok, sadece ne izleneceği
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(v) = yt.first() {
+                ui.label(RichText::new("Oynatılacak").font(t::f(12.5)).color(t::TEXT_FAINT));
+                t::badge(ui, "YouTube", BadgeKind::Strong);
+                t::badge(ui, "Resmî yayın", BadgeKind::Plain);
+                ui.label(RichText::new(clip(&v.channel, 40)).font(t::f(12.5)).color(t::TEXT_DIM));
+                if let Some(s) = &best {
+                    ui.add_space(6.0);
+                    let r = ui.add(egui::Label::new(RichText::new("Başka kopyadan izle").font(t::fm(12.5)).color(t::TEXT_DIM).underline()).sense(Sense::click()));
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        acts.push(Action::Watch(target.clone(), s.clone()));
+                    }
+                }
+                return;
+            }
             if loading && best.is_none() {
                 ui.spinner();
                 ui.label(RichText::new("En iyi sürüm seçiliyor…").font(t::f(13.0)).color(t::TEXT_DIM));
@@ -1171,12 +1219,6 @@ impl App {
                         }
                     }
                 }
-                None if !loading && !yt.is_empty() => {
-                    ui.label(RichText::new("Oynatılacak").font(t::f(12.5)).color(t::TEXT_FAINT));
-                    t::badge(ui, "YouTube", BadgeKind::Strong);
-                    t::badge(ui, "Türkçe", BadgeKind::Plain);
-                    ui.label(RichText::new(clip(&yt[0].channel, 40)).font(t::f(12.5)).color(t::TEXT_DIM));
-                }
                 None if !loading && yt_loading => {
                     ui.spinner();
                     ui.label(RichText::new("Türkçe sesli kaynak yok, YouTube'a bakılıyor…").font(t::f(13.0)).color(t::TEXT_DIM));
@@ -1206,20 +1248,6 @@ impl App {
                     }
                     if t::chip(ui, &label, None, false).on_hover_text("Bu kaliteyle oynat").clicked() {
                         acts.push(Action::Watch(target.clone(), s.clone()));
-                    }
-                }
-            });
-        }
-        // Türk yapımları: YouTube'daki resmi yayınlar da seçenek olarak
-        if turkish && !yt.is_empty() && (best.is_some() || yt.len() > 1) {
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                ui.label(RichText::new("YouTube'da").font(t::f(12.5)).color(t::TEXT_FAINT));
-                for v in yt.iter().take(3) {
-                    let label = format!("{} · {}", clip(&v.channel, 24), v.duration_label());
-                    if t::chip(ui, &label, None, false).on_hover_text(&v.title).clicked() {
-                        acts.push(Action::WatchYoutube(target.clone(), v.clone()));
                     }
                 }
             });

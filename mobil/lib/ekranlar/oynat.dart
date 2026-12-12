@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'dart:io';
 
@@ -42,7 +43,7 @@ Future<void> hizliIzle(BuildContext context, Hedef h, Onizleme p, {GecmisKaydi? 
     context: context,
     useRootNavigator: true,
     barrierDismissible: false,
-    builder: (c) => _EnIyiKaynak(h, iptal),
+    builder: (c) => _EnIyiKaynak(h, p, iptal),
   );
   if (!context.mounted || iptal.iptal) return;
   if (secilen == null) {
@@ -54,6 +55,7 @@ Future<void> hizliIzle(BuildContext context, Hedef h, Onizleme p, {GecmisKaydi? 
 
 class _EnIyiKaynak extends StatefulWidget {
   final Hedef h;
+  final Onizleme p;
   final Iptal iptal;
   const _EnIyiKaynak(this.h, this.iptal);
   @override
@@ -64,12 +66,17 @@ class _EnIyiKaynakState extends State<_EnIyiKaynak> {
   @override
   void initState() {
     super.initState();
-    kaynaklar(widget.h).then((r) {
-      if (!mounted || widget.iptal.iptal) return;
-      Navigator.pop(context, r.$1.isEmpty ? null : r.$1.first);
-    }, onError: (_) {
-      if (mounted && !widget.iptal.iptal) Navigator.pop(context, null);
-    });
+    _bul();
+  }
+
+  Future<void> _bul() async {
+    Kaynakli? k;
+    try {
+      // Türk yapımında önce resmî YouTube yayını
+      if (widget.h.turkce) k = await yerliYayin(widget.h, widget.p);
+      if (k == null && !widget.iptal.iptal) k = (await kaynaklar(widget.h)).$1.firstOrNull;
+    } catch (_) {}
+    if (mounted && !widget.iptal.iptal) Navigator.pop(context, k);
   }
 
   @override
@@ -322,7 +329,31 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
         oynatici = OynaticiSayfasi(url: video, sesUrl: ses, baslik: widget.baslik);
       } else {
         final h = widget.hedef!;
-        final (:hz, :kaynak, :uygun) = await uygunKopyaHazirla(h, widget.kaynak!, (d) {
+        var ilk = widget.kaynak!;
+        final yt = ilk.youtubeId;
+        if (yt != null) {
+          h.turkce = true;
+          setState(() => _durum = 'YouTube hazırlanıyor…');
+          (String, String?)? akis;
+          try {
+            akis = await youtubeHazirla(yt);
+          } catch (_) {
+            // açılamadı: öteki kaynakların en iyisi
+            final l = (await kaynaklar(h)).$1;
+            if (l.isEmpty) {
+              unawaited(launchUrl(Uri.parse('https://www.youtube.com/watch?v=$yt'), mode: LaunchMode.externalApplication));
+              throw ApiHata("Uygulamada açılamadı, YouTube'da açılıyor");
+            }
+            ilk = l.first;
+          }
+          if (!mounted || _iptal.iptal) return;
+          if (akis != null) {
+            _ac(OynaticiSayfasi(
+                url: akis.$1, sesUrl: akis.$2, baslik: widget.baslik, turkce: true, kayit: widget.kayit, bas: widget.bas));
+            return;
+          }
+        }
+        final (:hz, :kaynak, :uygun) = await uygunKopyaHazirla(h, ilk, (d) {
           if (mounted) setState(() => _durum = d);
         }, _iptal, altyaziBekle: false);
         widget.kayit!
@@ -342,14 +373,16 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
         );
       }
       if (!mounted || _iptal.iptal) return;
-      Navigator.of(context).pushReplacement(PageRouteBuilder(
-        pageBuilder: (_, __, ___) => oynatici,
-        transitionDuration: Duration.zero,
-      ));
+      _ac(oynatici);
     } catch (e) {
       if (mounted && !_iptal.iptal) setState(() => _hata = e.toString());
     }
   }
+
+  void _ac(Widget oynatici) => Navigator.of(context).pushReplacement(PageRouteBuilder(
+        pageBuilder: (_, __, ___) => oynatici,
+        transitionDuration: Duration.zero,
+      ));
 
   @override
   Widget build(BuildContext context) {
@@ -725,7 +758,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       context: context,
       useRootNavigator: true,
       barrierDismissible: false,
-      builder: (_) => _EnIyiKaynak(h, iptal),
+      builder: (_) => _EnIyiKaynak(h, on, iptal),
     );
     if (!mounted) return;
     if (iptal.iptal) {
@@ -891,7 +924,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
         satirlar: satirlar,
         konum: () => _basaGidildi ? _p.state.position.inMilliseconds / 1000 : widget.bas ?? 0,
         surer: () => mounted,
-        cevir: (l) => satirlariCevir(l, widget.kayit?.baslik ?? widget.baslik),
+        cevir: (l, o) => satirlariCevir(l, widget.kayit?.baslik ?? widget.baslik, o),
         guncelle: (m, _) {
           final ilk = _ceviriSatirlari.isEmpty;
           _ceviriSatirlari = m;

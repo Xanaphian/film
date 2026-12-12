@@ -364,7 +364,7 @@ Future<void> altyaziCevir({
   required double Function() konum,
   required bool Function() surer,
   required void Function(List<String?> metinler, bool bitti) guncelle,
-  required Future<List<String>> Function(List<String> satirlar) cevir,
+  required Future<List<String>> Function(List<String> satirlar, List<List<String>> onceki) cevir,
   Duration ara = const Duration(seconds: 1),
 }) async {
   const boy = 40;
@@ -383,7 +383,9 @@ Future<void> altyaziCevir({
       final parca = [for (final s in satirlar.sublist(b, sonu(b))) s.metin];
       for (var d = 0;; d++) {
         try {
-          final r = await cevir(parca);
+          // sahnenin gidişi ve hitap (sen/siz) tutsun diye önceki satırlar da verilir
+          final onceki = [for (var j = b < 8 ? 0 : b - 8; j < b; j++) [satirlar[j].metin, metinler[j] ?? '']];
+          final r = await cevir(parca, onceki);
           if (r.length != parca.length) throw ApiHata('Çeviri eksik geldi');
           metinler.setAll(b, r);
           break;
@@ -412,9 +414,9 @@ Future<void> altyaziCevir({
   }
 }
 
-Future<List<String>> satirlariCevir(List<String> satirlar, String baslik) async {
+Future<List<String>> satirlariCevir(List<String> satirlar, String baslik, [List<List<String>> onceki = const []]) async {
   final ad = baslik.length > 200 ? baslik.substring(0, 200) : baslik;
-  final r = await _api.post('/api/ai/translate', {'lines': satirlar, 'title': ad}, sure: const Duration(minutes: 3));
+  final r = await _api.post('/api/ai/translate', {'lines': satirlar, 'title': ad, 'onceki': onceki}, sure: const Duration(minutes: 3));
   return ((r as Map)['lines'] as List).map((e) => '$e').toList();
 }
 
@@ -545,6 +547,48 @@ Future<List<YtVideo>> youtubeAra(String q) async {
             (e['view_count'] as num? ?? 0).toInt(),
           ))
       .toList();
+}
+
+/// Hak sahibinin Türkçe YouTube kanalındaki tam bölüm ya da film
+class ResmiVideo {
+  final String id, ad, kanal;
+  final int? sezon, bolum;
+  ResmiVideo.oku(Map<String, dynamic> j)
+      : id = '${j['id']}',
+        ad = '${j['ad'] ?? ''}',
+        kanal = '${j['kanal'] ?? ''}',
+        sezon = (j['sezon'] as num?)?.toInt(),
+        bolum = (j['bolum'] as num?)?.toInt();
+  String get etiket => sezon == null || bolum == null
+      ? ad
+      : ad == '$bolum. bölüm'
+          ? 'S$sezon B$bolum'
+          : 'S$sezon B$bolum · $ad';
+  String get kapak => 'https://i.ytimg.com/vi/$id/mqdefault.jpg';
+}
+
+/// Yabancı yapımın resmî kanallardaki Türkçe dublajlı bölümleri.
+Future<List<ResmiVideo>> resmiDublaj(String ad, String adTr, {required bool dizi, required int yil}) async {
+  final v = await _api.get(
+      '/api/dublaj/resmi?dizi=${dizi ? 1 : 0}&yil=$yil&ad=${Uri.encodeQueryComponent(ad)}&ad_tr=${Uri.encodeQueryComponent(adTr)}',
+      sure: const Duration(seconds: 20));
+  return [for (final x in (v as Map)['videolar'] as List) ResmiVideo.oku((x as Map).cast<String, dynamic>())];
+}
+
+/// Türk yapımının (dizide o bölümün) resmî YouTube yayını; yoksa null.
+Future<Kaynakli?> yerliYayin(Hedef h, Onizleme p) async {
+  if (p.id.isEmpty || p.tur == Tur.anime) return null;
+  final bolum = h.sezon != null && h.bolum != null ? '&sezon=${h.sezon}&bolum=${h.bolum}' : '';
+  try {
+    final v = await _api.get(
+        '/api/youtube/yerli?id=${Uri.encodeQueryComponent(p.id)}&kind=${p.tur.anahtar}'
+        '&stype=${Uri.encodeQueryComponent(p.stype)}&ad=${Uri.encodeQueryComponent(p.ad)}$bolum',
+        sure: const Duration(seconds: 45));
+    final x = (v as Map)['video'];
+    return x is Map ? Kaynakli.youtube('${x['id']}', '${x['ad'] ?? ''}') : null;
+  } catch (_) {
+    return null; // öteki kaynaklardan izlenir
+  }
 }
 
 /// Sunucu videoyu hazırlar; görüntü ve ses (ayrı iz) sunucudan akar.

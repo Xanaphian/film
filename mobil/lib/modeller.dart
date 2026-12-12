@@ -276,7 +276,12 @@ class Ekler {
   final String orijinalDil;
   final double? oy;
   final List<Oyuncu> oyuncular;
-  Ekler(this.orijinalAd, this.orijinalDil, this.ozetTr, this.oy, this.oyuncular, this.fragman);
+
+  /// Türkiye'deki adı ve abonelikle izlenebildiği platformlar (TMDB/JustWatch)
+  final String? adTr;
+  final List<String> nerede;
+  Ekler(this.orijinalAd, this.orijinalDil, this.ozetTr, this.oy, this.oyuncular, this.fragman,
+      {this.adTr, this.nerede = const []});
   factory Ekler.oku(Map<String, dynamic> j) => Ekler(
         _s(j['original_title']),
         (j['original_language'] ?? '') as String,
@@ -284,6 +289,8 @@ class Ekler {
         j['vote'] is num ? (j['vote'] as num).toDouble() : null,
         ((j['cast'] ?? []) as List).map((e) => Oyuncu.oku(e as Map<String, dynamic>)).toList(),
         _s(j['trailer']),
+        adTr: _s(j['ad_tr']),
+        nerede: [for (final x in (j['nerede'] ?? []) as List) '$x'],
       );
 }
 
@@ -327,6 +334,11 @@ class Kaynakli {
         sesTr: j['audio_tr'] is bool ? j['audio_tr'] as bool : null,
         sesler: _l(j['sesler']),
       );
+
+  /// Resmî YouTube yayını: kaynak özeti yerine 'yt:<video kimliği>' tutulur
+  factory Kaynakli.youtube(String id, String baslik) =>
+      Kaynakli(hash: 'yt:$id', baslik: baslik, onbellekte: true, koken: 'YouTube', sesTr: true);
+  String? get youtubeId => hash.startsWith('yt:') ? hash.substring(3) : null;
 
   String get magnet => 'magnet:?xt=urn:btih:$hash&dn=${Uri.encodeQueryComponent(baslik)}';
 

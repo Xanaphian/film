@@ -22,6 +22,12 @@ void main() {
     expect(jenerikBasi(200, const [], null), isNull);
   });
 
+  test('YouTube yayını geçmişte kaynak olarak tutulur', () {
+    final k = Kaynakli.youtube('029AvqTwTcI', 'Çukur 1. Bölüm');
+    expect(k.youtubeId, '029AvqTwTcI');
+    expect(Kaynakli.oku({'hash': 'a' * 40}).youtubeId, isNull);
+  });
+
   test('bölüm dosyası seçilir', () {
     final d = [
       f(0, 'Show.S01E01.1080p.mkv', 900),
@@ -121,7 +127,7 @@ void main() {
         konum: () => 130,
         surer: () => true,
         ara: Duration.zero,
-        cevir: (l) async {
+        cevir: (l, _) async {
           final n = denenen.update(l.first, (x) => x + 1, ifAbsent: () => 1);
           if (n == 1) throw ApiHata('Sunucu meşgul', 502);
           sira.add(l.first);
@@ -142,7 +148,7 @@ void main() {
           konum: () => 0,
           surer: () => true,
           ara: Duration.zero,
-          cevir: (l) async {
+          cevir: (l, _) async {
             n++;
             throw ApiHata('Bugünlük yapay zekâ sınırına ulaştın', 429);
           },
