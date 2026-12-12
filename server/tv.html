@@ -1663,7 +1663,7 @@ function kurtar(neden, yer) {
 function kaliteYaz() {
   var d = $('kaliteBtn');
   d.style.display = iz && iz.s && depoMu(iz.s.url) && !iz.hafifOlmaz ? '' : 'none';
-  d.textContent = 'Görüntü: ' + (iz && iz.tam && !iz.hafif ? 'Otomatik' : KADEME[(iz && iz.hafif) || 0]);
+  d.textContent = 'Görüntü: ' + (iz && iz.tam && !iz.hafif && iz.s && iz.s.kaynak.hash !== iz.tam.kaynak.hash ? 'Otomatik' : KADEME[(iz && iz.hafif) || 0]);
 }
 function kaliteDegis() {
   if (!iz || !iz.s || !iz.bek) return;
@@ -1722,6 +1722,12 @@ v.addEventListener('loadedmetadata', function () {
 function yanlisSes(dil) {
   var ilk = String(dil || '').toLowerCase().split('-')[0];
   if (!ilk || ilk === 'und' || ilk === 'mul' || iz.origDil.indexOf(ilk) >= 0) return false;
+  // hıza göre seçilen küçük kopyanın ilk sesi başka dilde: içindeki doğru sesi sunucu seçip verir
+  if (iz.tam && !iz.hafif && !iz.hafifOlmaz && iz.sesSunucu !== iz.s && iz.s.kaynak.hash !== iz.tam.kaynak.hash && depoMu(iz.s.url)) {
+    iz.sesSunucu = iz.s; iz.hafif = ORTA;
+    videoAc(null, false);
+    return true;
+  }
   if (!iz.enIyi) iz.enIyi = iz.s;
   var dilAdi = DIL_AD[ilk] || ilk.toUpperCase();
   v.removeAttribute('src'); v.load();
