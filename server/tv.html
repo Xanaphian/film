@@ -177,6 +177,7 @@ h2{font-size:28px;margin:0 0 12px;color:#ddd}
 /* bir satırdaki değişiklik bütün sayfayı yeniden hesaplatmasın */
 .tv .satir,.tv .kart{contain:layout style}
 .tv .afis{contain:strict}
+.tv img[data-s]{display:none}
 .tv #detay h1{text-shadow:none}
 .tv #alt{text-shadow:2px 2px 2px #000}
 .tv #ust{background:#0b0b0f}
@@ -605,6 +606,7 @@ function anaGoster(s) {
   satirTanim = (SATIRLAR[sekme] || SATIRLAR.ev).slice();
   satirVeri = [];
   satirDurum = [];
+  pencereNo = 0;
   satirKart = [];
   satirEski = [];
   ekSira = 0;
@@ -648,9 +650,24 @@ function kartlariCiz(i, kadar) {
   kadar = Math.min(kadar, l.length);
   if (!kap || kadar <= bas) return;
   for (var k = bas; k < kadar; k++) h += t.gecmis ? devamKartHtml(l[k], i, k) : kartHtml(l[k], { r: i, i: k });
+  if (TV) h = h.replace(/<img src="/g, '<img data-s="');
   if (bas) kap.insertAdjacentHTML('beforeend', h); else kap.innerHTML = h;
   satirKart[i] = kadar;
+  if (TV && !afisZaman) afisZaman = setTimeout(afisAc, 30);
   kartTiklari(i, bas);
+}
+// Tuşa basılı inerken geçilen satırların afişleri inip televizyonu boğuyordu: afişler satırda
+// durunca, önce seçili satırdan başlayarak azar azar yüklenir. O ana dek kartta adı yazar.
+var afisZaman = 0, satirDegisti = 0;
+function afisAc() {
+  afisZaman = 0;
+  if (simdiki !== 'ana' || !$('satirlar')) return;
+  var bekle = satirDegisti + 180 - Date.now();
+  if (bekle > 0) { afisZaman = setTimeout(afisAc, bekle); return; }
+  var s = $('sira' + pencereNo), l = s ? s.querySelectorAll('img[data-s]') : [];
+  if (!l.length) l = $('satirlar').querySelectorAll('img[data-s]');
+  for (var n = 0; n < l.length && n < 5; n++) { l[n].src = l[n].getAttribute('data-s'); l[n].removeAttribute('data-s'); }
+  if (l.length) afisZaman = setTimeout(afisAc, 60);
 }
 // Televizyonda yalnız yakındaki satırların afişleri bellekte durur
 function satirBosalt(i) {
@@ -671,7 +688,14 @@ function satirDoldur(i) {
   s.scrollLeft = e.x;
 }
 function pencere(no) {
-  if (TV) { satirYukle(no); pencereNo = no; if (!pencereZaman) pencereZaman = setTimeout(pencereAdim, 60); return; }
+  if (TV) {
+    if (no !== pencereNo) satirDegisti = Date.now();
+    pencereNo = no;
+    satirYukle(no);
+    if (!afisZaman) afisZaman = setTimeout(afisAc, 60);
+    if (!pencereZaman) pencereZaman = setTimeout(pencereAdim, 60);
+    return;
+  }
   if (no + 4 >= satirTanim.length) satirlariUzat(6);
   for (var i = no; i <= no + 2; i++) satirYukle(i);
 }
