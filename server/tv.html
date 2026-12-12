@@ -1501,6 +1501,38 @@ function baslamaDene() {
 v.addEventListener('playing', function () { bildirGizle(); durDugmesi(); varisDene(); });
 v.addEventListener('pause', function () { durDugmesi(); kontrolGoster(true); kaydet(true); });
 v.addEventListener('waiting', function () { if (simdiki === 'oynat') bildir('Yükleniyor…', 60000); });
+// ---- donma bekçisi: video kendi kendine ilerlemiyorsa kaldığı yerden yeniden açılır,
+// sık sık duruyorsa (kopya bu bağlantıya ağır) daha küçük bir kopya önerilir.
+var bekci = { yer: -1, an: 0, n: 0, ilk: 0, sayildi: false };
+setInterval(function () {
+  var simdi = Date.now();
+  if (!iz || !iz.s || simdiki !== 'oynat' || v.paused || v.ended || iz.bitti || sarma || !(iz.bek && iz.bek.bas) || !(v.currentTime > 0)) { bekci.yer = -1; bekci.sayildi = false; return; }
+  if (bekci.yer < 0 || bekci.s !== iz.s || Math.abs(v.currentTime - bekci.yer) > 0.2) {
+    if (bekci.s !== iz.s) { bekci.s = iz.s; bekci.n = 0; bekci.acilis = 0; }
+    bekci.yer = v.currentTime; bekci.an = simdi; bekci.sayildi = false; return;
+  }
+  if (v.duration - v.currentTime < 5) return;
+  var gecen = simdi - bekci.an;
+  if (gecen > 3000 && !bekci.sayildi && !v.seeking && !iz.varis) {
+    bekci.sayildi = true;
+    if (!bekci.n || simdi - bekci.ilk > 300000) { bekci.n = 0; bekci.ilk = simdi; }
+    bekci.n++;
+    iz.donma = (iz.donma || 0) + 1;
+    if (bekci.n === 3 && !iz.resmi) { bildir('Bu kopya bağlantıya ağır geliyor. Çubuktaki "Başka kopya" ile değiştirebilirsin', 9000); bekci.n = 0; }
+  }
+  if (gecen > 25000 && bekci.acilis < 3) {
+    bekci.acilis++; bekci.an = simdi;
+    bildir('Video durdu, kaldığı yerden yeniden açılıyor…', 8000);
+    iz.o.baslangic = (iz.varis ? iz.varis.t : v.currentTime) + 5; iz.basa = false; iz.varis = null;
+    iz.bek = { meta: false, bas: false };
+    v.src = iz.s.url; v.load();
+  }
+}, 1000);
+// oynatma bitince televizyonun videoyu ne kadar akıcı çizdiği kaydedilir (yapım bilgisi gitmez)
+function oynatmaOlcumu() {
+  if (!TV || !iz || !iz.s || !v.webkitDecodedFrameCount) return;
+  olcumYolla('oynatma kare=' + v.webkitDecodedFrameCount + ' atlanan=' + (v.webkitDroppedFrameCount || 0) + ' donma=' + (iz.donma || 0) + ' boy=' + v.videoHeight + ' sn=' + Math.round(v.currentTime));
+}
 v.addEventListener('error', function () {
   if (!iz || simdiki !== 'oynat' || !v.getAttribute('src')) return;
   if (v.currentTime > 30) { bildir('Bağlantı koptu, yeniden bağlanılıyor…'); var t = iz.varis ? iz.varis.t + 5 : v.currentTime; iz.o.baslangic = t; iz.basa = false; v.src = iz.s.url; v.load(); v.play(); return; }
@@ -1632,6 +1664,7 @@ $('gomKopya').onclick = function () { gomOku(); kaydet(true); iz.o.baslangic = i
 
 function oynaticiKapat() {
   kaydet(true);
+  oynatmaOlcumu();
   hazirlikNo++;
   sarmaBirak();
   v.pause();
@@ -2008,11 +2041,20 @@ function esitlemeDongusu(gecerli) {
   if (!iz.video) return;
   var govde = { url: iz.s.url, video: iz.video, baslangic: iz.o.baslangic || 0, diller: ['tur', 'eng'], gomulu: true,
     altyazilar: liste.map(function (a) { return { sub: a.kimlik, srt: a.ham }; }) };
-  var hata = 0, ilk = Date.now(), tumu = govde.altyazilar, hazirOldu = false;
+  var hata = 0, ilk = Date.now(), tumu = govde.altyazilar, hazirOldu = false, tur = 0;
+  // Televizyonun işlemcisi zayıf: yüzlerce KB altyazıyı her seferinde yollayıp çözmek
+  // filmi ve tuşları dondurur. Yedekler arada bir sorulur, değişmeyen metin çözülmez.
+  function acikOlan() {
+    var a = iz.altyazilar[iz.altSecim];
+    if (a && a.yapay) a = a.kaynak;
+    var l = tumu.filter(function (x) { return a && x.sub === a.kimlik; });
+    return l.length ? l : tumu.slice(0, 1);
+  }
   (function sor() {
     if (!gecerli()) return;
     // başlangıç yeri oturana kadar yalnız seçili altyazı sorulur (küçük istek, çabuk yanıt)
-    govde.altyazilar = hazirOldu ? tumu : tumu.slice(0, 1);
+    var hepsi = hazirOldu && (!TV || tur++ % 4 === 0);
+    govde.altyazilar = hepsi ? tumu : hazirOldu ? acikOlan() : tumu.slice(0, 1);
     govde.konum = Math.round(v.currentTime || govde.baslangic);
     istek('POST', '/api/altyazi/esitle2', govde, 90000).then(function (r) {
       if (!gecerli() || !r) return;
@@ -2020,7 +2062,8 @@ function esitlemeDongusu(gecerli) {
         iz.altyazilar.forEach(function (a) {
           if (a.kimlik !== x.sub || a.yapay) return;
           a.uymuyor = !!x.uymuyor;
-          if (x.srt) {
+          if (x.srt && x.srt !== a.sonSrt) {
+            a.sonSrt = x.srt;
             a.l = srtOku(x.srt);
             a.esitli = true;
             iz.altyazilar.forEach(function (y) { if (y.yapay && y.kaynak === a) zamaniAktar(a, y); });
@@ -2033,8 +2076,11 @@ function esitlemeDongusu(gecerli) {
       var once = hazirOldu, gecen = Date.now() - ilk;
       hazirOldu = hazirOldu || r.hazir !== false || gecen > 30000;
       // ses bittiyse dur (yedek altyazılar da bir kez sorulduktan sonra)
-      if (r.durum !== 'dinleniyor' && (once || tumu.length < 2)) return;
-      setTimeout(sor, !hazirOldu ? 1500 : !once ? 500 : gecen < 60000 ? 4000 : 12000);
+      if (r.durum !== 'dinleniyor') {
+        if (once && hepsi || tumu.length < 2) return;
+        tur = 0;   // sonuncusunda yedekler de sorulur
+      }
+      setTimeout(sor, !hazirOldu ? 1500 : !once ? 500 : gecen < 60000 ? (TV ? 8000 : 4000) : TV ? 25000 : 12000);
     }, function () { if (++hata < 6) setTimeout(sor, 15000); });
   })();
 }
@@ -2044,7 +2090,7 @@ function gomuluEkle(g) {
   var t = null, secili = iz.altyazilar[iz.altSecim];
   iz.altyazilar.forEach(function (a) { if (a.gomulu) t = a; });
   if (!t) { t = { ad: 'Türkçe (videodan)', dil: 'tur', gomulu: true, kimlik: null, l: [] }; iz.altyazilar.push(t); }
-  t.l = srtOku(g.srt);
+  if (g.srt !== t.sonSrt) { t.sonSrt = g.srt; t.l = srtOku(g.srt); }
   // videonun kendi Türkçesi tam: çeviriye gerek kalmadı
   if (g.tam && iz.altCeviriyor) {
     iz.altyazilar = iz.altyazilar.filter(function (a) { return !a.yapay; });
@@ -2106,7 +2152,7 @@ function altAyarla(o) {
   sonAlt = null;
 }
 // timeupdate saniyede ~4 kez gelir, altyazı çeyrek saniye geç çizilirdi
-setInterval(function () { if (iz && simdiki === 'oynat') altyaziCiz(); }, 80);
+setInterval(function () { if (iz && simdiki === 'oynat') altyaziCiz(); }, TV ? 150 : 80);
 function altyaziCiz() {
   var a = iz.altSecim >= 0 && iz.altyazilar[iz.altSecim];
   var m = '';
@@ -2436,6 +2482,22 @@ if (TV) (function () {
   $('okSol').onclick = function () { if (okSira) okSira.scrollLeft -= 960; okGuncelle(); };
   $('okSag').onclick = function () { if (okSira) okSira.scrollLeft += 960; okGuncelle(); };
 })();
+
+// ---------------------------------------------------------------- kendini yenileme
+// Televizyonda sayfa günlerce açık kalıyor, düzeltmeler oraya ulaşmıyordu. Yeni sürüm varsa
+// ve kimse bir şey yapmıyorsa (ana sayfa, 20 sn tuş yok) sayfa yenilenir.
+var SURUM = '__SURUM__', yeniSurum = false, sonHareket = Date.now(), surumBakildi = Date.now();
+function surumBak() {
+  if (yeniSurum || SURUM.length > 20 || /^__/.test(SURUM)) return;
+  surumBakildi = Date.now();
+  istek('GET', '/api/tv/surum', null, 15000).then(function (r) { if (r && r.surum && r.surum !== SURUM) yeniSurum = true; }, function () {});
+}
+['keydown', 'mousemove', 'mousedown'].forEach(function (o) { document.addEventListener(o, function () { sonHareket = Date.now(); }, true); });
+setInterval(function () {
+  if (Date.now() - surumBakildi > 600000) surumBak();
+  if (yeniSurum && simdiki === 'ana' && sekme !== 'ara' && Date.now() - sonHareket > 20000) location.reload();
+}, 5000);
+document.addEventListener('visibilitychange', function () { if (!document.hidden) surumBak(); });
 
 // ---------------------------------------------------------------- başlangıç
 if (oturum.jeton) profilSec(); else girisGoster();

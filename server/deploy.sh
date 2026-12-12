@@ -154,6 +154,12 @@ open(p, "w").write(yeni)
 PY
     if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
   fi
+  # Katalog ve altyazı yanıtları sıkıştırılarak gitsin (televizyonun wifi'si yavaş)
+  if ! grep -q "gzip_types" "$SITE"; then
+    cp "$SITE" "$SITE.yedek"
+    sed -i 's|^    client_max_body_size 10m;|&\n    gzip on;\n    gzip_proxied any;\n    gzip_min_length 1000;\n    gzip_types application/json;|' "$SITE"
+    if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
+  fi
 else
   cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {

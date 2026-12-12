@@ -1383,7 +1383,18 @@ _tv_http = httpx.Client(timeout=httpx.Timeout(20.0, connect=5.0), follow_redirec
 @app.get("/tv", response_class=HTMLResponse)
 @app.get("/tv/", response_class=HTMLResponse)
 def tv_sayfasi():
-    return HTMLResponse(TV_SAYFA.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
+    s = TV_SAYFA.read_text(encoding="utf-8")
+    return HTMLResponse(s.replace("__SURUM__", _tv_surumu(s), 1), headers={"Cache-Control": "no-cache"})
+
+
+def _tv_surumu(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()[:12]
+
+
+@app.get("/api/tv/surum")
+def tv_surum():
+    """Açık kalan televizyon sayfası yeni sürümü buradan anlar, boştayken kendini yeniler."""
+    return {"surum": _tv_surumu(TV_SAYFA.read_text(encoding="utf-8"))}
 
 
 # Bilgisayar sayfası (film.xanaphian.com/pc): masaüstü uygulamasının tarayıcıdaki hâli

@@ -59,6 +59,26 @@ KANALLAR: dict[str, Kanal] = {
     "UCH4OuJqlsi-O0aqGs75YM_Q": Kanal("Ever After High Türkçe", "tt3312378"),
     "UCjOERgaixgjOni9PNGJK_fA": Kanal("Kuzular Firarda", "tt0983983"),
     "UCfMzT4GRIQXP2nVG2QsYYSQ": Kanal("Studio100 KIDS Türkiye"),
+    "UCP_Aon3Yu6YyCxEj1IJLvGw": Kanal("Blippi Türkçe", "tt10223226"),
+    "UCVMYYDz3ObHUR3JTbWUnfBQ": Kanal("Çilek Kız - WildBrain", "tt1815377"),
+    "UC8SWhVf8oqmjfsqHMuGyDLg": Kanal("WildBrain Onur Listesi"),
+    "UCeMWN775ooVolMgNyf3sW3w": Kanal("44 Kedi", "tt9699148"),
+    "UCCAoxRojSjVeduZ2DACGVUA": Kanal("Ricky Zoom Türkçe", "tt10932166"),
+    "UC16edy3furljwD9--NLhllg": Kanal("Gormiti Türkçe", "tt9077350"),
+    "UC3P-D6deOSEypR1uaW3fdWg": Kanal("Transformers Çocuklar"),
+    "UCi6Ixa2yl1YBzTrjG1SKFBQ": Kanal("Ben 10 Türkçe", kesit=True),
+    "UC4GzPPNfIM9YWIJgMYv2JYw": Kanal("True ve Gökkuşağı Krallığı", "tt5607658"),
+    "UCR2UhNWL1JxIXCa_hpVchsA": Kanal("Harika Kanatlar", "tt3600266"),
+    "UCci_1TYZq75xVPNic-zgFBg": Kanal("Küçük Otobüs Tayo", "tt3270208"),
+    "UC27S9od76EUQNvKjhNv8N9Q": Kanal("Süper Golcüler Türkçe", "tt1945937"),
+    "UCb2hduhWqkr4781Z7yx1ZZA": Kanal("Cry Babies Türkçe", "tt11067738"),
+    "UCJJ1clwv4q-MWJpre7Psu_g": Kanal("Enchantimals Türkiye", "tt9304186"),
+    "UC5oAsF12oZ9L9xCV4EvwnOA": Kanal("Cave Club Türkiye", "tt12693830"),
+    "UCZLh2PUlnzG1k9LqZAG-QJg": Kanal("Rainbow High Türkiye", "tt13488080"),
+    "UC1ly-IKDTz9PQl31F4JtV7w": Kanal("L.O.L. Surprise! Türkiye", "tt15332984"),
+    "UCovav2A4vB5HWORzgB7YC_Q": Kanal("Küçük Kamyon Leo", "tt8475950"),
+    "UCW-DgjGFPTJmj8rqCsNGgVA": Kanal("Morphle Türkçe", "tt10087694"),
+    "UClzojNX_9GuNDjf_8qZ9y0w": Kanal("Go Buster Türkçe", "tt10087604"),
     "UC_HzofEL7aSKvspJKHgUchQ": Kanal("Thomas ve Arkadaşları Türkiye", "tt0086815"),
     "UCUw5UgenZkSk82IVNEQCKyA": Kanal("Johnny Test Türkçe", "tt0454349"),
     "UCLlrdwqnaRGCUyPuOPa3jtg": Kanal("Küçük Tren Titipo", "tt12987396"),
@@ -69,6 +89,10 @@ KANALLAR: dict[str, Kanal] = {
     "UCuEgo07zsZr_FTcNTETRS5Q": Kanal("DMAX Türkiye"),
     "UCFRlf6tcfcWl1R1yQvR1IrA": Kanal("TLC Türkiye"),
     "UC5AeaBZIUZQpVeGMobcPI2Q": Kanal("TLC Suç ve Araştırma"),
+    "UCHCeOzFkbW8mu-vW-3B-kBw": Kanal("TLC Emlak ve Dekorasyon"),
+    "UCLlZz_vzpgovxvR4PJWMLAQ": Kanal("TLC Sıra Dışı Hayatlar"),
+    "UCgcQC9rA-P0dtSxU3YOkyJA": Kanal("Evliliğe 90 Gün (TLC)"),
+    "UC5oHnvdjJVuPDsPTOksH1Sg": Kanal("Altın Peşinde (Discovery)"),
     "UCxeNY_SY0risFfZ0igm9DGg": Kanal("Kanal 7 Pakistan Dizileri"),
     "UCGjIhnHpPFg9Vc8FHGpTqTQ": Kanal("Kanal 7 Tayland Dizileri"),
     # Kanal 7'nin Türkçe dublajlı dizilerinin kendi kanalları
@@ -325,6 +349,19 @@ tt12036274 | Maceracı Yüzgeçler | Finny the Shark | 2020 | maceraci yuzgecler
 tt2724814 | Arı Maya | Maya the Bee | 2012 | ari maya | 9-25
 tt5828144 | Gökkuşağı Ruby | Rainbow Ruby | 2016 | gokkusagi ruby | 9-25
 tt5687910 | Marsupilami | Marsupilami | 2000 | marsupilami | 18-30
+tt10223226 | Blippi | Blippi | 2017 | blippi; blippi turkce | 5-35
+tt9699148 | 44 Kedi | 44 Cats | 2018 | 44 kedi; 44 cats | 10-15
+tt9077350 | Gormiti | Gormiti | 2018 | gormiti | 9-15
+tt3270208 | Küçük Otobüs Tayo | Tayo the Little Bus | 2010 | tayo; kucuk otobus tayo; tayo kucuk otobus; tayo turkce | 9-16
+tt1945937 | Süper Golcüler (Supa Strikas) | Supa Strikas | 2008 | supa strikas; super golculer; supa strikas turkce; super golculer turkce | 18-28
+tt11067738 | Cry Babies: Sihirli Gözyaşları | Cry Babies Magic Tears | 2018 | cry babies; cry babies magic tears; magic tears | 4-16
+tt9304186 | Enchantimals | Enchantimals: Tales from Everwilde | 2018 | enchantimals; enchantimals turkiye | 4-16
+tt12693830 | Cave Club | Cave Club | 2020 | cave club | 4-12
+tt13488080 | Rainbow High | Rainbow High | 2020 | rainbow high; rainbow high turkiye | 5-14
+tt15332984 | L.O.L. Surprise! Sürprizler Evi | L.O.L. Surprise! House of Surprises | 2021 | surprizler evi; l o l surprise; lol surprise | 5-14
+tt8475950 | Küçük Kamyon Leo | Leo the Truck | 2014 | kucuk kamyon leo; leo kamyon | 4-12
+tt10087694 | Morphle | Morphle | 2019 | morphle; morphle turkce | 4-35
+tt10087604 | Go Buster | Go Buster! | 2018 | go buster; go buster turkce | 4-35
 tt10932166 | Ricky Zoom | Ricky Zoom | 2019 | ricky zoom | 6-25
 tt5509510 | Wissper | Wissper | 2015 | wissper | 5-25
 tt1794595 | Orman Kitabı | The Jungle Book | 2010 | orman kitabi | 9-31
@@ -353,7 +390,7 @@ tt2675448 | Temizlik Bağımlıları | Obsessive Compulsive Cleaners | 2013 | te
 tt2152721 | Aşırı Pintiler | Extreme Cheapskates | 2011 | asiri pintiler | 18-60
 tt34881067 | Tiklerimden Fazlasıyım | Baylen Out Loud | 2025 | tiklerimden fazlasiyim | 18-60
 tt21102904 | El Moussa'lar ile Evini Yenile | The Flipping El Moussas | 2023 | el moussalar ile evini yenile | 18-60
-tt2902088 | Tarek ve Christina | Flip or Flop | 2013 | tarek ve christina | 18-60
+tt2902088 | Rüya Gibi Evler (Tarek ve Christina) | Flip or Flop | 2013 | tarek ve christina; ruya gibi evler | 18-60
 tt1239443 | Hamile Olduğumu Bilmiyordum | I Didn't Know I Was Pregnant | 2008 | hamile oldugumu bilmiyordum | 18-60
 tt9625944 | Pastacıların Düellosu | Buddy vs. Duff | 2019 | pastacilarin duellosu | 35-60
 tt6045142 | Doktor Çıbanım | Dr. Pimple Popper | 2018 | doktor cibanim; dr pimple popper | 18-60
@@ -374,6 +411,20 @@ tt32245188 | Tamirat Tadilat: Dünya Turu | Wheeler Dealers World Tour | 2024 | 
 tt2223298 | Hurda Avcıları | Salvage Hunters | 2011 | hurda avcilari | 35-60
 tt5938484 | Kırsalda Yaşamak Zor | Homestead Rescue | 2016 | kirsalda yasamak zor | 35-60
 tt6639066 | Altın Peşinde: Parker'ın Yolu | Gold Rush: Parker's Trail | 2017 | altin pesinde parker in yolu | 35-100
+tt7749176 | Altın Peşinde: Köpüklü Sular | Gold Rush: White Water | 2018 | kopuklu sular; altin pesinde kopuklu sular | 30-100
+tt9703198 | Dave Turin'in Kayıp Madeni | Gold Rush: Dave Turin's Lost Mine | 2019 | dave turin in kayip madeni | 35-100
+tt14966112 | Altın Peşinde: Kış Serüveni | Gold Rush: Winter's Fortune | 2021 | kis seruveni; altin pesinde kis seruveni | 35-100
+tt7252812 | 90 Gün Öncesi | 90 Day Fiancé: Before the 90 Days | 2017 | 90 gun oncesi; evlilige 90 gun 90 gun oncesi | 35-130
+tt7826126 | Ağır Ailem | Family by the Ton | 2018 | agir ailem | 35-100
+tt4263818 | İnanılmaz Bedenler | Body Bizarre | 2013 | inanilmaz bedenler | 35-60
+tt12138676 | Cömert Ünlüler | Celebrity IOU | 2020 | comert unluler | 35-60
+tt12169564 | 100 Günde Rüya Ev | 100 Day Dream Home | 2019 | 100 gunde ruya ev | 18-60
+tt5710198 | Harabeden Harikaya | Good Bones | 2016 | harabeden harikaya | 35-60
+tt10692686 | Tarek ile Evini Yenile | Flipping 101 | 2020 | tarek ile evini yenile | 18-60
+tt8628426 | Rüya Gibi Evler Sahilde | Christina on the Coast | 2019 | ruya gibi evler sahilde | 18-60
+tt10183798 | Mahallenin Ustaları | Rock the Block | 2019 | mahallenin ustalari | 35-100
+tt3672590 | Kumsal Evi Avcıları | Beachfront Bargain Hunt | 2013 | kumsal evi avcilari | 18-60
+tt5097258 | Ada Hayatı | Island Life | 2015 | ada hayati | 18-60
 tt1800864 | Altın Peşinde | Gold Rush | 2010 | altin pesinde | 35-100
 tt14141684 | Hoffman Altınları | Hoffman Family Gold | 2022 | hoffman altinlari | 35-60
 tt4305162 | Bilinmeyene Yolculuk | Expedition Unknown | 2015 | bilinmeyene yolculuk | 35-100
@@ -558,7 +609,7 @@ AFISSIZ = frozenset(
     "tt11237990 tt38349573 tt27618504 tt13499396 tt37522729 tt33543149 tt35660547 tt13066866 tt11372936 tt38627191 tt21103602 tt17374846 "
     "tt15977598 tt15202752 tt38235853 tt39059936 tt11876492 "
     "tt6814630 tt8620634 tt2939026 tt35288568 tt17065486 tt15234990 tt29276069 tt1876868 tt2366915 tt8747458 tt31861620 tt13855868 tt7275814 tt2429834 "
-    "tt8832194 tt8805994".split()
+    "tt8832194 tt8805994 tt10223226".split()
 )
 
 # Bölüm kartında ("3. sezon 4. bölüm") yalnız sırası kataloğunkiyle aynı olduğu bakılarak
