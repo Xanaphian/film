@@ -722,11 +722,14 @@ class Dinleme:
         af = ["-af", "pan=mono|c0=FC"] if kanal >= 3 else ["-ac", "1"]
         # altyazılar aynı okumada ayrı dosyalara yazılır
         altlar = [(dil, klasor / f"{n}.srt", n) for n, dil in self.gomulu_iz] if klasor else []
-        alt_arg = [x for _, yol, n in altlar for x in ("-map", f"0:s:{n}", "-c:s", "srt", "-flush_packets", "1", "-f", "srt", str(yol))]
+        # Süre her çıkışa yazılır: yalnız girişte verilirse ffmpeg 6.1 altyazı izi varken
+        # durmayıp dosyayı okumayı sürdürüyor, bellek 1 GB'ı geçip sunucuyu düşürüyordu.
+        sure = ("-t", f"{son - bas:.2f}")
+        alt_arg = [x for _, yol, n in altlar for x in ("-map", f"0:s:{n}", *sure, "-c:s", "srt", "-flush_packets", "1", "-f", "srt", str(yol))]
         p = subprocess.Popen(
             ["ffmpeg", "-v", "quiet", "-nostdin", "-rw_timeout", "20000000", "-reconnect", "1",
              "-reconnect_streamed", "1", "-reconnect_delay_max", "10", "-ss", f"{bas:.2f}",
-             "-t", f"{son - bas:.2f}", "-i", url, "-map", f"0:a:{iz}", "-vn", *af, "-ar", str(SR), "-f", "s16le", "-", *alt_arg],
+             *sure, "-i", url, "-map", f"0:a:{iz}", *sure, "-vn", *af, "-ar", str(SR), "-f", "s16le", "-", *alt_arg],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         blok = int(self.BLOK * SR) * 2
         t = bas

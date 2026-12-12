@@ -67,6 +67,8 @@ WorkingDirectory=/opt/naphian/src/server
 ExecStart=/opt/naphian/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8080 --proxy-headers --forwarded-allow-ips 127.0.0.1
 Restart=always
 RestartSec=3
+# bellek biterse yalnız ffmpeg kapansın, site ayakta kalsın
+OOMPolicy=continue
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/naphian
