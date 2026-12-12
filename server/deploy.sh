@@ -154,6 +154,29 @@ open(p, "w").write(yeni)
 PY
     if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
   fi
+  # Televizyona video aktarma (/api/tv/aktar/): uzun akış; film duraklatılınca bağlantı kesilmesin.
+  # Hem https hem düz http bloğuna eklenir (televizyon sayfası http ile açılıyor).
+  if ! grep -q "api/tv/aktar" "$SITE"; then
+    cp "$SITE" "$SITE.yedek"
+    python3 - "$SITE" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+blok = """    location /api/tv/aktar/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header Range $http_range;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        send_timeout 3600s;
+    }
+"""
+s = s.replace("    location / {", blok + "    location / {")
+open(p, "w").write(s)
+PY
+    if nginx -t; then systemctl reload nginx; else cp "$SITE.yedek" "$SITE"; exit 1; fi
+  fi
   # Katalog ve altyazı yanıtları sıkıştırılarak gitsin (televizyonun wifi'si yavaş)
   if ! grep -q "gzip_types" "$SITE"; then
     cp "$SITE" "$SITE.yedek"
