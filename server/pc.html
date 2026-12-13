@@ -836,7 +836,7 @@ function detayDugmeleri() {
       $('dDug').innerHTML = '<span class="hap ana" id="izleBtn">▶&nbsp; ' + (devam ? 'Devam et (' + sureYaz(g.position) + ')' : 'İzle') + '</span>' + (devam ? '<span class="hap" id="bastanBtn">Baştan izle</span>' : '') + '<div id="dSes" style="margin-top:8px"></div>';
       dublajBak(dt, hedef);
       var oyna = function (bas) { izle({ onizleme: on, hedef: hedef, baslangic: bas, dublaj: !!dt._dublaj, kaynak: bas ? kalanKopya(dt, g) : null }); };
-      $('izleBtn').onclick = function () { oyna(devam ? g.position : 0); };
+      $('izleBtn').onclick = function () { if (devam) tazeKayit(g, function (x) { g = x; oyna(g.position); }); else oyna(0); };
       if (devam) $('bastanBtn').onclick = function () { oyna(0); };
       $('dBolumler').innerHTML = '';
       return;
@@ -879,6 +879,9 @@ function detayDugmeleri() {
 }
 
 function bolumOynat(b, g) {
+  if (g && !gecmisBitti(g) && g.position > 30) tazeKayit(g, function (x) { bolumBasla(b, x); }); else bolumBasla(b, g);
+}
+function bolumBasla(b, g) {
   var devam = g && !gecmisBitti(g) && g.position > 30;
   var hedef = JSON.parse(JSON.stringify(b.target));
   if (turkUlke(detayVeri)) hedef.turkish = true;
@@ -922,8 +925,29 @@ function cekirdek(yol, girdi, sure) {
 // ---------------------------------------------------------------- geçmiş
 function gecmisAl() {
   if (!oturum.profil) return Promise.resolve([]);
-  return istek('GET', '/api/profiles/' + oturum.profil + '/history');
+  return istek('GET', '/api/profiles/' + oturum.profil + '/history').then(function (l) {
+    // bu cihazın az önce yazdığı kayıt sunucuya daha varmamış olabilir
+    var s = sonKayit, var_mi = false;
+    if (!s || s.profil !== oturum.profil) return l;
+    for (var i = 0; i < l.length; i++) if (l[i].key === s.kayit.key) { if ((l[i].updated || 0) >= s.kayit.updated) return l; l.splice(i, 1); var_mi = true; break; }
+    if (s.tamam && !var_mi) return l;   // yazılmıştı ama listede yok: silinmiş
+    return [s.kayit].concat(l);
+  });
 }
+// Oynatmadan hemen önce kaydın son hâli: sayfa açık beklerken başka cihazda izlenmiş olabilir
+function tazeKayit(g, sonra) {
+  var bitti = false, ekran = simdiki, ver = function (x) {
+    if (bitti) return;
+    bitti = true;
+    if (simdiki !== ekran) return;   // bu arada geri çıkıldı
+    x = x || g;
+    if (gecmisBitti(x)) { x = JSON.parse(JSON.stringify(x)); x.position = 0; }   // başka cihazda bitirilmiş
+    sonra(x);
+  };
+  setTimeout(function () { ver(); }, 3000);
+  gecmisAl().then(function (l) { for (var i = 0; i < l.length; i++) if (l[i].key === g.key) return ver(l[i]); ver(); }, function () { ver(); });
+}
+var sonKayit = null;
 // yapım başına tek kayıt; biten bölümün yerine sıradaki (sunucu hazırlar)
 function devamAl() {
   if (!oturum.profil) return Promise.resolve([]);
@@ -932,8 +956,12 @@ function devamAl() {
 function gecmisBitti(e) { return e.duration > 0 && (e.duration - e.position < 180 || e.position / e.duration > 0.94); }
 function gecmiseYaz(kayit) {
   if (!oturum.profil) return;
+  // Açık unutulan cihaz, kendisi ilerlemeden aynı dakikayı yeniden yazmasın: başka cihazda izlenen yeri geri alıyordu
+  var o = sonKayit;
+  if (o && o.tamam && o.profil === oturum.profil && o.kayit.key === kayit.key && o.kayit.hash === kayit.hash && Math.abs(o.kayit.position - kayit.position) < 1) return;
   kayit.updated = Math.floor(Date.now() / 1000);
-  istek('PUT', '/api/profiles/' + oturum.profil + '/history', { key: kayit.key, data: kayit }).catch(function () {});
+  var bu = sonKayit = { kayit: kayit, profil: oturum.profil, tamam: false };
+  istek('PUT', '/api/profiles/' + oturum.profil + '/history', { key: kayit.key, data: kayit }).then(function () { bu.tamam = true; }, function () {});
 }
 function hedefAnahtari(h) {
   if (h.kitsu) return 'kitsu:' + h.kitsu[0] + ':' + (h.kitsu[1] || 1);
@@ -941,6 +969,10 @@ function hedefAnahtari(h) {
   return h.imdb || h.title;
 }
 function gecmistenOynat(e) {
+  if (e.position > 0) return tazeKayit(e, gecmistenBasla);
+  gecmistenBasla(e);
+}
+function gecmistenBasla(e) {
   var hedef = { title: e.title, imdb: e.imdb, season: e.season, episode: e.episode, kitsu: e.kitsu, turkish: false };
   var on = { id: e.meta_id, kind: e.kind === 'series' ? 'Series' : e.kind === 'anime' ? 'Anime' : 'Movie', stype: e.stype, name: e.title, poster: e.poster, background: e.background, genres: [] };
   // dizi ise bölüm listesi (sonraki bölüm için) ve orijinal dil arka planda gelir
@@ -1187,7 +1219,7 @@ function srcVer(u) {
     if (++kurtarma <= 3 && e.type === Hls.ErrorTypes.MEDIA_ERROR) return h.recoverMediaError();
     if (++kurtarma <= 3 && e.type === Hls.ErrorTypes.NETWORK_ERROR) return h.startLoad();
     hlsBirak();
-    if (iz && simdiki === 'oynat') sonrakiKaynak();
+    if (iz && simdiki === 'oynat') { if (v.currentTime > 30) { iz.o.baslangic = v.currentTime; iz.basa = false; } sonrakiKaynak(); }
   });
   h.loadSource(u);
   h.attachMedia(v);

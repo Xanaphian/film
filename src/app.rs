@@ -139,6 +139,8 @@ struct Playback {
     duration: f64,
     cancel: Arc<AtomicBool>,
     entry: Option<Entry>,
+    /// Kalınan dakikanın en son yazıldığı an
+    kaydedildi: std::time::Instant,
     /// Gömülü oynatıcıya girdi iletimi (Windows)
     remote: Option<crate::player::Remote>,
     /// Davetle izleniyor (üyelik gerekmez: giriş ekranından önce de açılır)
@@ -155,6 +157,7 @@ impl Playback {
             duration: 0.0,
             cancel: Arc::new(AtomicBool::new(false)),
             entry,
+            kaydedildi: std::time::Instant::now(),
             remote: None,
             misafir: false,
         }
@@ -1260,8 +1263,14 @@ impl App {
                                 save = true;
                             }
                             Event::Progress(pos, dur) => {
+                                let ilerledi = (pos - p.position).abs() > 0.5;
                                 p.position = pos;
                                 p.duration = dur;
+                                // bilgisayar kapanırsa ya da uygulama beklenmedik biçimde kapanırsa kalınan dakika kaybolmasın
+                                if ilerledi && p.entry.is_some() && p.kaydedildi.elapsed().as_secs() >= 20 {
+                                    p.kaydedildi = std::time::Instant::now();
+                                    save = true;
+                                }
                                 if let Some(e) = p.entry.as_mut() {
                                     e.position = pos;
                                     e.duration = dur;
@@ -2267,6 +2276,10 @@ impl eframe::App for App {
                 social::Event::Open(p) => self.apply(vec![Action::Open(p)], ctx),
                 social::Event::History(list) => {
                     self.history = list;
+                    history::save(&self.history);
+                }
+                social::Event::Gecmis(list) => {
+                    self.history = history::birlestir(&self.history, list, history::now());
                     history::save(&self.history);
                 }
                 social::Event::Toast(m, err) => self.toast(ctx, m, err),

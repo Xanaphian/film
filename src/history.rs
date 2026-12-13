@@ -101,6 +101,21 @@ pub fn devam(list: &[Entry]) -> Vec<Entry> {
     list.iter().filter(|e| gorulen.insert(e.yapim().to_string()) && !e.finished()).cloned().collect()
 }
 
+/// Sunucudan gelen geçmiş ile bu bilgisayardakini birleştirir: aynı yapımda yeni olan kalır.
+/// Yalnız burada duran kayıt, az önce yazıldıysa (daha sunucuya varmamış olabilir) korunur.
+pub fn birlestir(yerel: &[Entry], sunucu: Vec<Entry>, simdi: u64) -> Vec<Entry> {
+    let mut l = sunucu;
+    for y in yerel {
+        match l.iter_mut().find(|x| x.key == y.key) {
+            Some(x) if y.updated > x.updated => *x = y.clone(),
+            None if simdi.saturating_sub(y.updated) < 60 => l.push(y.clone()),
+            _ => {}
+        }
+    }
+    l.sort_by_key(|e| std::cmp::Reverse(e.updated));
+    l
+}
+
 /// Kaydı ekler/günceller, en yeniler başta, en fazla 60 kayıt.
 pub fn upsert(list: &mut Vec<Entry>, e: Entry) {
     list.retain(|x| x.key != e.key);
@@ -111,6 +126,15 @@ pub fn upsert(list: &mut Vec<Entry>, e: Entry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baska_cihazdaki_yeni_yer_alinir_buradaki_yeni_yer_korunur() {
+        let e = |k: &str, p: f64, u: u64| Entry { key: k.into(), position: p, updated: u, ..Default::default() };
+        let l = birlestir(&[e("a", 35.0, 100), e("b", 50.0, 900), e("yeni", 5.0, 990), e("silinmis", 5.0, 200)], vec![e("a", 40.0, 500), e("b", 45.0, 800)], 1000);
+        let al = |k: &str| l.iter().find(|x| x.key == k).map(|x| x.position);
+        assert_eq!((al("a"), al("b"), al("yeni"), al("silinmis")), (Some(40.0), Some(50.0), Some(5.0), None));
+        assert_eq!(l[0].key, "yeni");
+    }
 
     #[test]
     fn devam_yapim_basina_tek() {

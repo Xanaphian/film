@@ -238,6 +238,12 @@ Future<void> izle(BuildContext context, Hedef h, Kaynakli k, Onizleme? p, {Gecmi
 }
 
 Future<void> kaldigiYerdenIzle(BuildContext context, GecmisKaydi e) async {
+  // ekran açık beklerken başka cihazda izlenmiş olabilir: kaydın son hâli
+  try {
+    final l = await gecmis().timeout(const Duration(seconds: 3));
+    e = l.firstWhere((x) => x.anahtar == e.anahtar, orElse: () => e);
+  } catch (_) {}
+  if (!context.mounted) return;
   await izle(context, e.hedef, e.kaynak, null, onceki: e);
 }
 
@@ -459,6 +465,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   final List<StreamSubscription> _abonelikler = [];
   Timer? _kayitZamani;
   bool _basaGidildi = false;
+  double? _yazilan; // sunucuya en son yazılan dakika (saniye)
   bool _altyaziKarari = false;
   late bool _altyazilarGeldi = widget.gecAltyazi == null;
 
@@ -1081,10 +1088,12 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     final pos = _p.state.position.inMilliseconds / 1000;
     final dur = _p.state.duration.inMilliseconds / 1000;
     if (dur <= 0 || pos <= 0) return;
+    // duraklatılmış telefon aynı dakikayı yazıp durmasın: başka cihazda ilerlenen yeri geri alıyordu
+    if (!_basaGidildi || (_yazilan != null && (pos - _yazilan!).abs() < 1)) return;
     k.konum = pos;
     k.sure = dur;
     if (widget.indirme != null) Indirmeler.i.konumKaydet(widget.indirme!, pos, dur);
-    await gecmiseYaz(k);
+    if (await gecmiseYaz(k)) _yazilan = pos;
   }
 
   @override

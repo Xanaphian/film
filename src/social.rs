@@ -24,6 +24,8 @@ pub enum Event {
     Open(Preview),
     /// Profil değişti: geçmiş bu profilinkiyle değiştirilsin
     History(Vec<Entry>),
+    /// Sunucudaki geçmiş: eldekiyle birleştirilir (yeni olan kalır)
+    Gecmis(Vec<Entry>),
     Toast(String, bool),
 }
 
@@ -194,6 +196,9 @@ pub struct SocialUi {
     chat: Vec<ChatMsg>,
     chat_input: String,
     chat_polled: f64,
+    /// Geçmişin sunucudan en son istendiği an (başka cihazda izlenen yer buraya da gelsin)
+    gecmis_bakildi: f64,
+    gecmis_var: bool,
     chat_seen: i64,
     chat_loading: bool,
     // İsimsiz Anlatım
@@ -256,6 +261,8 @@ impl Default for SocialUi {
             chat: vec![],
             chat_input: String::new(),
             chat_polled: -100.0,
+            gecmis_bakildi: 0.0,
+            gecmis_var: false,
             chat_seen: 0,
             chat_loading: false,
             describe_open: false,
@@ -399,7 +406,12 @@ impl SocialUi {
                 Msg::History(pid, r) => {
                     if pid == self.profile_id() {
                         match r {
-                            Ok(list) => ev.push(Event::History(list)),
+                            Ok(list) => {
+                                self.gecmis_var = true;
+                                ev.push(Event::Gecmis(list));
+                            }
+                            // arka plandaki tazeleme tutmadıysa ekrandaki liste durur
+                            Err(_) if self.gecmis_var => {}
                             Err(e) => ev.push(Event::Toast(format!("Geçmiş yüklenemedi: {e}"), true)),
                         }
                     }
@@ -578,6 +590,15 @@ impl SocialUi {
                 }
             }
         }
+        // Geçmiş: dakikada bir tazelenir; başka cihazda ilerlenen film burada eski yerinden açılmasın
+        if self.profile.is_some() {
+            let now = ctx.input(|i| i.time);
+            if now - self.gecmis_bakildi > 60.0 {
+                self.gecmis_bakildi = now;
+                let pid = self.profile_id();
+                spawn(&self.tx, ctx, move || Msg::History(pid, backend::history(pid)));
+            }
+        }
         // Sohbet: açıkken 3 sn'de bir, kapalıyken 20 sn'de bir yeni mesaj bak
         if self.profile.is_some() && !self.chat_loading {
             let now = ctx.input(|i| i.time);
@@ -626,6 +647,8 @@ impl SocialUi {
         // (Eskiden bilgisayardaki geçmiş yeni girilen hesaba taşınıyordu; bu, bir hesapta
         // izlenenin başka hesapta görünmesine yol açıyordu.)
         self.clear_history = true;
+        self.gecmis_var = false;
+        self.gecmis_bakildi = ctx.input(|i| i.time);
         spawn(&self.tx, ctx, move || Msg::History(pid, backend::history(pid)));
         self.load_marks(ctx);
     }

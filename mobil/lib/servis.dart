@@ -513,13 +513,17 @@ Future<List<GecmisKaydi>> gecmis() async {
   return (v as List).map((e) => GecmisKaydi.oku(e as Map<String, dynamic>)).toList();
 }
 
-Future<void> gecmiseYaz(GecmisKaydi e) async {
+/// Yazıldıysa true
+Future<bool> gecmiseYaz(GecmisKaydi e) async {
   final pid = _api.oturum.profil;
-  if (pid == 0) return;
+  if (pid == 0) return false;
   e.guncellendi = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   try {
     await _api.put('/api/profiles/$pid/history', {'key': e.anahtar, 'data': e.json});
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 Future<void> gecmistenSil(String anahtar) async {

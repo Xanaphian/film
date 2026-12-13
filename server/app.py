@@ -597,6 +597,29 @@ def set_favorites(pid: int, body: Favorites, acc: int = Depends(current_account)
 GECMIS_SIFIRLAMA = 1797013756
 
 
+# Cihazın (oturumun) bir yapım için en son yazdığı dakika ve o kaydı en son kimin yazdığı. Açık unutulan
+# cihaz kendisi ilerlemeden aynı dakikayı yeniden yazarsa (sekme kapanırken, duraklatılmışken) araya giren
+# öteki cihazın daha yeni yeri silinmesin. Bellekte durur; sunucu yeniden başlarsa yalnız o ilk yazma kaçar.
+_yazan: dict[tuple, str] = {}
+_yazdigi: dict[tuple, float] = {}
+
+
+def _bayat_kayit(pid: int, key: str, oturum: str, konum) -> bool:
+    try:
+        konum = float(konum or 0)
+    except (TypeError, ValueError):
+        return False
+    k, o = (pid, key), hashlib.sha256(oturum.encode()).hexdigest()[:16]
+    onceki = _yazdigi.get((*k, o))
+    if onceki is not None and abs(onceki - konum) < 1 and _yazan.get(k) != o:
+        return True
+    if len(_yazdigi) > 20000:
+        _yazdigi.clear()
+        _yazan.clear()
+    _yazdigi[(*k, o)], _yazan[k] = konum, o
+    return False
+
+
 class HistoryIn(BaseModel):
     key: str = Field(max_length=200)
     data: dict
@@ -613,7 +636,7 @@ def get_history(pid: int, acc: int = Depends(current_account)):
 
 
 @app.put("/api/profiles/{pid}/history")
-def put_history(pid: int, body: HistoryIn, acc: int = Depends(current_account)):
+def put_history(pid: int, body: HistoryIn, acc: int = Depends(current_account), authorization: str = Header(default="")):
     own_profile(acc, pid)
     try:
         eski = 0 < int(body.data.get("updated") or 0) < GECMIS_SIFIRLAMA
@@ -624,6 +647,8 @@ def put_history(pid: int, body: HistoryIn, acc: int = Depends(current_account)):
     data = json.dumps(body.data)
     if len(data) > 8000:
         raise HTTPException(413, "Kayıt çok büyük")
+    if _bayat_kayit(pid, body.key, authorization, body.data.get("position")):
+        return {"ok": True}
     with db() as c:
         c.execute(
             "INSERT INTO history VALUES (?,?,?,?) ON CONFLICT(profile_id,key) DO UPDATE SET data=?, updated=?",
