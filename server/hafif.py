@@ -52,7 +52,8 @@ AYNI_ANDA = 3           # sunucunun işlemcisi bu kadarına yeter (biri ortalama
 YUK = {480: 1, 720: 1, 1080: 2}        # 1080p iki kişilik yer tutar: yanında iki yayın daha olunca yetişemiyor (ölçüldü)
 BIRAKILMIS = 25         # yer kalmadıysa bu kadar saniyedir istek gelmeyen yayının ffmpeg'i kapanır
 BOSTA = 90              # istek gelmeyince ffmpeg kapanır (parça istenince yeniden açılır)
-OMUR = 6 * 3600
+DURAK = 4 * 3600        # uzun duraklatmada yayın silinmez, film kaldığı yerden sürer
+OMUR = 12 * 3600
 
 
 AG = ("-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "20000000")
@@ -273,7 +274,7 @@ def _bekci() -> None:
         for k, o in list(_oturumlar.items()):
             try:
                 bos = time.time() - o.son
-                if time.time() - o.dogum > OMUR or bos > 1800:
+                if time.time() - o.dogum > OMUR or bos > DURAK:
                     _sil(k)
                 elif bos > BOSTA and o.calisiyor():
                     o.kapat()
