@@ -1,12 +1,15 @@
 """Hafif görüntü: zayıf bağlantıdaki televizyon için filmi izlenirken küçültür.
 
-Film 480p (hafif, en çok ~0,9 Mbit/sn) ya da 720p (orta, en çok ~2,2 Mbit/sn) olarak 6 saniyelik parçalar hâlinde (HLS) verilir.
+Film 480p (en çok ~0,9 Mbit/sn), 720p (~2,2) ya da 1080p (~5) olarak 6 saniyelik parçalar hâlinde (HLS) verilir.
 Parçalar istendikçe ffmpeg ile hazırlanır, izlenenin yaklaşık iki dakika önünde durur;
 sarınca oradan yeniden başlar. Zaman çizgisi filmin kendisiyle aynıdır (altyazı, kaldığın yer).
 
-  POST /api/tv/hafif {url, cihaz, boy?, dil?, zorla?, bas?} → {"yol": ".../liste.m3u8", "ses": dil bulundu mu}
+  POST /api/tv/hafif {url, cihaz, boy?, dil?, zorla?, bas?, ses_url?, bas_ses?}
+      → {"yol": ".../liste.m3u8", "ses": dil bulundu mu, "en": kaynağın eni, "esle": {oran, kayma, sure} | null}
       409: bu kopya canlı küçültülemeyecek kadar ağır (4K, 1080p HEVC); sayfa filmin küçük
       kopyasını bulup onunla yeniden ister. Küçüğü yoksa zorla=true (4K yine kabul edilmez).
+      ses_url: istenen dil bu kopyada yoksa ses o dosyadan alınıp görüntüye eşlenir (ses_esle.py).
+      422: iki kopyanın zamanı tutmuyor; 424: ses dosyası okunamadı ya da içinde o dil yok.
   GET  /api/tv/hafif/<anahtar>/liste.m3u8
   GET  /api/tv/hafif/<anahtar>/<n>.ts
 """
@@ -24,6 +27,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -32,6 +36,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from aktar import izinli
+from ses_esle import HIZLI_AC, esle
 
 log = logging.getLogger("naphian")
 
@@ -41,12 +46,16 @@ BASTAKI_SURE = 25       # açılışın ilk saniyelerinde boş görüntüyle ver
 ONDE = 20               # izlenenden bu kadar parça ileride duraklar
 GERIDE = 5              # izlenenden eski parçalar silinir
 YAKIN = 6               # bu kadar ilerideki parça için yeniden başlatılmaz, beklenir
-# boy → en, x264 kalitesi, en yüksek hız, ara bellek
-KADEME = {480: (854, 25, "750k", "1500k"), 720: (1280, 23, "2000k", "4000k")}
+# boy → en, x264 kalitesi, en yüksek hız, ara bellek, hız ayarı, H.264 düzeyi
+KADEME = {480: (854, 25, "750k", "1500k", "veryfast", "3.1"), 720: (1280, 23, "2000k", "4000k", "veryfast", "3.1"), 1080: (1920, 23, "4500k", "9000k", "superfast", "4.0")}
 AYNI_ANDA = 3           # sunucunun işlemcisi bu kadarına yeter (biri ortalama bir çekirdekten az)
+YUK = {480: 1, 720: 1, 1080: 2}        # 1080p iki kişilik yer tutar: yanında iki yayın daha olunca yetişemiyor (ölçüldü)
 BIRAKILMIS = 25         # yer kalmadıysa bu kadar saniyedir istek gelmeyen yayının ffmpeg'i kapanır
 BOSTA = 90              # istek gelmeyince ffmpeg kapanır (parça istenince yeniden açılır)
 OMUR = 6 * 3600
+
+
+AG = ("-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "20000000")
 
 
 class HafifIn(BaseModel):
@@ -54,19 +63,24 @@ class HafifIn(BaseModel):
     cihaz: str = Field(default="", max_length=40)
     dil: list[str] = Field(default=[], max_length=6)    # istenen ses (ISO 639-2/1)
     zorla: bool = False
-    boy: Literal[480, 720] = 480
+    boy: Literal[480, 720, 1080] = 480
     bas: float = Field(default=0, ge=0, le=86400)      # izlemenin başlayacağı saniye
+    ses_url: str = Field(default="", max_length=2000)   # istenen dil url'de yoksa sesin alınacağı dosya
+    bas_ses: bool = False                               # bas, ses dosyasının zamanına göre verildi
 
 
 class Oturum:
-    def __init__(self, url: str, sure: float, ses: int | None, boy: int = 480, boyut: tuple[int, int, str] = (0, 0, "")):
+    def __init__(self, url: str, sure: float, ses: int | None, boy: int = 480, boyut: tuple[int, int, str] = (0, 0, ""), ek: tuple[str, float, float] | None = None):
         self.kademe = KADEME[boy]
+        self.yuk = YUK[boy]
+        self.ek = ek            # ses başka dosyadan: adresi, hız oranı, kayması
         self.boyut = boyut      # kaynağın eni, boyu, kare hızı
         self.url, self.sure, self.ses = url, sure, ses     # ses: kaçıncı ses izi (None: sessiz)
         self.adet = math.ceil(sure / PARCA)
         self.klasor = Path(tempfile.mkdtemp(prefix="naphian-hafif-"))
         self.kilit = threading.RLock()
         self.surec: subprocess.Popen | None = None
+        self.ses_surec: subprocess.Popen | None = None
         self.on: subprocess.Popen | None = None     # baştaki parçaları hazırlayan kısa iş
         self.bas = 0            # çalışan ffmpeg'in ilk parçası
         self.istenen = 0
@@ -90,11 +104,13 @@ class Oturum:
 
     def kapat(self) -> None:
         with self.kilit:
-            if self.surec is not None:
-                if self.surec.poll() is None:
-                    self.surec.kill()
-                self.surec.wait()
-            self.surec, self.durdu = None, False
+            for s in (self.surec, self.ses_surec):
+                if s is not None:
+                    if s.poll() is None:
+                        s.kill()
+                    s.wait()
+            self.surec = self.ses_surec = None
+            self.durdu = False
 
     def bastaki(self, n: int) -> Path | None:
         """İzleme ileriden başlarken istenen baştaki parça; asıl ffmpeg yerinden oynatılmaz."""
@@ -109,20 +125,35 @@ class Oturum:
                 self.on = subprocess.Popen(self.komut(0, (en, boy, self.boyut[2])), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return self.klasor / f"b{n}.ts"
 
+    def ses_komut(self, n: int) -> list[str]:
+        """Sesi öteki dosyadan okuyup görüntünün zamanına oturtur. Ayrı çalışır ki iki uzak dosya aynı anda açılsın (3 sn kazanır)."""
+        url, oran, kayma = self.ek
+        yer = (n * PARCA - kayma) / oran
+        # hız farkı (25 / 23,976) perdeyle birlikte düzeltilir: hızlandırılmış kopyada ses de incelmiştir
+        f = ["aresample=48000"] + ([f"asetrate={round(48000 / oran)}", "aresample=48000"] if oran != 1 else [])
+        if yer < 0:     # ses dosyası görüntüden sonra başlıyor: aradaki süre sessiz
+            f.append(f"adelay={round(-yer * oran * 1000)}:all=1")
+        return ["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", *AG, *(["-ss", f"{yer:.3f}"] if yer > 0 else []), *HIZLI_AC, "-vn", "-i", url, "-map", f"0:a:{self.ses}",
+                "-af", ",".join([*f, "aresample=async=1:first_pts=0"]), "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"]
+
     def komut(self, n: int, bos: tuple[int, int, str] | None = None) -> list[str]:
-        en, kalite, hiz, ara = self.kademe
+        en, kalite, hiz, ara, ayar, duzey = self.kademe
         if bos:
             giris = ["-t", str(BASTAKI * PARCA), "-f", "lavfi", "-i", f"color=black:s={bos[0]}x{bos[1]}:r={bos[2]}"]
             if self.ses is not None:
                 giris += ["-t", str(BASTAKI * PARCA), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]
         else:
-            giris = ["-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "20000000",
-                     "-ss", str(n * PARCA), "-i", self.url, "-map", "0:v:0", *(["-map", f"0:a:{self.ses}"] if self.ses is not None else []), "-sn", "-dn"]
+            giris = [*AG, "-ss", str(n * PARCA), "-i", self.url]
+            if self.ek:     # ses ikinci ffmpeg'den (ses_komut) gelir
+                giris += ["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-map", "0:v:0", "-map", "1:a"]
+            else:
+                giris += ["-map", "0:v:0", *(["-map", f"0:a:{self.ses}"] if self.ses is not None else [])]
+            giris += ["-sn", "-dn"]
         ek = "b" if bos else ""
         return [
             "nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-threads", "2", *giris,
             "-vf", f"scale=w='min({en},iw)':h=-2:flags=bilinear,format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-level", "3.1", "-crf", str(kalite), "-maxrate", hiz, "-bufsize", ara, "-threads", "2",
+            "-c:v", "libx264", "-preset", ayar, "-profile:v", "main", "-level", duzey, "-crf", str(kalite), "-maxrate", hiz, "-bufsize", ara, "-threads", "2",
             "-force_key_frames", f"expr:gte(t,n_forced*{PARCA})", "-sc_threshold", "0",
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "96k",
             "-output_ts_offset", str(n * PARCA), "-muxdelay", "0", "-muxpreload", "0",
@@ -137,7 +168,11 @@ class Oturum:
                 if not p.name.startswith("b"):
                     p.unlink(missing_ok=True)
             self.bas = n
-            self.surec = subprocess.Popen(self.komut(n), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if self.ek:
+                self.ses_surec = subprocess.Popen(self.ses_komut(n), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.surec = subprocess.Popen(self.komut(n), stdin=self.ses_surec.stdout if self.ses_surec else None, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if self.ses_surec:
+                self.ses_surec.stdout.close()       # görüntü kapanınca ses de kapansın
 
     def duzenle(self) -> None:
         """Çok öne geçtiyse ffmpeg'i bekletir, eski parçaları siler."""
@@ -204,13 +239,33 @@ def _bekci() -> None:
 
 
 def _bak(url: str) -> dict:
-    c = subprocess.run(["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate:stream_tags=language", "-of", "json", url],
+    c = subprocess.run(["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate:stream_tags=language", "-of", "json", url],
                        capture_output=True, text=True, timeout=25)
     j = json.loads(c.stdout or "{}")
     izler = j.get("streams", [])
     v = next((s for s in izler if s.get("codec_type") == "video"), {})
-    return {"sure": float(j.get("format", {}).get("duration") or 0), "en": int(v.get("width") or 0), "boy": int(v.get("height") or 0), "kare": v.get("r_frame_rate") or "", "kod": v.get("codec_name"),
+    return {"sure": float(j.get("format", {}).get("duration") or 0), "bayt": int(j.get("format", {}).get("size") or 0), "en": int(v.get("width") or 0), "boy": int(v.get("height") or 0), "kare": v.get("r_frame_rate") or "", "kod": v.get("codec_name"),
             "diller": [str((s.get("tags") or {}).get("language") or "").lower() for s in izler if s.get("codec_type") == "audio"]}
+
+
+def _bak_ya_da_bos(url: str) -> dict:
+    try:
+        return _bak(url)
+    except (subprocess.SubprocessError, ValueError):
+        return {"sure": 0}
+
+
+def _ortak_iz(agir: list[str], kucuk: list[str], ses: int) -> tuple[int, int] | None:
+    """İki dosyada da olan dilin ses izleri (ağırda, küçükte); önce dublaj dışındaki diller."""
+    esit = {"en": "eng", "deu": "ger", "fra": "fre", "zho": "chi"}
+    a = [esit.get(d, d) if d not in ("und", "mul") else "" for d in agir]
+    k = [esit.get(d, d) if d not in ("und", "mul") else "" for d in kucuk]
+    for i, d in sorted(enumerate(a), key=lambda x: x[1] == a[ses]):
+        if d and d in k:
+            return i, k.index(d)
+    # küçük kopyanın tek sesinin dili yazmıyor: ağırdaki yabancı sesle ölçülür, tutmazsa zaten reddedilir
+    i = next((i for i, d in enumerate(a) if d != a[ses]), None)
+    return (i, 0) if i is not None and k and not k[0] else None
 
 
 def make_router(current_account: Callable[..., int]) -> APIRouter:
@@ -221,37 +276,55 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
     def hazirla(b: HafifIn, acc: int = Depends(current_account)):
         if not izinli(b.url):
             raise HTTPException(400, "Bu adres açılamaz")
-        try:
-            bilgi = _bak(b.url)
-        except (subprocess.SubprocessError, ValueError):
-            bilgi = {"sure": 0}
+        if b.ses_url and not izinli(b.ses_url):
+            raise HTTPException(400, "Bu adres açılamaz")
+        with ThreadPoolExecutor(2) as h:
+            ek_is = h.submit(_bak_ya_da_bos, b.ses_url) if b.ses_url else None
+            bilgi = _bak_ya_da_bos(b.url)
         if bilgi["sure"] < 30:
             raise HTTPException(502, "Video okunamadı")
         # 4K çözmek tek başına dört çekirdeği doldurup izleme hızının gerisinde kalıyor
-        if bilgi["en"] > 2000 or (bilgi["kod"] in ("hevc", "av1", "vp9") and bilgi["en"] > 1300 and not b.zorla):
+        if bilgi["en"] > 2000 or (bilgi["kod"] in ("hevc", "av1", "vp9") and bilgi["en"] > 1300 and (not b.zorla or b.boy == 1080)):
             raise HTTPException(409, "Bu kopya hafifletilemeyecek kadar ağır")
         diller = bilgi["diller"]
         ses = next((i for i, d in enumerate(diller) if d and d in b.dil), None)
         bulundu = ses is not None
+        ek = eslik = None
+        if not bulundu and ek_is:
+            agir = ek_is.result()
+            ses = next((i for i, d in enumerate(agir.get("diller", [])) if d and d in b.dil), None)
+            if agir["sure"] < 30 or ses is None:
+                raise HTTPException(424, "Ses dosyasında istenen dil yok")
+            izler = _ortak_iz(agir["diller"], diller, ses)
+            s = izler and esle(b.ses_url, izler[0], agir, b.url, izler[1], bilgi)
+            if not s:
+                raise HTTPException(422, "İki kopyanın zamanı tutmuyor")
+            ek = (b.ses_url, s["oran"], s["kayma"])
+            eslik = {"oran": s["oran"], "kayma": s["kayma"], "sure": agir["sure"]}
+            bulundu = True
         if ses is None and diller:
             ses = 0
+        bas = b.bas
+        if b.bas_ses and eslik and bas > 0:
+            bas = max(0.0, bas * eslik["oran"] + eslik["kayma"])
         with _kilit:
             for k in [k for k, v in _sahip.items() if v not in _oturumlar]:
                 del _sahip[k]
             if eski := _sahip.pop((acc, b.cihaz), None):
                 _sil(eski)
             calisan = sorted((o for o in _oturumlar.values() if o.calisiyor()), key=lambda o: o.son)
-            while len(calisan) >= AYNI_ANDA and time.time() - calisan[0].son > BIRAKILMIS:
+            dolu = lambda: sum(o.yuk for o in calisan) + YUK[b.boy] > AYNI_ANDA  # noqa: E731
+            while calisan and dolu() and time.time() - calisan[0].son > BIRAKILMIS:
                 calisan.pop(0).kapat()      # parça istenirse kaldığı yerden yeniden başlar
-            if len(calisan) >= AYNI_ANDA:
+            if dolu():
                 raise HTTPException(503, "Sunucu şu an meşgul")
             anahtar = secrets.token_urlsafe(24)
-            o = _oturumlar[anahtar] = Oturum(b.url, bilgi["sure"], ses, b.boy, (bilgi["en"], bilgi["boy"], bilgi["kare"]))
+            o = _oturumlar[anahtar] = Oturum(b.url, bilgi["sure"], ses, b.boy, (bilgi["en"], bilgi["boy"], bilgi["kare"]), ek)
             _sahip[acc, b.cihaz] = anahtar
-        n = min(int(max(0, b.bas - 0.5) // PARCA), o.adet - 1)
+        n = min(int(max(0, bas - 0.5) // PARCA), o.adet - 1)
         if n >= BASTAKI:
             o.iste(n)           # oynatıcı gelene dek hazırlanmaya başlasın
-        return {"yol": f"/api/tv/hafif/{anahtar}/liste.m3u8", "ses": bulundu}
+        return {"yol": f"/api/tv/hafif/{anahtar}/liste.m3u8", "ses": bulundu, "en": bilgi["en"], "bas": round(bas, 2), "esle": eslik}
 
     @r.get("/api/tv/hafif/{anahtar}/liste.m3u8")
     def liste(anahtar: str):
