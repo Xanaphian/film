@@ -376,6 +376,7 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
           turkce: widget.hedef!.turkce,
           kayit: widget.kayit,
           bas: widget.bas,
+          hedef: widget.hedef,
         );
       }
       if (!mounted || _iptal.iptal) return;
@@ -440,6 +441,9 @@ class OynaticiSayfasi extends StatefulWidget {
   /// İndirilmiş dosya oynatılıyorsa indirmenin kimliği (internet gerekmez)
   final String? indirme;
 
+  /// Depodan izleniyorsa ne izlendiği: verilirse çözünürlük seçilebilir
+  final Hedef? hedef;
+
   const OynaticiSayfasi({
     super.key,
     required this.url,
@@ -453,6 +457,7 @@ class OynaticiSayfasi extends StatefulWidget {
     this.bas,
     this.videoAnahtari = '',
     this.indirme,
+    this.hedef,
   });
 
   @override
@@ -499,6 +504,158 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     _ozellik('sub-delay', _kaymalar[k]!.toString());
   }
   Segment? _atlanacak;
+
+  // ------------------------------------------------ çözünürlük (4K / 1080P / 720P / 480P)
+  // Küçük görüntüyü sunucu hazırlar (goruntuHazirla); bu sırada film sürer, hazır olunca
+  // oynatıcı aynı dakikadan öteki adrese geçer.
+
+  /// Son seçim: dizinin sonraki bölümü de onunla açılır
+  static (String, int) _sonBoy = ('', 0);
+  final String _cihaz = 't${DateTime.now().microsecondsSinceEpoch}';
+  int _asilBoy = 0; // dosyanın kendi çözünürlüğü (0: henüz bilinmiyor)
+  int _boy = 0; // 0: dosyanın kendisi oynuyor
+  int _boyBekle = 0;
+  int _boyNo = 0;
+  bool _geciliyor = false;
+  String? _asilSes; // dosyada seçili ses izi
+  SubtitleTrack? _asilAltyazi; // dosyada seçili gömülü altyazı
+
+  static String _boyAdi(int b) => b == 2160 ? '4K' : '${b}P';
+
+  void _eniGeldi(int? en) {
+    if (_asilBoy != 0 || _boy != 0 || _geciliyor || en == null || en <= 0 || !mounted) return;
+    setState(() => _asilBoy = en > 2000 ? 2160 : en > 1300 ? 1080 : en > 900 ? 720 : 480);
+    final (ad, b) = _sonBoy;
+    if (widget.hedef?.bolum != null && ad == widget.hedef!.baslik && b > 0 && b < _asilBoy) _boySec(b);
+  }
+
+  Future<void> _boySec(int b) async {
+    final no = ++_boyNo;
+    final bekleyen = _boyBekle != 0;
+    final asil = b >= _asilBoy;
+    _sonBoy = (widget.hedef!.baslik, asil ? 0 : b);
+    setState(() => _boyBekle = 0);
+    if (asil) {
+      if (_boy != 0) return _asilaDon();
+      if (bekleyen) unawaited(goruntuKapat(_cihaz));
+      return;
+    }
+    if (b == _boy && !bekleyen) return;
+    if (_boy == 0) _asilSes = _p.state.track.audio.id;
+    setState(() => _boyBekle = b);
+    bildir(context, '${_boyAdi(b)} hazırlanıyor, film sürüyor…');
+    try {
+      final ses = int.tryParse(_asilSes ?? '');
+      final adres = await goruntuHazirla(
+        url: widget.url,
+        hash: widget.kayit?.hash ?? '',
+        hedef: widget.hedef!,
+        boy: b,
+        diller: sesKodlari(widget.turkce ? 'tr' : _sesDili ?? ''),
+        sesNo: ses != null && ses > 0 ? ses - 1 : null,
+        konum: _p.state.position.inMilliseconds / 1000,
+        cihaz: _cihaz,
+        surer: () => mounted && _boyNo == no,
+      );
+      if (adres == null || !mounted || _boyNo != no) return;
+      setState(() => _boyBekle = 0);
+      if (!await _adresDegis(adres, b) && mounted && _boyNo == no) {
+        bildir(context, 'Küçük görüntü açılamadı', hata: true);
+        await _asilaDon();
+      }
+    } catch (e) {
+      if (!mounted || _boyNo != no) return;
+      setState(() => _boyBekle = 0);
+      bildir(context, '$e', hata: true);
+    }
+  }
+
+  Future<void> _asilaDon() async {
+    unawaited(goruntuKapat(_cihaz));
+    await _adresDegis(widget.url, 0);
+  }
+
+  int _gecisNo = 0;
+  Duration? _gecisYeri; // geçiş sürerken gidilecek dakika
+  /// Aynı film başka adresten, aynı dakikadan. Dönen: açıldı mı
+  Future<bool> _adresDegis(String adres, int boy) async {
+    final yer = _gecisYeri ?? _p.state.position;
+    final oynuyor = _geciliyor || _p.state.playing;
+    if (_boy == 0 && boy != 0 && !_geciliyor) {
+      _asilAltyazi = _seciliHarici == null && _p.state.track.subtitle.id != 'no' ? _p.state.track.subtitle : null;
+    }
+    final altyaziVardi = _asilAltyazi != null;
+    setState(() {
+      _geciliyor = true;
+      _gecisYeri = yer;
+      _boy = boy;
+    });
+    final no = ++_gecisNo;
+    var acildi = false;
+    try {
+      // öteki dosyanın iz numaraları başka
+      await _p.setAudioTrack(AudioTrack.auto());
+      await _p.setSubtitleTrack(SubtitleTrack.no());
+      final hazir = _p.stream.duration.firstWhere((d) => d > Duration.zero).timeout(const Duration(seconds: 60));
+      unawaited(hazir.then((_) {}, onError: (_) {}));
+      await _p.open(Media(adres, start: yer), play: oynuyor);
+      await hazir;
+      acildi = true;
+    } catch (_) {}
+    if (!mounted || no != _gecisNo) return true; // bu arada başka adrese geçildi, o sürdürüyor
+    if (acildi) {
+      if (boy == 0) {
+        final s = _p.state.tracks.audio.where((s) => s.id == _asilSes).toList();
+        if (s.isNotEmpty && _asilSes != 'auto') await _p.setAudioTrack(s.first);
+      }
+      final harici = _altyazilar.where((a) => a.$1 == _seciliHarici).toList();
+      if (harici.isNotEmpty) {
+        _hariciAltyazi(harici.first);
+      } else if (altyaziVardi && boy == 0) {
+        await _p.setSubtitleTrack(_asilAltyazi!);
+        _gecikmeAyarla(_gecikme);
+      } else if (altyaziVardi && _altyazilarGeldi) {
+        // videonun içindeki altyazı küçük yayında yok: indirilen Türkçe, o da yoksa çeviri
+        final tr = _altyazilar.where((a) => altyaziDili(a.$1) == 'tur' && !_uymuyor.contains(a.$1)).toList();
+        if (tr.isNotEmpty) {
+          _hariciAltyazi(tr.first);
+        } else {
+          unawaited(_ceviriBaslat());
+        }
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _geciliyor = false;
+        if (acildi) _gecisYeri = null;
+      });
+    }
+    return acildi;
+  }
+
+  void _boyMenusu() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 560),
+      builder: (c) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          const ListTile(title: Text('Görüntü', style: TextStyle(fontWeight: FontWeight.w700))),
+          for (final b in const [2160, 1080, 720, 480])
+            if (b <= _asilBoy)
+              ListTile(
+                leading: Icon((_boy == 0 ? _asilBoy : _boy) == b ? Icons.check : null),
+                title: Text(_boyAdi(b)),
+                subtitle: _boyBekle == b ? const Text('Hazırlanıyor…', style: TextStyle(color: R.silik, fontSize: 12)) : null,
+                onTap: () {
+                  Navigator.pop(c);
+                  _boySec(b);
+                },
+              ),
+        ]),
+      ),
+    );
+  }
 
   /// İki parmakla dışa açınca ekranı doldur (kırparak), içe kapatınca sığdır.
   /// Seçim uygulama açık kaldıkça sonraki videolarda da geçerli.
@@ -580,7 +737,12 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
         if (b != null && b > 0 && b < d.inSeconds - 30) _p.seek(Duration(milliseconds: (b * 1000).round()));
       }
     }));
-    _abonelikler.add(_p.stream.tracks.listen((t) => _altyaziSec(t)));
+    if (widget.hedef != null && widget.sesUrl == null && widget.indirme == null) {
+      _abonelikler.add(_p.stream.width.listen(_eniGeldi));
+    }
+    _abonelikler.add(_p.stream.tracks.listen((t) {
+      if (_boy == 0) _altyaziSec(t);
+    }));
     _abonelikler.add(_p.stream.error.listen((e) {
       if (!mounted || e.isEmpty) return;
       // ses biçimi çözülemedi (ör. Dolby TrueHD): dosyadaki başka ses izine geç
@@ -588,7 +750,14 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       bildir(context, 'Oynatma hatası: $e', hata: true);
     }));
     _abonelikler.add(_p.stream.completed.listen((bitti) {
-      if (!bitti) return;
+      if (!bitti || _geciliyor) return;
+      // küçük yayın yarıda koptu: film bitmedi, kendisinden sürer
+      if (_boy != 0 && _p.state.position < _p.state.duration - const Duration(seconds: 30)) {
+        bildir(context, 'Küçük görüntü koptu, filmin kendisi açılıyor');
+        _boyNo++;
+        _asilaDon();
+        return;
+      }
       _kaydet();
       // bölüm bitti: sayaç iptal edilmediyse sonrakine geç
       final nx = _sonraki;
@@ -1076,6 +1245,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   }
 
   void _gomuluSec(SubtitleTrack s) {
+    if (_boy != 0) _asilAltyazi = null;
     _altyaziKarari = _elleSecildi = true; // sonradan inen altyazı kullanıcının seçimini değiştirmesin
     _p.setSubtitleTrack(s);
     setState(() => _seciliHarici = null);
@@ -1084,7 +1254,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
 
   Future<void> _kaydet() async {
     final k = widget.kayit;
-    if (k == null) return;
+    if (k == null || _geciliyor) return;
     final pos = _p.state.position.inMilliseconds / 1000;
     final dur = _p.state.duration.inMilliseconds / 1000;
     if (dur <= 0 || pos <= 0) return;
@@ -1102,6 +1272,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     _yaziZamani?.cancel();
     _sayac?.cancel();
     _kaydet();
+    if (_boy != 0 || _boyBekle != 0) goruntuKapat(_cihaz);
     // izlenip bitirilen indirme telefonda yer kaplamasın (ayar açıksa)
     if (widget.indirme != null) Indirmeler.i.izlendiyseSil(widget.indirme!);
     // Elle kaydırılan indirilmiş altyazılar ortak hafızaya bildirilir
@@ -1123,7 +1294,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   }
 
   void _altyaziMenusu() {
-    final gomulu = _gomuluTr ?? const <SubtitleTrack>[];
+    // küçük görüntüde dosyanın içindeki altyazılar yok
+    final gomulu = _boy != 0 ? const <SubtitleTrack>[] : _gomuluTr ?? const <SubtitleTrack>[];
     final inen = _altyazilar.where((a) => altyaziDili(a.$1) == 'tur').toList();
     final secili = _p.state.track.subtitle;
     showModalBottomSheet(
@@ -1306,6 +1478,13 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
         child: Text(widget.baslik,
             maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 15)),
       ),
+      if (_asilBoy > 480)
+        TextButton(
+          onPressed: _boyMenusu,
+          style: TextButton.styleFrom(foregroundColor: Colors.white, minimumSize: const Size(48, 48)),
+          child: Text(_boyBekle != 0 ? '${_boyAdi(_boyBekle)}…' : _boyAdi(_boy == 0 ? _asilBoy : _boy),
+              style: const TextStyle(fontWeight: FontWeight.w700)),
+        ),
       if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.audiotrack), onPressed: _sesMenusu),
       if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.subtitles), onPressed: _altyaziMenusu),
     ];

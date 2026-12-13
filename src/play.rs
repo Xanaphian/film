@@ -117,6 +117,8 @@ pub struct PlayOptions {
     pub ses_dili: Option<String>,
     /// Video bu dilde ses taşımıyorsa hemen kapan (`Outcome::yanlis_ses`): başka kopya denenecek
     pub ses_sart: bool,
+    /// Depodan izlenen kopya: verilirse oynatıcıda çözünürlük seçilebilir
+    pub kopya: Option<crate::goruntu::Kopya>,
     /// Birlikte izleme odası (açıksa oynatma odadakilerle eşitlenir)
     pub oda: Option<Arc<Oda>>,
     /// Ayrı ses akışı (YouTube) ve canlı yayın mı: odaya bildirilir
@@ -248,7 +250,8 @@ fn watch_bir(
     cancel: Arc<AtomicBool>,
     emit: &impl Fn(Event),
 ) -> Result<Outcome, String> {
-    let opts = PlayOptions { ses_dili: target.ses_dili.clone().filter(|_| !target.turkish), ..opts };
+    let kopya = crate::goruntu::Kopya { hash: source.hash.clone(), target: target.clone() };
+    let opts = PlayOptions { ses_dili: target.ses_dili.clone().filter(|_| !target.turkish), kopya: Some(kopya), ..opts };
     emit(Event::Status("TorBox'a ekleniyor…".into()));
     let id = tb.add_magnet(&source.magnet(), &source.hash)?;
 
@@ -499,6 +502,12 @@ fn run_player(
     let mut gorunum: Option<(f64, f64)> = None;
     let (mut ses_bakildi, mut yanlis_ses) = (false, false);
     let mut ai_istendi = false;
+    // odada herkes aynı adresi oynatır: çözünürlük orada değiştirilmez
+    let mut goruntu = opts
+        .kopya
+        .clone()
+        .filter(|_| opts.oda.is_none() && !crate::backend::token().is_empty())
+        .map(|k| crate::goruntu::Goruntu::yeni(url, k));
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = run.child.kill();
@@ -534,6 +543,9 @@ fn run_player(
                 }
             }
             ses_bakildi |= acildi;
+            if let Some(g) = goruntu.as_mut().filter(|_| ses_bakildi) {
+                g.adim(ipc, pos, dur);
+            }
             if let Some(g) = gelen.take_if(|_| acildi) {
                 let bas = pos.or(opts.start).unwrap_or(0.0);
                 note = g.note;
@@ -642,7 +654,7 @@ fn run_player(
                             gorunum = Some((sc, sp));
                         }
                     }
-                    if let Some(p) = v[3] {
+                    if let Some(p) = v[3].filter(|p| goruntu.as_mut().is_none_or(|g| g.konum_gecerli(*p))) {
                         pos = Some(p);
                     }
                     if let Some(d) = v[4] {
@@ -656,6 +668,9 @@ fn run_player(
         }
         tick = tick.wrapping_add(1);
         std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Some(g) = &mut goruntu {
+        g.kapat();
     }
     esitleme_dur.store(true, Ordering::Relaxed);
     oda_dur.store(true, Ordering::Relaxed);
@@ -991,6 +1006,14 @@ fn start_ai_translation(backend: String, ipc: String, subs: Vec<std::path::PathB
                 }
             }
             let mut t = track.lock().unwrap();
+            // çözünürlük değişince izler yeniden numaralanır: eski numara başka altyazının olabilir
+            if let Some(eski) = *t {
+                let ad = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let izler = harici_izler(&ipc);
+                if !izler.iter().any(|(i, a)| *i == eski && *a == ad) {
+                    *t = iz_bul(&izler, &out);
+                }
+            }
             match *t {
                 None => {
                     cmd(serde_json::json!(["sub-add", path, "select", "Türkçe (AI)", "tr"]));
@@ -1358,5 +1381,72 @@ mod ai_tests {
         std::thread::sleep(std::time::Duration::from_secs(3));
         let tracks = crate::player::query(&ipc, &["track-list/count"]).unwrap();
         assert!(tracks[0].unwrap() >= 4.0, "{tracks:?}");
+    }
+}
+
+#[cfg(test)]
+mod goruntu_testleri {
+    use super::*;
+
+    /// Elle çalıştırılır (mpv ve sunucu gerekir). TORBANK_TEST_KOPYA: {"url","hash","target"} dosyası,
+    /// TORBANK_TEST_SUB: "….tur.srt", TORBANK_TEST_BACKEND: sunucu adresi.
+    #[test]
+    #[ignore]
+    fn cozunurluk_degisir() {
+        let al = |k: &str| std::env::var(k).unwrap();
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(al("TORBANK_TEST_KOPYA")).unwrap()).unwrap();
+        let cfg = Config { backend_url: al("TORBANK_TEST_BACKEND"), ..Default::default() };
+        crate::backend::set_base(&cfg);
+        let kopya = crate::goruntu::Kopya { hash: j["hash"].as_str().unwrap().into(), target: serde_json::from_value(j["target"].clone()).unwrap() };
+        let sub = std::path::PathBuf::from(al("TORBANK_TEST_SUB"));
+        let (gonder, gelen) = std::sync::mpsc::channel();
+        gonder.send(GecAltyazi { hint: Default::default(), subs: vec![sub], note: "x".into() }).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let emit = move |e| {
+            if let Event::Progress(p, d) = &e {
+                println!("ilerleme {p:.1}/{d:.1}");
+            }
+            let Event::Playing { ipc: Some(ipc), .. } = e else { return };
+            let c = c2.clone();
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                let oku = |ne: &str| {
+                    let v = crate::player::query_values(&ipc, &["time-pos", "width", "current-tracks/audio/lang", "current-tracks/audio/codec", "current-tracks/sub/title", "pause", "user-data/torbank/boy", "idle-active"]).unwrap_or_default();
+                    println!("{:5.1} {ne}: {}", t0.elapsed().as_secs_f64(), v.iter().map(|x| x.as_ref().map(|x| x.to_string()).unwrap_or("-".into())).collect::<Vec<_>>().join(" "));
+                    v
+                };
+                let en = || crate::player::query(&ipc, &["width", "time-pos"]).map(|v| (v[0].unwrap_or(0.0) as i64, v[1].unwrap_or(0.0))).unwrap_or_default();
+                let bekle = |w: i64, sn: u64| {
+                    let t = Instant::now();
+                    while (en().0 != w || en().1 < 60.0) && t.elapsed().as_secs() < sn {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    std::thread::sleep(Duration::from_secs(3));
+                };
+                let sec = |b: u32| crate::player::command(&ipc, serde_json::json!(["set_property", "user-data/torbank/boy_sec", b]));
+                bekle(3840, 60);
+                oku("asil");
+                sec(720);
+                std::thread::sleep(Duration::from_secs(2));
+                oku("istendi");
+                bekle(1280, 90);
+                oku("720");
+                crate::player::command(&ipc, serde_json::json!(["seek", 600, "relative+exact"]));
+                std::thread::sleep(Duration::from_secs(12));
+                oku("600 ileri");
+                crate::player::command(&ipc, serde_json::json!(["set_property", "pause", true]));
+                sec(2160);
+                bekle(3840, 60);
+                oku("asila dondu, duraklamis");
+                crate::player::command(&ipc, serde_json::json!(["set_property", "pause", false]));
+                std::thread::sleep(Duration::from_secs(3));
+                oku("suruyor");
+                c.store(true, Ordering::Relaxed);
+            });
+        };
+        let opts = PlayOptions { ses_dili: Some("tr".into()), start: Some(3600.0), kopya: Some(kopya), ..Default::default() };
+        let o = run_player(&cfg, j["url"].as_str().unwrap(), "Deneme", &[], opts, cancel, &emit, String::new(), None, vec!["--mute=yes".into()], false, Some(gelen)).unwrap();
+        println!("son konum {:?}", o.position);
     }
 }

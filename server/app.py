@@ -1175,6 +1175,7 @@ from fastapi.exceptions import RequestValidationError  # noqa: E402
 # YouTube araması ve oynatması (yt-dlp sunucuda; uygulama yt-dlp çalıştırmaz)
 from youtube import make_router as youtube_router  # noqa: E402
 import aktar  # noqa: E402
+import goruntu
 import hafif  # noqa: E402
 import esitle  # noqa: E402
 import indir  # noqa: E402
@@ -1218,6 +1219,7 @@ def _cekirdek_sor(yol: str, govde: dict):
 
 
 app.include_router(yerli.make_router(current_account, _cekirdek_sor))
+app.include_router(goruntu.make_router(current_account, _cekirdek_sor))
 app.include_router(izleme.make_router(current_account, own_profile, db, _cekirdek_sor))
 
 

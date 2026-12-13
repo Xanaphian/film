@@ -513,6 +513,50 @@ Future<List<GecmisKaydi>> gecmis() async {
   return (v as List).map((e) => GecmisKaydi.oku(e as Map<String, dynamic>)).toList();
 }
 
+/// Oynayan filmin küçük görüntüsünü sunucuya hazırlatır, hazır olunca yayının adresini döner.
+/// Ses izlenen kopyadan alınır (dublaj yalnız 4K kopyada olsa da), zaman çizgisi aynıdır.
+/// `surer` false dönünce beklemeyi bırakır (null).
+Future<String?> goruntuHazirla({
+  required String url,
+  required String hash,
+  required Hedef hedef,
+  required int boy,
+  required List<String> diller,
+  required int? sesNo,
+  required double konum,
+  required String cihaz,
+  required bool Function() surer,
+}) async {
+  final v = await _api.post('/api/goruntu', {
+    'url': url,
+    'hash': hash,
+    'target': hedef.json,
+    'boy': boy,
+    'dil': diller.take(8).toList(),
+    'ses_no': sesNo,
+    'bas': konum,
+    'cihaz': cihaz,
+  });
+  final kimlik = v is Map ? v['is'] : null;
+  if (kimlik is! String) throw ApiHata('Sunucu yanıtı okunamadı');
+  final bas = DateTime.now();
+  while (DateTime.now().difference(bas) < const Duration(minutes: 4)) {
+    if (!surer()) return null;
+    final d = await _api.get('/api/goruntu/$kimlik', sure: const Duration(seconds: 40));
+    if (!surer()) return null;
+    if (d is! Map) break;
+    if (d['durum'] == 'hazir') return Api.mutlak(d['yol'] as String);
+    if (d['durum'] != 'bekle') throw ApiHata((d['neden'] ?? 'Hazırlanamadı') as String);
+  }
+  throw ApiHata('Hazırlanamadı');
+}
+
+Future<void> goruntuKapat(String cihaz) async {
+  try {
+    await _api.post('/api/goruntu/kapat', {'cihaz': cihaz});
+  } catch (_) {}
+}
+
 /// Yazıldıysa true
 Future<bool> gecmiseYaz(GecmisKaydi e) async {
   final pid = _api.oturum.profil;

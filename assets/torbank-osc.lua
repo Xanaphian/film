@@ -11,7 +11,7 @@ local W, H, S = 1280, 720, 1
 local mouse = { x = -1, y = -1, inside = false }
 local last_move = 0
 local buttons = {}
-local menu = nil          -- nil | "sub" | "audio" | "eps"
+local menu = nil          -- nil | "sub" | "audio" | "eps" | "boy"
 -- canlı yayında süre ve sarma yok (yayının kendi saati işe yaramaz sayılar verir)
 local canli = mp.get_opt("torbank-canli") == "1"
 local drag = nil          -- nil | "seek" | "vol"
@@ -520,7 +520,7 @@ local son_konusma = nil    -- altyazıdaki son konuşmanın bittiği an (sn)
 local ep_season, ep_scroll = nil, 0
 local cd = { start = nil, iptal = false, gitti = false }
 
-mp.observe_property("user-data/torbank/bolumler", "string", function(_, v)
+mp.observe_property("user-data/torbank/bolumler", "native", function(_, v)
     if not v or v == "" then return end
     local j = utils.parse_json(v)
     if type(j) == "table" and type(j.list) == "table" and #j.list > 0 then
@@ -636,6 +636,45 @@ local function draw_next(pos, dur, controls_visible)
     rrect(ix, by, iw, bh, bh / 2, WHITE, over_i and 200 or 228)
     text(ix + iw / 2, by + bh / 2, "İptal", 16 * S, WHITE, 0, 5, false)
     return true
+end
+
+-- Çözünürlük seçimi: uygulama verir ({"asil":2160,"simdi":720,"bekle":0}), değişimi de o yapar
+local boy = nil
+mp.observe_property("user-data/torbank/boy", "native", function(_, v)
+    local j = v and v ~= "" and utils.parse_json(v)
+    boy = type(j) == "table" and type(j.asil) == "number" and j.asil > 480 and j or nil
+end)
+
+local function boy_adi(b)
+    return b == 2160 and "4K" or (string.format("%d", b) .. "P")
+end
+
+local function draw_boy_menu(anchor_x, bottom_y)
+    local items = {}
+    for _, b in ipairs({ 2160, 1080, 720, 480 }) do
+        if b <= boy.asil then items[#items + 1] = b end
+    end
+    local pw, ih, head = 230 * S, 42 * S, 46 * S
+    local ph = head + #items * ih + 10 * S
+    local px = math.max(20 * S, math.min(anchor_x - pw / 2, W - pw - 20 * S))
+    local py = bottom_y - ph
+    geo.menu = { x = px, y = py, w = pw, h = ph }
+    rrect(px, py + 3 * S, pw, ph, 14 * S, "000000", 150)
+    rrect(px, py, pw, ph, 14 * S, PANEL, 18)
+    text(px + 20 * S, py + head / 2 + 2 * S, "Görüntü", 17 * S, DIM, 0, 4, true)
+    for i, b in ipairs(items) do
+        local y = py + head + (i - 1) * ih
+        local on = b == boy.simdi
+        local over = button(px + 6 * S, y, pw - 12 * S, ih, function()
+            mp.set_property_native("user-data/torbank/boy_sec", b)
+            menu = nil
+        end)
+        if over then rrect(px + 6 * S, y + 2 * S, pw - 12 * S, ih - 4 * S, 9 * S, WHITE, 225) end
+        if on then icon(I.check, px + 28 * S, y + ih / 2, 18 * S, WHITE, 0) end
+        local ad = boy_adi(b)
+        if b == boy.bekle then ad = ad .. " · hazırlanıyor…" end
+        text(px + 48 * S, y + ih / 2, ad, 18 * S, on and WHITE or "DCDCDC", 0, 4, on)
+    end
 end
 
 local function season_list()
@@ -864,6 +903,20 @@ local function render()
     if sid and sid ~= "no" and sid ~= false then
         rrect(rx - 9 * S, cy + 18 * S, 18 * S, 3 * S, 1.5 * S, WHITE, 0)
     end
+    -- çözünürlük
+    local boy_x = nil
+    if boy then
+        local bekler = boy.bekle and boy.bekle > 0 and boy.bekle ~= boy.simdi
+        local pw, ph = (bekler and 84 or 70) * S, 38 * S
+        local px = rx - hit_w / 2 - 12 * S - pw
+        boy_x = px + pw / 2
+        local over = button(px, cy - ph / 2, pw, ph, function()
+            if menu == "boy" then menu = nil else menu = "boy" end
+        end)
+        rrect(px, cy - ph / 2, pw, ph, ph / 2, WHITE, (over or menu == "boy") and 200 or 228)
+        text(boy_x, cy, boy_adi(bekler and boy.bekle or boy.simdi) .. (bekler and "…" or ""), 16 * S, WHITE, 0, 5, true)
+        rx = px + hit_w / 2 + 2 * S
+    end
     -- dizi: bölüm seçici
     local eps_x = nil
     if eps then
@@ -902,6 +955,8 @@ local function render()
 
     if menu == "eps" and eps and eps_x then
         draw_eps_menu(eps_x, sy - 28 * S)
+    elseif menu == "boy" and boy and boy_x then
+        draw_boy_menu(boy_x, sy - 28 * S)
     elseif menu == "sub" or menu == "audio" then
         draw_menu(menu, menu == "sub" and sub_x or audio_x, sy - 28 * S)
     end
@@ -1040,9 +1095,12 @@ end
 
 mp.register_event("file-loaded", function()
     last_move = now()
-    segments = {}
-    parse_skip_opt()
-    chapter_segments()
+    -- çözünürlük değişti: aynı film, aralıklar geçerli (küçük yayında bölüm adları yok)
+    if not mp.get_property_native("user-data/torbank/yayin") then
+        segments = {}
+        parse_skip_opt()
+        chapter_segments()
+    end
     mp.set_property_native("user-data/torbank/el_kayma", 0)
     prefer_embedded_tr()
 end)

@@ -398,6 +398,27 @@ pub fn cekirdek(yol: &str, girdi: Value) -> Result<Value> {
     Ok(v.get("sonuc").cloned().unwrap_or(Value::Null))
 }
 
+/// Oynayan filmin küçük görüntüsünü hazırlatır (bkz. goruntu.rs); hazır olunca yayının yolunu döner.
+pub fn goruntu(govde: Value, dur: &std::sync::atomic::AtomicBool) -> Result<String> {
+    let v = send(CLIENT.post(url("/api/goruntu")).timeout(Duration::from_secs(30)).json(&govde))?;
+    let is = v.get("is").and_then(Value::as_str).ok_or("Sunucu yanıtı okunamadı")?.to_string();
+    let bas = std::time::Instant::now();
+    while !dur.load(std::sync::atomic::Ordering::Relaxed) && bas.elapsed() < Duration::from_secs(240) {
+        let v = send(CLIENT.get(url(&format!("/api/goruntu/{is}"))).timeout(Duration::from_secs(40)))?;
+        let al = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        match al("durum").as_str() {
+            "bekle" => {}
+            "hazir" => return Ok(al("yol")),
+            _ => return Err(al("neden")),
+        }
+    }
+    Err("Hazırlanamadı".into())
+}
+
+pub fn goruntu_kapat(cihaz: &str) -> Result<()> {
+    send(CLIENT.post(url("/api/goruntu/kapat")).timeout(Duration::from_secs(15)).json(&json!({ "cihaz": cihaz }))).map(|_| ())
+}
+
 /// Kullanıcının oynatıcıda altyazıya elle verdiği ek kaydırmayı bildirir; aynı
 /// video ve altyazıyı açan sonraki herkese bu kayma uygulanmış gelir.
 pub fn altyazi_kayma(video: &str, sub: &str, delay: f64) -> Result<()> {

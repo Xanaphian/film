@@ -7,6 +7,7 @@ mod social;
 mod catalog;
 mod config;
 mod http;
+mod goruntu;
 mod play;
 mod player;
 mod skip;

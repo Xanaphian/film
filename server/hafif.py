@@ -70,10 +70,11 @@ class HafifIn(BaseModel):
 
 
 class Oturum:
-    def __init__(self, url: str, sure: float, ses: int | None, boy: int = 480, boyut: tuple[int, int, str] = (0, 0, ""), ek: tuple[str, float, float] | None = None):
+    def __init__(self, url: str, sure: float, ses: int | None, boy: int = 480, boyut: tuple[int, int, str] = (0, 0, ""), ek: tuple[str, float, float] | None = None, goruntu: tuple[float, float, float] | None = None):
         self.kademe = KADEME[boy]
         self.yuk = YUK[boy]
         self.ek = ek            # ses başka dosyadan: adresi, hız oranı, kayması
+        self.goruntu = goruntu  # zaman çizgisi sesin (ek) dosyasınınki: görüntünün hız oranı, kayması, süresi (goruntu.py)
         self.boyut = boyut      # kaynağın eni, boyu, kare hızı
         self.url, self.sure, self.ses = url, sure, ses     # ses: kaçıncı ses izi (None: sessiz)
         self.adet = math.ceil(sure / PARCA)
@@ -136,23 +137,38 @@ class Oturum:
         return ["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", *AG, *(["-ss", f"{yer:.3f}"] if yer > 0 else []), *HIZLI_AC, "-vn", "-i", url, "-map", f"0:a:{self.ses}",
                 "-af", ",".join([*f, "aresample=async=1:first_pts=0"]), "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"]
 
+    def goruntu_giris(self, n: int) -> tuple[list[str], list[str]]:
+        """Küçük kopyanın görüntüsü asıl kopyanın zamanına oturtulur: (girişi, süzgeçleri)."""
+        oran, kayma, sure = self.goruntu
+        yer = n * PARCA * oran + kayma
+        kare = f"({self.boyut[2]})*{oran:.9f}"
+        if yer > sure - 2:      # küçük kopya daha erken bitiyor: kalan süre siyah
+            return ["-f", "lavfi", "-i", f"color=black:s={self.boyut[0]}x{self.boyut[1]}:r=24"], []
+        f = [f"setpts=(PTS-STARTPTS)/{oran:.9f}", f"fps={kare}"] if oran != 1 else []
+        if yer < 0:             # küçük kopya sonra başlıyor: aradaki süre siyah
+            f.append(f"tpad=start_duration={-yer / oran:.3f}")
+        return [*AG, *(["-ss", f"{yer:.3f}"] if yer > 0 else []), "-i", self.url], [*f, "tpad=stop=-1:stop_mode=clone"]
+
     def komut(self, n: int, bos: tuple[int, int, str] | None = None) -> list[str]:
         en, kalite, hiz, ara, ayar, duzey = self.kademe
+        suzgec: list[str] = []
         if bos:
             giris = ["-t", str(BASTAKI * PARCA), "-f", "lavfi", "-i", f"color=black:s={bos[0]}x{bos[1]}:r={bos[2]}"]
             if self.ses is not None:
                 giris += ["-t", str(BASTAKI * PARCA), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]
         else:
             giris = [*AG, "-ss", str(n * PARCA), "-i", self.url]
+            if self.goruntu:
+                giris, suzgec = self.goruntu_giris(n)
             if self.ek:     # ses ikinci ffmpeg'den (ses_komut) gelir
                 giris += ["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-map", "0:v:0", "-map", "1:a"]
             else:
                 giris += ["-map", "0:v:0", *(["-map", f"0:a:{self.ses}"] if self.ses is not None else [])]
-            giris += ["-sn", "-dn"]
+            giris += ["-sn", "-dn", *(["-t", f"{self.sure - n * PARCA:.3f}"] if self.goruntu else [])]
         ek = "b" if bos else ""
         return [
             "nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-threads", "2", *giris,
-            "-vf", f"scale=w='min({en},iw)':h=-2:flags=bilinear,format=yuv420p",
+            "-vf", "".join(x + "," for x in suzgec) + f"scale=w='min({en},iw)':h=-2:flags=bilinear,format=yuv420p",
             "-c:v", "libx264", "-preset", ayar, "-profile:v", "main", "-level", duzey, "-crf", str(kalite), "-maxrate", hiz, "-bufsize", ara, "-threads", "2",
             "-force_key_frames", f"expr:gte(t,n_forced*{PARCA})", "-sc_threshold", "0",
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "96k",
@@ -220,6 +236,35 @@ def _sil(anahtar: str) -> None:
         shutil.rmtree(o.klasor, ignore_errors=True)
         if o.bayt:
             log.info("tv hafif %.1f MB %.0f sn", o.bayt / 1e6, o.son - o.dogum)
+
+
+def oturum_ac(sahip: tuple[int, str], boy: int, bas: float, kur: Callable[[], Oturum]) -> str:
+    """Yer varsa yayını açar, anahtarını döner. Aynı cihazın eski yayını kapanır."""
+    with _kilit:
+        for k in [k for k, v in _sahip.items() if v not in _oturumlar]:
+            del _sahip[k]
+        if eski := _sahip.pop(sahip, None):
+            _sil(eski)
+        calisan = sorted((o for o in _oturumlar.values() if o.calisiyor()), key=lambda o: o.son)
+        dolu = lambda: sum(o.yuk for o in calisan) + YUK[boy] > AYNI_ANDA  # noqa: E731
+        while calisan and dolu() and time.time() - calisan[0].son > BIRAKILMIS:
+            calisan.pop(0).kapat()      # parça istenirse kaldığı yerden yeniden başlar
+        if dolu():
+            raise HTTPException(503, "Sunucu şu an meşgul")
+        anahtar = secrets.token_urlsafe(24)
+        o = _oturumlar[anahtar] = kur()
+        _sahip[sahip] = anahtar
+    n = min(int(max(0, bas - 0.5) // PARCA), o.adet - 1)
+    if n >= BASTAKI:
+        o.iste(n)           # oynatıcı gelene dek hazırlanmaya başlasın
+    return anahtar
+
+
+def oturum_kapat(sahip: tuple[int, str]) -> None:
+    with _kilit:
+        eski = _sahip.pop(sahip, None)
+    if eski:
+        _sil(eski)
 
 
 def _bekci() -> None:
@@ -307,23 +352,7 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
         bas = b.bas
         if b.bas_ses and eslik and bas > 0:
             bas = max(0.0, bas * eslik["oran"] + eslik["kayma"])
-        with _kilit:
-            for k in [k for k, v in _sahip.items() if v not in _oturumlar]:
-                del _sahip[k]
-            if eski := _sahip.pop((acc, b.cihaz), None):
-                _sil(eski)
-            calisan = sorted((o for o in _oturumlar.values() if o.calisiyor()), key=lambda o: o.son)
-            dolu = lambda: sum(o.yuk for o in calisan) + YUK[b.boy] > AYNI_ANDA  # noqa: E731
-            while calisan and dolu() and time.time() - calisan[0].son > BIRAKILMIS:
-                calisan.pop(0).kapat()      # parça istenirse kaldığı yerden yeniden başlar
-            if dolu():
-                raise HTTPException(503, "Sunucu şu an meşgul")
-            anahtar = secrets.token_urlsafe(24)
-            o = _oturumlar[anahtar] = Oturum(b.url, bilgi["sure"], ses, b.boy, (bilgi["en"], bilgi["boy"], bilgi["kare"]), ek)
-            _sahip[acc, b.cihaz] = anahtar
-        n = min(int(max(0, bas - 0.5) // PARCA), o.adet - 1)
-        if n >= BASTAKI:
-            o.iste(n)           # oynatıcı gelene dek hazırlanmaya başlasın
+        anahtar = oturum_ac((acc, b.cihaz), b.boy, bas, lambda: Oturum(b.url, bilgi["sure"], ses, b.boy, (bilgi["en"], bilgi["boy"], bilgi["kare"]), ek))
         return {"yol": f"/api/tv/hafif/{anahtar}/liste.m3u8", "ses": bulundu, "en": bilgi["en"], "bas": round(bas, 2), "esle": eslik}
 
     @r.get("/api/tv/hafif/{anahtar}/liste.m3u8")
