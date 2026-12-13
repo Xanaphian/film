@@ -4,10 +4,12 @@
 # o zaman APK aynı vX.Y.Z release'ine WatchNaphian-X.Y.Z.apk adıyla eklenir
 # (xanaphian.com'daki "Android için indir" düğmesi bu dosyayı kullanır).
 #
-# İmza: depo ayarlarında şu secret'lar varsa APK onunla imzalanır
-#   ANDROID_KEYSTORE_BASE64  (keystore dosyasının base64 hâli)
-#   ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
-# Yoksa APK hata ayıklama anahtarıyla imzalanır (yine kurulabilir).
+# İmza: depo ayarlarında şu iki secret varsa APK sabit anahtarla imzalanır
+#   ANDROID_KEYSTORE_BASE64    (keystore dosyasının, PKCS12, base64 hâli)
+#   ANDROID_KEYSTORE_PASSWORD
+# Yoksa APK her derlemede değişen hata ayıklama anahtarıyla imzalanır: kurulur ama eskisinin
+# ÜSTÜNE kurulamaz ("Uygulama yüklenmedi"), önce eskisini kaldırmak gerekir. Anahtar
+# değişmemeli; parmak izi IMZA ile denetlenir (gizli değildir, her APK'nın içinde vardır).
 name: mobil
 
 on:
@@ -127,8 +129,7 @@ jobs:
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IMZA: 06561d5e5799e1efda43a7e4cdebe52a3e8ceb6852989a1ce69528f4619064ea
         run: |
           mkdir -p ../apk
           cd build/app/outputs/flutter-apk
@@ -138,16 +139,19 @@ jobs:
           done
           cd ../../../../../apk
           if [ -z "$KS_B64" ]; then
-            echo "::warning title=imza::ANDROID_KEYSTORE_BASE64 secret'ı yok; APK hata ayıklama anahtarıyla imzalı."
+            echo "::warning title=imza::ANDROID_KEYSTORE_BASE64 secret'ı yok; APK hata ayıklama anahtarıyla imzalı, kurulu sürümün üstüne kurulamaz."
           else
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/naphian.jks"
+            echo "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/naphian.p12"
             APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
             for f in *.apk; do
-              "$APKSIGNER" sign --ks "$RUNNER_TEMP/naphian.jks" --ks-pass env:KS_PASS \
-                --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASS "$f"
-              "$APKSIGNER" verify "$f"
+              "$APKSIGNER" sign --ks "$RUNNER_TEMP/naphian.p12" --ks-type PKCS12 --ks-pass env:KS_PASS --ks-key-alias naphian "$f"
+              "$APKSIGNER" verify --print-certs "$f" > imza.txt
+              if ! grep -qi "SHA-256 digest: $IMZA" imza.txt; then
+                echo "::error title=imza::$f beklenen anahtarla imzalanmadı; bu APK kurulu sürümün üstüne kurulamazdı."
+                exit 1
+              fi
             done
-            rm -f "$RUNNER_TEMP/naphian.jks" *.idsig
+            rm -f "$RUNNER_TEMP/naphian.p12" *.idsig imza.txt
           fi
           ls -la
 
