@@ -1709,11 +1709,13 @@ function videoAc(t, taze) {
     iz.bekZaman = setTimeout(function () { if (iz === i0 && iz.acNo === no && iz.bek && v.readyState > 0) { iz.bek.meta = true; baslamaDene(); } }, 20000);
   });
 }
+// Bağlantı kopunca bazı televizyonlar konumu sıfırlıyor, film baştan açılıyordu: son görülen dakika kullanılır
+function suAn() { return v.currentTime > 1 || !(v.error || !v.readyState) || !iz.sonYer || iz.sonYer.s !== iz.s ? v.currentTime || 0 : iz.sonYer.t; }
 // Takılan videoyu kaldığı yerden yeniden açar: ilkinde sunucu yoluna geçer, sonra yollar sırayla denenir
 function kurtar(neden, yer) {
   if (!iz || !iz.s || simdiki !== 'oynat') return;
   var depo = depoMu(iz.s.url), yol = !depo ? 'dogrudan' : iz.hafif ? KADEME_BOY[iz.hafif] + 'p' : iz.aktar ? 'sunucu' : 'dogrudan';
-  var t = yer != null ? yer : iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, tampon = 0;
+  var t = yer != null ? yer : iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : suAn(), tampon = 0;
   try { for (var i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 1) tampon = Math.max(0, v.buffered.end(i) - v.currentTime); } catch (e) {}
   olcumYolla('donma ' + neden + ' yol=' + yol + ' n=' + bekci.acilis + ' sn=' + Math.round(t) + ' hazir=' + v.readyState + ' ag=' + v.networkState + ' tampon=' + Math.round(tampon));
   bekci.acilis++; bekci.sonAc = Date.now(); bekci.yer = -1; bekci.n = 0;
@@ -1757,7 +1759,7 @@ function kaliteDegis() {
   kaliteDegis.saat = setTimeout(function () { if (iz === i0 && iz.s && iz.bek && simdiki === 'oynat') kaliteUygula(); }, 900);
 }
 function kaliteUygula() {
-  var t = iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : sarma ? sarma.t : v.currentTime || 0;
+  var t = iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : sarma ? sarma.t : suAn();
   sarmaBirak();
   bekci.yer = -1;
   // küçük kopyaya geçilmişti: asıl kopyaya dönülür (1080P istenip eldeki 720p ise de oradan yeniden aranır)
@@ -1855,6 +1857,7 @@ v.addEventListener('waiting', function () { if (simdiki === 'oynat') bildir('Yü
 var bekci = { yer: -1, an: 0, n: 0, ilk: 0, sayildi: false };
 setInterval(function () {
   var simdi = Date.now();
+  if (iz && iz.s && simdiki === 'oynat' && v.currentTime > 1 && !v.error && !iz.varis && iz.bek && iz.bek.bas) iz.sonYer = { s: iz.s, t: v.currentTime };
   // dosyanın başı bile gelmedi
   if (iz && iz.s && simdiki === 'oynat' && iz.acAn && !v.readyState && !v.error && simdi - iz.acAn > (!depoMu(iz.s.url) || iz.hafif ? 40000 : iz.aktar ? 25000 : 15000)) {
     if (bekci.s !== iz.s) { bekci.s = iz.s; bekci.acilis = 0; }
@@ -1906,7 +1909,7 @@ v.addEventListener('error', function () {
   if (iz.hafif && !iz.hafifOynadi && v.error && v.error.code !== 2) {
     kademeYaz(0); iz.hafifOlmaz = true;
     olcumYolla('hafif acilmadi kod=' + v.error.code);
-    return videoAc(iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : v.currentTime || 0, false);
+    return videoAc(iz.varis ? iz.varis.t : !iz.basa && iz.o.baslangic > 5 ? iz.o.baslangic - 5 : suAn(), false);
   }
   // oynamış bir kopya ya da ağ hatası: televizyon açamıyor değil, bağlantı kopmuştur
   if ((iz.oynadi === iz.s || (v.error && v.error.code === 2)) && (bekci.s !== iz.s || bekci.acilis < 8)) {
