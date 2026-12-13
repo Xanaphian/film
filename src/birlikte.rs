@@ -611,7 +611,7 @@ impl Altyazi {
             crate::player::command(&o.ipc, json!(["script-message", "torbank-autosync", "sunucu", yol]));
             self.dosya = Some(p);
         } else if let Some(id) = iz_no(&o.ipc, &p) {
-            crate::player::command(&o.ipc, json!(["sub-reload", id]));
+            crate::player::altyazi_yenile(&o.ipc, id);
         }
     }
 }

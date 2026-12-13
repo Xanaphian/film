@@ -891,7 +891,7 @@ fn start_sub_sync(
                 drop(kilit);
                 for (id, p) in [(id, path), (ceviri_id.filter(|_| cevrildi), &ceviri)] {
                     if let Some(id) = id {
-                        cmd(serde_json::json!(["sub-reload", id]));
+                        crate::player::altyazi_yenile(&ipc, id);
                         cmd(serde_json::json!(["script-message", "torbank-autosync", "sunucu", p.display().to_string()]));
                     }
                 }
@@ -1317,6 +1317,80 @@ mod gec_altyazi_tests {
         assert!(izler.as_array().unwrap().iter().any(|t| t["external"] == true));
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(is.join().unwrap().unwrap().note, "1 altyazı eklendi");
+    }
+}
+
+#[cfg(test)]
+mod altyazi_yenileme_testleri {
+    use super::*;
+
+    /// Elle çalıştırılır (mpv gerekir). TORBANK_TEST_VIDEO: herhangi bir video.
+    /// Altyazılar eşitlenip yenilenirken açık/kapalı oluşu ve seçili olanı değişmez.
+    #[test]
+    #[ignore]
+    fn yenilenen_altyazi_acilmaz() {
+        let video = std::env::var("TORBANK_TEST_VIDEO").expect("TORBANK_TEST_VIDEO");
+        let klasor = std::env::temp_dir().join("torbank-yenile-test");
+        std::fs::create_dir_all(&klasor).unwrap();
+        let dosya = |ad: &str| {
+            let p = klasor.join(ad);
+            std::fs::write(&p, "1\n00:00:00,000 --> 00:10:00,000\nDeneme\n").unwrap();
+            p
+        };
+        let subs = vec![dosya("f.tur.0.srt"), dosya("f.tur.1.srt"), dosya("f.eng.0.srt")];
+        let (ipc_gonder, ipc_al) = std::sync::mpsc::channel();
+        let ipc_gonder = std::sync::Mutex::new(ipc_gonder);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dur = cancel.clone();
+        let is = std::thread::spawn(move || {
+            let emit = |e| {
+                if let Event::Playing { ipc, .. } = e {
+                    ipc_gonder.lock().unwrap().send(ipc.unwrap()).unwrap();
+                }
+            };
+            let opts = PlayOptions { ses_dili: Some("tr".into()), ..PlayOptions::default() };
+            let extra = vec!["--mute=yes".to_string(), "--sub-auto=no".to_string()];
+            run_player(&Config::default(), &video, "Deneme", &[], opts, dur, &emit, String::new(), None, extra, false, None)
+        });
+        let ipc = ipc_al.recv_timeout(Duration::from_secs(10)).unwrap();
+        let uyu = || std::thread::sleep(Duration::from_millis(700));
+        std::thread::sleep(Duration::from_secs(3));
+        for (p, ad) in subs.iter().zip(["Türkçe", "Türkçe 2", "İngilizce"]) {
+            crate::player::command(&ipc, serde_json::json!(["sub-add", p.display().to_string(), "auto", ad, "tr"]));
+            uyu();
+        }
+        let secili = || {
+            let v = crate::player::query_values(&ipc, &["current-tracks/sub/external-filename"]).unwrap().remove(0);
+            v.and_then(|x| x.as_str().map(|x| std::path::Path::new(x).file_name().unwrap().to_string_lossy().to_string()))
+        };
+        let yenile = || {
+            let izler = harici_izler(&ipc);
+            for p in &subs {
+                crate::player::altyazi_yenile(&ipc, iz_bul(&izler, p).expect("iz yok"));
+            }
+            uyu();
+            assert_eq!(harici_izler(&ipc).len(), 3);
+        };
+        assert_eq!(secili(), None);
+        yenile();
+        yenile();
+        assert_eq!(secili(), None, "kapalı altyazı açıldı");
+        let id = iz_bul(&harici_izler(&ipc), &subs[0]).unwrap();
+        crate::player::command(&ipc, serde_json::json!(["set_property", "sid", id]));
+        uyu();
+        yenile();
+        yenile();
+        assert_eq!(secili().as_deref(), Some("f.tur.0.srt"), "seçili altyazı değişti");
+        crate::player::command(&ipc, serde_json::json!(["set_property", "sid", "no"]));
+        uyu();
+        // eski yol: mpv'nin yenilemesi kapalı altyazıyı açıyor
+        let id = iz_bul(&harici_izler(&ipc), &subs[2]).unwrap();
+        crate::player::command(&ipc, serde_json::json!(["sub-reload", id]));
+        uyu();
+        assert_eq!(secili().as_deref(), Some("f.eng.0.srt"));
+        cancel.store(true, Ordering::Relaxed);
+        is.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&klasor);
     }
 }
 

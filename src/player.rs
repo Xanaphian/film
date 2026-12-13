@@ -622,6 +622,22 @@ pub fn command(ipc: &str, cmd: serde_json::Value) -> bool {
     s.write_all(cmd_line(cmd).as_bytes()).is_ok() && s.flush().is_ok()
 }
 
+/// Dosyası değişen harici altyazıyı yeniler. mpv'nin `sub-reload`'u yenilediği altyazıyı hep
+/// açıyor: altyazı kapalıyken (dublaj) açılmasın, başka altyazı açıkken yerine geçmesin diye
+/// seçili olmayan iz çıkarılıp açılmadan yeniden eklenir.
+pub fn altyazi_yenile(ipc: &str, id: i64) {
+    use serde_json::{json, Value};
+    let izler = query_values(ipc, &["track-list"]).and_then(|mut v| v.remove(0)).unwrap_or_default();
+    let Some(t) = izler.as_array().into_iter().flatten().find(|t| t["type"] == "sub" && t["id"] == id) else { return };
+    if t["selected"] == true {
+        command(ipc, json!(["sub-reload", id]));
+    } else if let Some(dosya) = t["external-filename"].as_str() {
+        let yazi = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or("");
+        command(ipc, json!(["sub-remove", id]));
+        command(ipc, json!(["sub-add", dosya, "auto", yazi("title"), yazi("lang")]));
+    }
+}
+
 #[cfg(test)]
 mod ses_testleri {
     #[test]
