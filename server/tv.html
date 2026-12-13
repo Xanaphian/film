@@ -1741,6 +1741,11 @@ function videoAc(t, taze) {
 }
 // Bağlantı kopunca bazı televizyonlar konumu sıfırlıyor, film baştan açılıyordu: son görülen dakika kullanılır
 function suAn() { return v.currentTime > 1 || !(v.error || !v.readyState) || !iz.sonYer || iz.sonYer.s !== iz.s ? v.currentTime || 0 : iz.sonYer.t; }
+// Yayın yarıda kesilince televizyon "film bitti" deyip konumu sona alabiliyor: film izlenmiş sayılıyor, kaldığı yer siliniyordu
+function sonaAtladi() {
+  var y = iz.sonYer;
+  return !!(y && y.s === iz.s && v.duration - v.currentTime < 5 && v.currentTime - y.t > 60 && Date.now() - (iz.sarAn || 0) > 20000);
+}
 // Takılan videoyu kaldığı yerden yeniden açar: ilkinde sunucu yoluna geçer, sonra yollar sırayla denenir
 function kurtar(neden, yer) {
   if (!iz || !iz.s || simdiki !== 'oynat') return;
@@ -1887,7 +1892,7 @@ v.addEventListener('waiting', function () { if (simdiki === 'oynat') bildir('Yü
 var bekci = { yer: -1, an: 0, n: 0, ilk: 0, sayildi: false };
 setInterval(function () {
   var simdi = Date.now();
-  if (iz && iz.s && simdiki === 'oynat' && v.currentTime > 1 && !v.error && !iz.varis && iz.bek && iz.bek.bas) iz.sonYer = { s: iz.s, t: v.currentTime };
+  if (iz && iz.s && simdiki === 'oynat' && v.currentTime > 1 && !v.error && !iz.varis && iz.bek && iz.bek.bas && !v.ended && !sonaAtladi()) iz.sonYer = { s: iz.s, t: v.currentTime };
   // dosyanın başı bile gelmedi
   if (iz && iz.s && simdiki === 'oynat' && iz.acAn && !v.readyState && !v.error && simdi - iz.acAn > (!depoMu(iz.s.url) || iz.hafif ? 40000 : iz.aktar ? 25000 : 15000)) {
     if (bekci.s !== iz.s) { bekci.s = iz.s; bekci.acilis = 0; }
@@ -1968,6 +1973,14 @@ setInterval(function () {
 }, 1000);
 function videoBitti() {
   if (!iz || !iz.s || iz.bitti) return;
+  var y = iz.sonYer;
+  if (y && y.s === iz.s && v.duration - y.t > 60 && Date.now() - (iz.sarAn || 0) > 20000) {
+    // aynı yerde üçüncü kez kesildiyse dosya orada bitiyordur; yine de izlenmiş sayılmaz
+    iz.erken = iz.erken && Math.abs(iz.erken.t - y.t) < 30 ? { t: y.t, n: iz.erken.n + 1 } : { t: y.t, n: 1 };
+    if (iz.erken.n < 3) return kurtar('erken bitti', y.t);
+    oynaticiKapat();
+    return bildir('Bu kopya yarıda kesiliyor, başka bir kopya dene', 9000);
+  }
   iz.bitti = true;
   kaydet(true);
   if (iz.sonrakiBolum) sonrakiKutu(8); else if (simdiki === 'oynat') oynaticiKapat();
@@ -1977,7 +1990,7 @@ document.addEventListener('visibilitychange', function () { if (document.hidden)
 window.addEventListener('pagehide', function () { gomOku(); kaydet(true); });
 
 function kaydet(hemen) {
-  if (!iz || !iz.s || iz.varis) return;
+  if (!iz || !iz.s || iz.varis || (!iz.gom && !iz.bitti && sonaAtladi())) return;
   var konum = iz.gom ? iz.gom.t : v.currentTime, sure = iz.gom ? iz.gom.d : v.duration;
   if (!sure || !isFinite(sure)) return;
   // jeneriğe gelindiyse bölüm bitmiştir: listede sıradaki bölüm görünür
@@ -2126,7 +2139,7 @@ function sarGit(t, n) {
 function sarUygula() {
   var h = sarma;
   if (!h || simdiki !== 'oynat' || !iz || !iz.s) { sarma = null; return; }
-  h.n++; h.son = Date.now(); h.c0 = v.currentTime;
+  h.n++; h.son = iz.sarAn = Date.now(); h.c0 = v.currentTime;
   var surdur = h.n === 3 && !v.paused;   // bazı televizyonlar yalnız durmuşken sarıyor
   if (surdur) v.pause();
   try { v.currentTime = h.iste; } catch (e) {}
