@@ -1621,3 +1621,55 @@ mod goruntu_testleri {
         println!("son konum {:?}", o.position);
     }
 }
+
+#[cfg(test)]
+mod dublaj_testleri {
+    use super::*;
+
+    /// Elle çalıştırılır: cargo test --features deneme -- --ignored dublaj_iyi (giriş yapılmış test
+    /// sürümü gerekir). TORBANK_TEST_MPV: mpv yolu, TORBANK_TEST_IMDB / TORBANK_TEST_AD: film.
+    #[test]
+    #[ignore]
+    fn dublaj_iyi_goruntuyle_acilir() {
+        let al = |k: &str| std::env::var(k).unwrap();
+        let cfg = Config { player: al("TORBANK_TEST_MPV"), embed_player: false, max_quality: 0, ..Config::load() };
+        crate::backend::set_base(&cfg);
+        let tb = TorBox::new(cfg.effective_key());
+        let target = Target {
+            title: al("TORBANK_TEST_AD"),
+            imdb: Some(al("TORBANK_TEST_IMDB")),
+            season: None,
+            episode: None,
+            kitsu: None,
+            turkish: false,
+            ses_dili: Some("tr".into()),
+        };
+        let hepsi = crate::hazirlik::kaynaklar(&tb, &target).0;
+        let s = crate::sources::best(&crate::sources::dublajli(&hepsi, true), |s| cfg.quality_ok(&s.tags), true).unwrap().clone();
+        println!("dublajlı kopya: {} {:?}", s.title.lines().next().unwrap_or_default(), s.tags);
+        println!("görüntü kopyası: {:?}", crate::hazirlik::goruntu_kopyasi(&hepsi, &s, |s| cfg.quality_ok(&s.tags)).map(|g| (g.title, g.tags)));
+        let t0 = Instant::now();
+        crate::hazirlik::birlesik_hazirla(&tb, &cfg, &target, &s, &hepsi);
+        println!("ölçüm {:.1} sn", t0.elapsed().as_secs_f64());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let t0 = Instant::now();
+        let emit = move |e| {
+            if let Event::Status(s) = &e {
+                println!("{:5.1} {s}", t0.elapsed().as_secs_f64());
+            }
+            let Event::Playing { ipc: Some(ipc), .. } = e else { return };
+            let c = c2.clone();
+            std::thread::spawn(move || {
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let v = crate::player::query_values(&ipc, &["time-pos", "width", "current-tracks/audio/lang", "current-tracks/audio/external", "audio-delay", "avsync", "sid", "frame-drop-count"]).unwrap_or_default();
+                    println!("{:5.1} {}", t0.elapsed().as_secs_f64(), v.iter().map(|x| x.as_ref().map(|x| x.to_string()).unwrap_or("-".into())).collect::<Vec<_>>().join(" "));
+                }
+                c.store(true, Ordering::Relaxed);
+            });
+        };
+        let opts = PlayOptions { start: Some(1800.0), ses_dili: Some("tr".into()), ..Default::default() };
+        let _ = watch(&tb, &cfg, &target, &s, opts, cancel, emit);
+    }
+}
