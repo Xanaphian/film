@@ -7,6 +7,8 @@
 # İmza: depo ayarlarında şu iki secret varsa APK sabit anahtarla imzalanır
 #   ANDROID_KEYSTORE_BASE64    (keystore dosyasının, PKCS12, base64 hâli)
 #   ANDROID_KEYSTORE_PASSWORD
+# base64 dosyası elle seçilmez, panoya bütünüyle alınır (PowerShell):
+#   Get-Content keystore-base64.txt -Raw | Set-Clipboard
 # Yoksa APK her derlemede değişen hata ayıklama anahtarıyla imzalanır: kurulur ama eskisinin
 # ÜSTÜNE kurulamaz ("Uygulama yüklenmedi"), önce eskisini kaldırmak gerekir. Anahtar
 # değişmemeli; parmak izi IMZA ile denetlenir (gizli değildir, her APK'nın içinde vardır).
@@ -37,6 +39,25 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+
+      # Derlemeden önce, saniyeler içinde: hangi secret yanlış yapıştırılmış
+      # (değerler yazılmaz, yalnız uzunlukları)
+      - name: İmza anahtarı
+        working-directory: .
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$KS_B64" ] || exit 0
+          hata() { echo "::error title=imza::$1"; exit 1; }
+          KS_B64=$(printf %s "$KS_B64" | tr -d '[:space:]'); P=$(printf %s "$KS_PASS" | tr -d '[:space:]'); export P
+          [ -n "$P" ] || hata "ANDROID_KEYSTORE_PASSWORD secret'ı yok ya da boş."
+          F="$RUNNER_TEMP/denetim.p12"
+          printf %s "$KS_B64" | base64 -d > "$F" 2>/dev/null && openssl asn1parse -inform DER -in "$F" -noout 2>/dev/null \
+            || hata "ANDROID_KEYSTORE_BASE64 yanlış: ${#KS_B64} karakter yapıştırılmış, keystore-base64.txt 5764 karakter. ANDROID_KEYSTORE_PASSWORD ${#P} karakter, sifre.txt 48 karakter."
+          openssl pkcs12 -in "$F" -passin env:P -nokeys -out /dev/null 2>/dev/null \
+            || hata "ANDROID_KEYSTORE_PASSWORD yanlış: ${#P} karakter yapıştırılmış, sifre.txt 48 karakter."
+          rm -f "$F"
 
       # Hangi sürüm için derleniyor: release.yml verdiyse o. main'e elle push'ta ise
       # Cargo.toml'daki sürümün release'i var ama APK'sı eksikse (ör. derleme ağ
@@ -141,16 +162,9 @@ jobs:
           if [ -z "$KS_B64" ]; then
             echo "::warning title=imza::ANDROID_KEYSTORE_BASE64 secret'ı yok; APK hata ayıklama anahtarıyla imzalı, kurulu sürümün üstüne kurulamaz."
           else
-            # Hangi secret yanlış yapıştırılmış: değerler yazılmadan söylenir
             hata() { echo "::error title=imza::$1"; exit 1; }
-            [ -n "$KS_PASS" ] || hata "ANDROID_KEYSTORE_PASSWORD secret'ı yok ya da boş."
             KS_PASS=$(printf %s "$KS_PASS" | tr -d '[:space:]'); export KS_PASS
-            printf %s "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/naphian.p12" 2>/dev/null \
-              || hata "ANDROID_KEYSTORE_BASE64 bozuk: keystore-base64.txt dosyasının tamamı yapıştırılmalı."
-            openssl asn1parse -inform DER -in "$RUNNER_TEMP/naphian.p12" -noout 2>/dev/null \
-              || hata "ANDROID_KEYSTORE_BASE64 bir anahtar dosyası değil (eksik ya da başka bir metin yapıştırılmış)."
-            openssl pkcs12 -in "$RUNNER_TEMP/naphian.p12" -passin env:KS_PASS -nokeys -out /dev/null 2>/dev/null \
-              || hata "ANDROID_KEYSTORE_PASSWORD yanlış: sifre.txt dosyasının içi yapıştırılmalı."
+            printf %s "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/naphian.p12"
             APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
             for f in *.apk; do
               "$APKSIGNER" sign --ks "$RUNNER_TEMP/naphian.p12" --ks-type PKCS12 --ks-pass env:KS_PASS --ks-key-alias naphian "$f" 2> imza-hata.txt \
