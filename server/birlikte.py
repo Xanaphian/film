@@ -10,8 +10,10 @@ Birinin videosu yüklenirken takılırsa ("takildi") ortak zaman durur, o "hazir
 (en çok BEKLET saniye) herkeste kaldığı yerden sürer.
 Odalar yalnız bellektedir; sunucu yeniden başlarsa kapanır.
 
-Video tarayıcının açamadığı biçimdeyse (AC3/DTS ses, HEVC görüntü) misafire ffmpeg
-ile parça parça çevrilerek akıtılır; diske bir şey yazılmaz.
+Tarayıcıda izleyen 4K / 1080P / 720P seçer. Film o boyda ve tarayıcının açtığı biçimde
+değilse aynı filmin öyle bir kopyası bulunup zamanı eşlenir (goruntu.kopya_bul); görüntü
+çevrilmeden akıtılır, yalnız ses AAC olur. 4K'yı canlı küçültmek sunucuya ağır geliyor,
+yayın gerçek zamana yetişemiyordu: yalnız başka kopya yoksa yapılır. Diske bir şey yazılmaz.
 """
 
 from __future__ import annotations
@@ -25,12 +27,15 @@ import secrets
 import subprocess
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
+
+import goruntu
+from ses_esle import HIZLI_AC
 
 log = logging.getLogger("naphian.birlikte")
 
@@ -46,6 +51,7 @@ KISI_SINIR = 10
 KISI_SESSIZ = 25            # bu kadar süre sormayan kişi ayrılmış sayılır
 BEKLE = 8.0
 BEKLET = 20.0               # takılan kişi en çok bu kadar beklenir
+HAZIRLIK = 75.0             # yeni açılan filmde tarayıcıdaki kişinin görüntüsü hazırlanırken
 BEKLETME_ARA = 60.0         # beklemekle yetişemeyen kişi bu süre boyunca yeniden bekletemez
 # aynı anda en çok: görüntüyü de çevirme (işlemci ağır) / yalnız sesi çevirme
 AGIR, HAFIF = 2, 8
@@ -82,7 +88,7 @@ class Oda:
     def simdi(self) -> float:
         return self.konum + (time.time() - self.an if self.yuruyor() else 0.0)
 
-    def takildi(self, kisi: str, ad: str, konum: float) -> None:
+    def takildi(self, kisi: str, ad: str, konum: float, sure: float = BEKLET) -> None:
         t = time.time()
         if kisi in self.takilan or not self.oynuyor or not self.medya or self.medya["canli"] or t < self.bekletemez.get(kisi, 0):
             return
@@ -95,7 +101,7 @@ class Oda:
         self.konum, self.an = self.simdi(), t
         if 0 < self.konum - konum < 5:
             self.konum = konum  # takıldığı yerden sürsün, arada bir şey kaçırmasın
-        self.takilan[kisi] = {"ad": ad, "son": t + BEKLET}
+        self.takilan[kisi] = {"ad": ad, "son": t + sure}
         self.duyur()
 
     def yetisti(self, kisi: str) -> None:
@@ -183,7 +189,8 @@ def _ad(s: str) -> str:
 def _probe(url: str) -> dict:
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-show_entries",
-         "format=duration,start_time,format_name:stream=codec_type,codec_name,pix_fmt,height,color_transfer:stream_disposition=default,attached_pic",
+         "format=duration,size,start_time,format_name:stream=codec_type,codec_name,pix_fmt,width,height,r_frame_rate,color_transfer"
+         ":stream_tags=language:stream_disposition=default,attached_pic:stream_side_data=dv_profile",
          "-of", "json", url], capture_output=True, timeout=60, check=True)
     return json.loads(r.stdout)
 
@@ -220,26 +227,116 @@ def tarayici_karari(d: dict, ses_iz: int) -> dict:
     goruntu = v.get("codec_name") == "h264" and v.get("pix_fmt") in ("yuv420p", "yuvj420p")
     ses = not sesler or sesler[iz].get("codec_name") in ("aac", "mp3", "opus")
     kap = any(k in d.get("format", {}).get("format_name", "") for k in ("mp4", "matroska", "webm"))
-    return {"dogrudan": goruntu and ses and iz == 0 and kap, "kopya": goruntu, "hdr": HDR.get(v.get("color_transfer")), "yukseklik": int(v.get("height") or 0), "ses": iz if sesler else None,
-            "bas": float(d.get("format", {}).get("start_time") or 0), "sure": float(d.get("format", {}).get("duration") or 0)}
+    f = d.get("format", {})
+    sure, bayt = float(f.get("duration") or 0), int(f.get("size") or 0)
+    # Dolby Vision 5'in altında sıradan görüntü yok: tarayıcı yeşil-mor gösterir
+    dv5 = any(x.get("dv_profile") == 5 for x in v.get("side_data_list") or [])
+    return {"dogrudan": goruntu and ses and iz == 0 and kap, "kopya": goruntu, "hevc": v.get("codec_name") == "hevc" and not dv5,
+            "hdr": HDR.get(v.get("color_transfer")), "ses": iz if sesler else None, "bas": float(f.get("start_time") or 0), "sure": sure, "bayt": bayt,
+            "kbit": bayt * 8 / sure / 1000 if sure else 0, "en": int(v.get("width") or 0), "yukseklik": int(v.get("height") or 0),
+            "boy": int(v.get("height") or 0), "kare": v.get("r_frame_rate") or "", "kod": v.get("codec_name"),
+            "diller": [str((s.get("tags") or {}).get("language") or "").lower() for s in sesler]}
+
+
+def _dil(d: str) -> str:
+    return goruntu.DIL.get(d, d) if d not in ("und", "mul") else ""
+
+
+def kaynak_sec(cekirdek: Callable[[str, dict], object], m: dict, kayit_al: Callable[[], dict | None], boy: int, hevc: bool) -> dict:
+    """Tarayıcıya verilecek kopya: {url, karar, oran, kayma, ses_url, boy}. Zaman: kopyadaki = oran × odadaki + kayma."""
+    asil = m["karar"]
+
+    def acilir(k: dict) -> bool:
+        return k["kopya"] or (hevc and k["hevc"])
+
+    def kendisi(b: int) -> dict:
+        return {"url": m["url"], "karar": {**asil, "kopya": acilir(asil)}, "oran": 1.0, "kayma": 0.0, "ses_url": None, "boy": b}
+
+    def bul(b: int, uygun: Callable[[dict], bool]) -> dict | None:
+        if asil["ses"] is None:
+            return None
+        kayit = kayit_al()
+        for _ in range(6):      # yeni açılan filmin geçmiş kaydı birkaç saniye sonra gelir
+            if kayit:
+                break
+            time.sleep(2.5)
+            kayit = kayit_al()
+        if not kayit:
+            return None
+        hedef = {"title": kayit.get("title") or "", "imdb": kayit.get("imdb"), "season": kayit.get("season"), "episode": kayit.get("episode"),
+                 "kitsu": kayit.get("kitsu"), "turkish": False}
+        kararlar: dict[str, dict] = {}
+
+        def bak(url: str, _: dict) -> bool:
+            kararlar[url] = tarayici_karari(_probe(url), 0)
+            return uygun(kararlar[url])
+
+        try:
+            x = goruntu.kopya_bul(cekirdek, m["url"], str(kayit.get("hash") or ""), hedef, asil, asil["ses"], b, f"web{hevc:d}", bak)
+        except Exception as e:  # noqa: BLE001
+            log.warning("birlikte kopya: %s", type(e).__name__)
+            return None
+        if not x:
+            return None
+        url, kucuk, izler, s = x
+        # odadaki ses bu kopyada da varsa oradan, yoksa (ya da kare hızı farklıysa) asıl dosyadan alınır
+        dil = _dil(asil["diller"][asil["ses"]])
+        ses = izler[1] if izler[0] == asil["ses"] else next((i for i, d in enumerate(kucuk["diller"]) if dil and _dil(d) == dil), None)
+        if s["oran"] != 1:
+            ses = None
+        k = kararlar[url]
+        k = {**k, "kopya": acilir(k), "ses": asil["ses"] if ses is None else ses}
+        return {"url": url, "karar": k, "oran": s["oran"], "kayma": s["kayma"], "ses_url": m["url"] if ses is None else None, "boy": b}
+
+    buyuk = asil["en"] > 2000
+    if boy == 2160 and buyuk and hevc:
+        if acilir(asil) and asil["kbit"] <= goruntu.EN_COK_4K:
+            return kendisi(2160)
+        if x := bul(2160, lambda k: k["en"] > 2000 and acilir(k)):
+            return x
+        if acilir(asil):
+            return kendisi(2160)
+    if boy == 720:
+        if asil["en"] <= 1300:
+            return kendisi(720)
+        # 720p kopyası yoksa 1080p'lik SDR kopyadan küçültülür, sunucu ona yetişiyor
+        if x := bul(720, lambda k: k["en"] <= 2000 and not k["hdr"]):
+            x["karar"]["kopya"] = x["karar"]["kopya"] and x["karar"]["en"] <= 1300
+            return x
+        if not buyuk:
+            k = kendisi(720)
+            k["karar"]["kopya"] = False
+            return k
+    if not buyuk and acilir(asil) and asil["kbit"] <= 20000:
+        return kendisi(1080)
+    if x := bul(1080, lambda k: 1300 <= k["en"] <= 2000 and k["kopya"]):
+        return x
+    return kendisi(2160 if buyuk and acilir(asil) else 1080 if not buyuk else 720)
 
 
 def anahtar_kare(url: str, t: float) -> float:
     """t'den önceki anahtar karenin zamanı: kopyalanan görüntü oradan başlamak zorunda."""
     r = subprocess.run(
-        ["ffprobe", "-v", "error", "-rw_timeout", "15000000", "-select_streams", "v:0", "-read_intervals", f"{t:.3f}%+#1",
+        ["ffprobe", "-v", "error", "-rw_timeout", "15000000", *HIZLI_AC, "-select_streams", "v:0", "-read_intervals", f"{t:.3f}%+#1",
          "-show_entries", "packet=pts_time", "-of", "csv=p=0", url], capture_output=True, timeout=60, check=True, text=True)
     m = re.search(r"[\d.]+", r.stdout)
     return float(m[0]) if m else t
 
 
-def komut(url: str, t: float, k: dict) -> list[str]:
-    c = ["ffmpeg", "-v", "error", "-nostats", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10",
-         "-rw_timeout", "30000000", "-ss", f"{t:.3f}", "-i", url, "-map", "0:v:0"]
+def komut(url: str, t: float, k: dict, ses_url: str | None = None, ses_t: float = 0.0, oran: float = 1.0) -> list[str]:
+    """t: dosyanın kendi başından saniye. ses_url: ses oradan, ses_t saniyesinden alınır.
+    oran: görüntü bu kadar hızlandırılır (25 / 23,976 kareli kopyalar)."""
+    ag = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10", "-rw_timeout", "30000000"]
+    c = ["ffmpeg", "-v", "error", "-nostats", *ag, *(["-itsscale", f"{1 / oran:.9f}"] if oran != 1 else []), "-ss", f"{t:.3f}", "-i", url]
+    if ses_url:
+        c += [*ag, *HIZLI_AC, "-ss", f"{max(0.0, ses_t):.3f}", "-vn", "-i", ses_url]
+    c += ["-map", "0:v:0"]
     if k["ses"] is not None:
-        c += ["-map", f"0:a:{k['ses']}", "-c:a", "aac", "-b:a", "160k", "-ac", "2"]
+        c += ["-map", f"{1 if ses_url else 0}:a:{k['ses']}", "-c:a", "aac", "-b:a", "160k", "-ac", "2"]
+        if ses_url and ses_t < 0:
+            c += ["-af", f"adelay={round(-ses_t * 1000)}:all=1"]
     if k["kopya"]:
-        c += ["-c:v", "copy"]
+        c += ["-c:v", "copy", *(["-tag:v", "hvc1"] if k["kod"] == "hevc" else [])]
     else:
         c += ["-vf", goruntu_suzgeci(k.get("hdr"), k.get("yukseklik") or 0), "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-maxrate", "2500k",
               "-bufsize", "5000k", "-pix_fmt", "yuv420p", "-g", "96", "-threads", "3"]
@@ -279,7 +376,7 @@ class AltIn(BaseModel):
 class DurumIn(BaseModel):
     kisi: str = Field(pattern=r"^[\w-]{6,40}$")
     ad: str = Field(default="", max_length=60)
-    tur: str = Field(pattern="^(oynat|durdur|sar|nabiz|takildi|hazir)$")
+    tur: str = Field(pattern="^(oynat|durdur|sar|nabiz|takildi|hazirlaniyor|hazir)$")
     oynuyor: bool
     konum: float = Field(ge=0, le=86400)
     medya_no: int
@@ -293,9 +390,12 @@ class KapatIn(BaseModel):
 class WebIn(BaseModel):
     bas: float = Field(default=0, ge=0, le=86400)
     medya_no: int
+    boy: Literal[720, 1080, 2160] = 1080
+    hevc: bool = False      # tarayıcı H.265 görüntüyü açabiliyor
 
 
-def make_router(current_account: Callable[..., int]) -> APIRouter:
+def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, dict], object], son_izlenen: Callable[[int, str], dict | None]) -> APIRouter:
+    """son_izlenen(hesap, başlık): odada oynayan yapımın geçmiş kaydı (hangi film, hangi kopya)."""
     r = APIRouter()
 
     @r.get("/izle/{kod}", response_class=HTMLResponse)
@@ -377,8 +477,8 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
                 o.ayarla(o.oynuyor, body.konum)
                 o.duyur()
             return {"sira": o.sira}
-        if body.tur == "takildi":
-            o.takildi(body.kisi, _ad(body.ad), body.konum)
+        if body.tur in ("takildi", "hazirlaniyor"):
+            o.takildi(body.kisi, _ad(body.ad), body.konum, BEKLET if body.tur == "takildi" else HAZIRLIK)
             return {"sira": o.sira}
         if body.tur == "hazir":
             o.yetisti(body.kisi)
@@ -440,21 +540,33 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
             if "karar" not in m:
                 m["karar"] = tarayici_karari(await asyncio.to_thread(_probe, m["url"]), m["ses_iz"])
                 m["sure"] = m["sure"] or m["karar"]["sure"]
-            k = m["karar"]
-            if k["dogrudan"]:
-                return {"tur": "dogrudan", "url": m["url"], "bas": 0}
-            bas = min(body.bas, max(0.0, (m["sure"] or 1e9) - 5))
-            if k["kopya"] and bas > 0:
-                bas = max(0.0, await asyncio.to_thread(anahtar_kare, m["url"], bas + k["bas"]) - k["bas"])
+            isler = m.setdefault("isler", {})
+            sec = (body.boy, body.hevc)
+            if sec not in isler:
+                isler[sec] = asyncio.create_task(asyncio.to_thread(
+                    kaynak_sec, cekirdek, m, lambda: son_izlenen(o.acc, o.baslik), *sec))
+            bitti, _ = await asyncio.wait([isler[sec]], timeout=20)
+            if not bitti:
+                return {"tur": "bekle"}
+            x = isler[sec].result()
+            k = x["karar"]
+            boylar = [b for b, var in ((2160, m["karar"]["en"] > 2000), (1080, m["karar"]["en"] > 1300), (720, True)) if var]
+            ortak = {"boy": x["boy"], "boylar": boylar}
+            if k["dogrudan"] and x["url"] == m["url"] and k["kopya"]:
+                return {"tur": "dogrudan", "url": m["url"], "bas": 0, **ortak}
+            # odadaki zaman → kopyanın kendi başından saniye
+            yer = max(0.0, min(body.bas, max(0.0, (m["sure"] or 1e9) - 5)) * x["oran"] + x["kayma"])
+            if k["kopya"] and yer > 0:
+                yer = max(0.0, await asyncio.to_thread(anahtar_kare, x["url"], yer + k["bas"]) - k["bas"])
         except Exception as e:  # noqa: BLE001
+            m.pop("isler", None)
             log.warning("birlikte probe: %s", type(e).__name__)
             raise HTTPException(502, "Video okunamadı, birazdan tekrar dene")
         jeton = secrets.token_urlsafe(16)
         if len(o.akislar) > 60:
             o.akislar.clear()
-        # küçük pay: ffmpeg yuvarlama yüzünden bir önceki anahtar kareye düşmesin
-        o.akislar[jeton] = {"bas": bas + (0.005 if k["kopya"] and bas > 0 else 0), "medya": m}
-        return {"tur": "cevir", "url": f"/api/birlikte/{kod}/akis/{jeton}", "bas": bas}
+        o.akislar[jeton] = {"yer": yer, "medya": m, "kaynak": x}
+        return {"tur": "cevir", "url": f"/api/birlikte/{kod}/akis/{jeton}", "bas": (yer - x["kayma"]) / x["oran"], **ortak}
 
     @r.get("/api/birlikte/{kod}/akis/{jeton}")
     async def akis(kod: str, jeton: str, request: Request):
@@ -462,7 +574,7 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
         a = o.akislar.get(jeton)
         if not a:
             raise HTTPException(404, "Akış bulunamadı")
-        m, k = a["medya"], a["medya"]["karar"]
+        m, x, k = a["medya"], a["kaynak"], a["kaynak"]["karar"]
         tur, sinir = ("hafif", HAFIF) if k["kopya"] else ("agir", AGIR)
         if _calisan[tur] >= sinir:
             raise HTTPException(429, "Sunucu şu an yoğun")
@@ -472,8 +584,11 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
             _calisan[tur] += 1
             proc = None
             try:
+                # ffmpeg sarma noktasını 3/23 sn geri çeker; payı eklenmezse bir önceki anahtar kareden,
+                # saniyelerce geriden başlıyordu
+                pay = 0.15 if k["kopya"] and a["yer"] > 0 else 0
                 proc = await asyncio.create_subprocess_exec(
-                    *komut(m["url"], a["bas"] + k["bas"], k), stdin=asyncio.subprocess.DEVNULL,
+                    *komut(x["url"], a["yer"] + pay, k, x["ses_url"], (a["yer"] + pay - x["kayma"]) / x["oran"], x["oran"]), limit=1 << 20, stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
                 assert proc.stdout
                 while not o.kapandi and o.medya is m and not await request.is_disconnected():

@@ -56,6 +56,11 @@ video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
 #zaman{font-size:13px;color:#d6d6da;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}
 .bos{flex:1}
 #ses{width:90px;accent-color:#fff}
+#kalite{position:absolute;right:22px;bottom:calc(78px + env(safe-area-inset-bottom));background:rgba(20,20,23,.96);border-radius:14px;padding:6px;display:flex;flex-direction:column;min-width:170px}
+#kalite button{text-align:left;height:auto;padding:11px 12px;line-height:1.3}
+#kalite button[aria-checked=true]{background:rgba(255,255,255,.14)}
+#kalite button:disabled{color:var(--soluk);cursor:default;background:none}
+#kalite small{display:block;font-size:12px;font-weight:400;color:var(--soluk)}
 #bildirim{position:absolute;left:50%;top:76px;transform:translateX(-50%);background:rgba(20,20,23,.92);border-radius:999px;padding:10px 18px;font-size:14px;max-width:88%;text-align:center;opacity:0;transition:opacity .18s;pointer-events:none}
 #bildirim.var{opacity:1}
 #orta{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--soluk);pointer-events:none}
@@ -82,6 +87,7 @@ video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
   <div id="orta"></div>
   <div id="bildirim" role="status"></div>
   <div id="ust"><span id="baslik"></span><span id="kisiler"></span></div>
+  <div id="kalite" class="gizli" role="menu" aria-label="Kalite"></div>
   <div id="kontrol">
     <div id="cubuk"><div><div id="dolu"></div></div></div>
     <div id="dug">
@@ -89,6 +95,7 @@ video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
       <button class="o sar" data-s="-10" aria-label="10 saniye geri">−10</button>
       <button class="o sar" data-s="10" aria-label="10 saniye ileri">+10</button>
       <span id="zaman"></span><span class="bos"></span>
+      <button class="o gizli" id="kaliteBtn" aria-haspopup="menu"></button>
       <button class="o" id="altBtn">Altyazı açık</button>
       <button class="o" id="sesBtn" aria-label="Sesi kapat / aç"></button>
       <input type="range" id="ses" min="0" max="1" step="0.05" value="1" aria-label="Ses düzeyi">
@@ -156,9 +163,13 @@ $('ad').onkeydown = function (e) { if (e.key === 'Enter') $('tarayici').click();
 var oda = null;        // sunucudan gelen son durum
 var sonAn = -1, takili = 0;
 var akis = null;  // çevrilen video: { sb, kes, bitti, son, an }
+// Önden yükleme bitmeden oynatma başlamaz: eksik başlayan video yeniden yeniden takılır
+var hazirlik = null;   // { gerek: önde olması gereken saniye, an, ilk: yeni açılış mı }
+var boy = +depo('wn_kalite') || 1080, boylar = [], gercekBoy = 0, takilmalar = [];
+var HEVC = !!(window.ManagedMediaSource || window.MediaSource) && (window.ManagedMediaSource || window.MediaSource).isTypeSupported('video/mp4; codecs="hvc1.2.4.L153.B0"');
 var hedef = null;      // { oynuyor, konum, t }: ortak zaman
 var medyaNo = -1, altNo = 0, sonOlay = 0, bitti = false;
-var bekletir = false, bekletiyor = false, bekletT = 0, beklenen = false;  // yüklenirken odayı bekletme
+var bekletir = false, bekletiyor = false, bekletT = 0, beklenen = false, ilkAcilis = true;  // yüklenirken odayı bekletme
 var tur = '', kayma = 0, hls = null, hazir = false, yuklemeNo = 0, hedefPaused = true, sarma = 0;
 
 function ortakKonum() { return !hedef ? 0 : hedef.konum + (hedef.oynuyor ? (performance.now() - hedef.t) / 1000 : 0); }
@@ -201,11 +212,11 @@ function isle(d) {
     sonOlay = o.sira;
   }
   // yeni açılan filmde odadakiler birbirini bekler; süren filme sonradan katılan kimseyi bekletmez
-  if (d.medya_no !== medyaNo) { bekletir = medyaNo !== -1; bekletiyor = false; bekletT = 0; medyaNo = d.medya_no; altNo = 0; altyazi = []; $('alt').innerHTML = ''; yukle(); }
+  if (d.medya_no !== medyaNo) { bekletir = medyaNo !== -1; bekletiyor = false; bekletT = 0; ilkAcilis = true; medyaNo = d.medya_no; altNo = 0; altyazi = []; $('alt').innerHTML = ''; yukle(); }
   else uygula(false, hareket ? 1.2 : 0);
   var b = (d.bekleyen || []).map(function (x) { return x.kisi === kisi ? 'sen' : x.ad; });
-  if (b.length) { beklenen = true; orta(b.length === 1 && b[0] === 'sen' ? 'Yükleniyor, herkes seni bekliyor…' : b.filter(function (x) { return x !== 'sen'; }).join(', ') + ' bekleniyor…'); }
-  else if (beklenen) { beklenen = false; if (hazir) orta(''); }
+  if (b.length) { beklenen = true; if (!hazirlik) orta(b.length === 1 && b[0] === 'sen' ? 'Yükleniyor, herkes seni bekliyor…' : b.filter(function (x) { return x !== 'sen'; }).join(', ') + ' bekleniyor…'); }
+  else if (beklenen) { beklenen = false; if (hazir && !hazirlik) orta(''); }
   if (d.alt_no && d.alt_no !== altNo) {
     altNo = d.alt_no;
     istek('/alt').then(function (x) { if (x.alt_no === altNo) { altyazi = srtOku(x.srt); sonAlt = null; } }, function () { altNo = 0; });
@@ -224,7 +235,7 @@ function kapandi(m) {
 // ---------------------------------------------------------------- video
 function birak() {
   yuklemeNo++;
-  hazir = false; kayma = 0; sarma = 0;
+  hazir = false; kayma = 0; sarma = 0; hazirlik = null;
   if (akis) { akis.bitti = true; akis.kes.abort(); akis = null; }
   if (hls) { hls.destroy(); hls = null; }
   hedefPaused = true;
@@ -232,13 +243,23 @@ function birak() {
   v.removeAttribute('src'); a.removeAttribute('src');
   v.load(); a.load();
 }
-function yukle() {
-  birak();
-  if (!oda.medya) { orta(oda.sahip + ' bir şey açınca burada başlayacak.'); return; }
-  orta('Video hazırlanıyor…');
+// surerken: yeni kalite hazır olana dek eldeki görüntü oynamayı sürdürür
+function yukle(surerken) {
+  if (surerken && hazir) yuklemeNo++;
+  else { surerken = false; birak(); }
+  if (!oda.medya) { $('kaliteBtn').classList.add('gizli'); orta(oda.sahip + ' bir şey açınca burada başlayacak.'); return; }
+  if (!surerken) orta('Görüntü hazırlanıyor…');
   var no = yuklemeNo;
-  istek('/web', { bas: Math.max(0, ortakKonum()), medya_no: medyaNo }).then(function (w) {
+  // akış birkaç saniyede gelir, oda o sırada ilerler
+  istek('/web', { bas: Math.max(0, ortakKonum() + (hedef.oynuyor ? 4 : 0)), medya_no: medyaNo, boy: boy, hevc: HEVC }).then(function (w) {
     if (no !== yuklemeNo) return;
+    if (w.tur === 'bekle') {
+      if (!surerken) orta('Film tarayıcın için hazırlanıyor, bir dakikayı bulabilir…');
+      return yukle(surerken);
+    }
+    if (surerken) { bekletir = false; birak(); no = yuklemeNo; orta('Görüntü hazırlanıyor…'); }
+    boylar = w.boylar || []; gercekBoy = w.boy || 0; kaliteCiz();
+    if (surerken && gercekBoy !== boy) bildir('Bu videonun ' + boyAdi(boy) + ' kopyası bulunamadı', 4000);
     tur = w.tur; kayma = w.tur === 'cevir' ? w.bas : 0;
     if (w.tur === 'hls') {
       if (window.Hls && Hls.isSupported()) {
@@ -257,6 +278,7 @@ function yukle() {
     v.load();
   }, function (e) {
     if (no !== yuklemeNo || e.kod === 409) return;
+    if (surerken) return bildir('Kalite değiştirilemedi');
     orta(e.message);
     bekle(5000).then(function () { if (no === yuklemeNo && !bitti) yukle(); });
   });
@@ -272,13 +294,34 @@ function akisAc(url) {
   if (window.ManagedMediaSource) v.disableRemotePlayback = true;
   var adres = URL.createObjectURL(ms);
   ms.addEventListener('sourceopen', function () { URL.revokeObjectURL(adres); akisOku(x, url, 0); }, { once: true });
+  hazirlik = { gerek: 10, an: performance.now() };
   v.src = adres;
   return true;
 }
-function bul(u, ad) {
+function bul(u, ad, bas) {
   var k = [0, 1, 2, 3].map(function (i) { return ad.charCodeAt(i); });
-  for (var i = 0; i + 4 <= u.length; i++) if (u[i] === k[0] && u[i + 1] === k[1] && u[i + 2] === k[2] && u[i + 3] === k[3]) return i;
+  for (var i = bas || 0; i + 4 <= u.length; i++) if (u[i] === k[0] && u[i + 1] === k[1] && u[i + 2] === k[2] && u[i + 3] === k[3]) return i;
   return -1;
+}
+// İlk karenin akıştaki zamanı (sn). Sunucunun bildirdiği "bas" o karenindir; akış ise sırası
+// değişen kareler yüzünden ondan bir iki kare önce başlar.
+function ilkKare(u) {
+  var d = new DataView(u.buffer, u.byteOffset), m = bul(u, 'moof'), h = bul(u, 'mdhd') + 4, f = bul(u, 'tfdt', m) + 4, r = bul(u, 'trun', m) + 4;
+  if (h < 4 || f < 4 || r < 4) return 0;
+  var olcek = d.getUint32(h + (u[h] ? 20 : 12)), dts = u[f] ? d.getUint32(f + 4) * 4294967296 + d.getUint32(f + 8) : d.getUint32(f + 4);
+  var b = d.getUint32(r) & 0xffffff, y = r + 8 + (b & 1 ? 4 : 0) + (b & 4 ? 4 : 0) + (b & 0x100 ? 4 : 0) + (b & 0x200 ? 4 : 0) + (b & 0x400 ? 4 : 0);
+  return (dts + (b & 0x800 ? d.getInt32(y) : 0)) / olcek;
+}
+function kodek(u) {
+  var on = function (n) { return ('0' + n.toString(16)).slice(-2); }, c = bul(u, 'avcC');
+  if (c >= 0) return 'avc1.' + on(u[c + 5]) + on(u[c + 6]) + on(u[c + 7]);
+  c = bul(u, 'hvcC') + 4;
+  if (c < 4) throw new Error('kodek');
+  // profil, uyumluluk (bitleri ters sırada), katman ve düzey, kısıtlar
+  var uyum = 0, kisit = '', p = u[c + 1];
+  for (var i = 0; i < 32; i++) if (u[c + 2 + (i >> 3)] & (128 >> (i & 7))) uyum += Math.pow(2, i);
+  for (i = 11; i > 5; i--) if (u[c + i] || kisit) kisit = '.' + u[c + i].toString(16) + kisit;
+  return 'hvc1.' + ['', 'A', 'B', 'C'][p >> 6] + (p & 31) + '.' + uyum.toString(16) + '.' + (p & 32 ? 'H' : 'L') + u[c + 12] + kisit;
 }
 function ekle(x, u) {
   return new Promise(function (tamam, hata) {
@@ -308,16 +351,14 @@ async function akisOku(x, url, kaydir) {
       if (p.done) break;
       var u = p.value;
       if (!basladi) {
-        // başlık (moov) tamamlanınca kodek okunur
+        // başlık (moov) ve ilk parçanın dizini tamamlanınca kodek ve zaman okunur
         var t = new Uint8Array(bas.length + u.length); t.set(bas); t.set(u, bas.length); bas = t;
-        if (bul(bas, 'moof') < 0) continue;
+        if (bul(bas, 'mdat', Math.max(0, bul(bas, 'moof'))) < 0 || bul(bas, 'moof') < 0) continue;
         basladi = true; u = bas;
         if (!x.sb) {
-          var c = bul(bas, 'avcC'), on = function (n) { return ('0' + n.toString(16)).slice(-2); };
-          if (c < 0) throw new Error('kodek');
-          x.sb = x.ms.addSourceBuffer('video/mp4; codecs="avc1.' + on(bas[c + 5]) + on(bas[c + 6]) + on(bas[c + 7]) + (bul(bas, 'mp4a') > 0 ? ',mp4a.40.2' : '') + '"');
+          x.sb = x.ms.addSourceBuffer('video/mp4; codecs="' + kodek(bas) + (bul(bas, 'mp4a') > 0 ? ',mp4a.40.2' : '') + '"');
         }
-        x.sb.timestampOffset = kaydir;
+        x.sb.timestampOffset = kaydir - ilkKare(bas);
       }
       await ekle(x, u);
       geldi += u.length; x.an = performance.now();
@@ -338,7 +379,7 @@ async function akisOku(x, url, kaydir) {
 // kopan akış, elde kalan bitmeden kaldığı yerden sürdürülür
 function akisSurdur() {
   var x = akis;
-  if (!x || !x.bitti || x.son || x.istendi || !x.sb || v.paused || akisUcu() - v.currentTime > 30) return;
+  if (!x || !x.bitti || x.son || x.istendi || !x.sb || (v.paused && !hazirlik) || akisUcu() - v.currentTime > 30) return;
   x.istendi = true;
   istek('/web', { bas: kayma + akisUcu(), medya_no: medyaNo }).then(function (w) {
     setTimeout(function () { x.istendi = false; }, 5000);  // sürekli kopuyorsa sunucuyu boğma
@@ -348,6 +389,39 @@ function akisSurdur() {
     akisOku(x, w.url, w.bas - kayma);
   }, function () { setTimeout(function () { x.istendi = false; }, 3000); });
 }
+// Önden yükleme: ortak zamanın ilerisinde yeterince görüntü birikince başlar
+function hazirlikBak() {
+  var x = akis, s = sure(), y = ortakKonum() - kayma, b = v.buffered, uc = akisUcu();
+  if (!hazirlik || !x || !hazir) return;
+  var onde = b.length && y >= b.start(0) - 3 ? uc - Math.max(y, b.start(0)) : 0;
+  var gerek = s ? Math.min(hazirlik.gerek, Math.max(0.5, s - ortakKonum() - 1)) : hazirlik.gerek;
+  if (onde >= gerek || (x.bitti && x.son && onde > 0)) {
+    hazirlik = null; orta(''); sarma = 0;
+    return uygula(true);
+  }
+  orta('Hazırlanıyor…' + (onde > 0 ? ' %' + Math.min(99, Math.round(onde / gerek * 100)) : ''));
+  var gecen = performance.now() - hazirlik.an;
+  if (b.length && (y < b.start(0) - 3 || y > uc + 45)) return yukle();  // odada sarıldı
+  if (performance.now() - x.an > 20000 && !x.bitti) return yukle();    // akış durdu
+  if (gecen > 12000 && hedef.oynuyor) { hazirlik.an = performance.now(); dusur(); }
+}
+// Bağlantı bu kaliteyi taşımıyor: bir alttakine geç
+function dusur() {
+  var alt = boylar.filter(function (b) { return b < Math.min(gercekBoy || boy, boy); })[0];
+  takilmalar = [];
+  if (!alt) return;
+  boy = alt;
+  bildir('Bağlantı yetişmedi, ' + boyAdi(alt) + ' açılıyor', 5000);
+  yukle(true);
+}
+function takildi() {
+  var t = performance.now();
+  if (hazirlik || tur !== 'cevir' || !akis || akis.son || v.seeking) return;
+  hazirlik = { gerek: 6, an: t };
+  hedefPaused = true; v.pause();
+  takilmalar = takilmalar.filter(function (x) { return t - x < 120000; }).concat(t);
+  if (takilmalar.length > 2) dusur();
+}
 var tekrarSayisi = 0;
 function tekrar(m) {
   var no = ++yuklemeNo;
@@ -356,19 +430,19 @@ function tekrar(m) {
 }
 v.addEventListener('loadedmetadata', function () {
   if (!oda || !oda.medya) return;
-  hazir = true; orta('');
+  hazir = true; if (!hazirlik) orta('');
   if (!v.videoWidth && tur !== 'hls') orta('Görüntü bu tarayıcıda açılmıyor. Chrome ya da Edge ile dene.');
-  uygula(true);
+  if (hazirlik) hazirlikBak(); else uygula(true);
 });
 v.addEventListener('error', function () { if (v.getAttribute('src') && !bitti) tekrar('Bağlantı koptu, yeniden açılıyor…'); });
-v.addEventListener('waiting', function () { if (hazir) orta('Yükleniyor…'); if (tur === 'cift') a.pause(); });
+v.addEventListener('waiting', function () { if (hazir && !hazirlik) orta('Yükleniyor…'); if (tur === 'cift') a.pause(); takildi(); });
 // durdurulmuşken sarıldıysa 'playing' gelmez, yazı ekranda kalmasın
 v.addEventListener('canplay', function () { if (hazir && $('orta').textContent === 'Yükleniyor…') orta(''); });
 v.addEventListener('playing', function () { orta(''); tekrarSayisi = 0; if (tur === 'cift') sesEsle(true); });
 
 // ortak zamana uy: oynat/durdur ve 3 saniyeden fazla fark varsa sar
 function uygula(zorla, sinir) {
-  if (!hazir || !hedef || !oda.medya) return;
+  if (!hazir || !hedef || !oda.medya || hazirlik) return;
   var canli = oda.medya.canli, h = ortakKonum(), s = sure();
   if (!canli && performance.now() > sarma && Math.abs(konum() - h) > (zorla ? 0.6 : sinir || 3) && !(s && h > s - 1 && v.ended)) git(h);
   if (!hazir) return;
@@ -395,7 +469,7 @@ function git(t) {
   // Çevrilen video hazırlanırken ortak zaman ilerler. Akış filmden hızlı gelir: baştan
   // istemek yine geride başlatırdı, gelen kısım ortak zamana yetişene kadar beklenir.
   var uc = b.length ? b.end(b.length - 1) : 0;
-  if (akis && !akis.bitti && y >= uc - 0.5 && y - uc < 45 && simdi - akis.an < 15000) { sarma = simdi + 300; orta('Yetişiliyor…'); return; }
+  if (akis && !akis.bitti && y >= uc - 0.5 && y - uc < 45 && simdi - akis.an < 15000) { hazirlik = { gerek: 6, an: simdi }; hedefPaused = true; v.pause(); return; }
   yukle();
 }
 v.addEventListener('seeked', function () { sarma = Math.min(sarma, performance.now() + 800); if (tur === 'cift') sesEsle(true); });
@@ -421,14 +495,15 @@ function bekletBildir(t) {
 }
 setInterval(function () {
   if (bitti || !oda || !oda.medya || oda.medya.canli) return;
+  hazirlikBak();
   var s = sure(), tamam = v.ended || (s && ortakKonum() > s - 3) ||
-    (hazir && !v.seeking && v.readyState > 2 && Math.abs(konum() - ortakKonum()) < 4);
+    (hazir && !hazirlik && !v.seeking && v.readyState > 2 && Math.abs(konum() - ortakKonum()) < 4);
   if (tamam) {
-    bekletT = 0; bekletir = true;
+    bekletT = 0; bekletir = true; ilkAcilis = false;
     if (bekletiyor) { bekletiyor = false; bekletBildir('hazir'); }
   } else if (bekletir && !bekletiyor) {
     if (!bekletT) bekletT = performance.now();
-    else if (performance.now() - bekletT > 1200) { bekletiyor = true; bekletBildir('takildi'); }
+    else if (performance.now() - bekletT > 1200) { bekletiyor = true; bekletBildir(ilkAcilis ? 'hazirlaniyor' : 'takildi'); }
   }
 }, 400);
 
@@ -476,6 +551,31 @@ function altyaziCiz() {
 setInterval(altyaziCiz, 50);
 $('altBtn').onclick = function () { altAcik = !altAcik; sonAlt = null; this.textContent = altAcik ? 'Altyazı açık' : 'Altyazı kapalı'; if (!altAcik) $('alt').innerHTML = ''; };
 
+// ---------------------------------------------------------------- kalite
+function boyAdi(b) { return b === 2160 ? '4K' : b + 'P'; }
+function kaliteCiz() {
+  var k = $('kalite');
+  $('kaliteBtn').classList.toggle('gizli', boylar.length < 2);
+  $('kaliteBtn').textContent = boyAdi(gercekBoy || boy);
+  k.innerHTML = '';
+  boylar.forEach(function (b) {
+    var d = document.createElement('button'), not = { 2160: 'Güçlü bağlantı ister', 1080: 'Önerilen', 720: 'Zayıf bağlantı için' }[b];
+    d.className = 'o'; d.setAttribute('role', 'menuitemradio'); d.setAttribute('aria-checked', String(b === (gercekBoy || boy)));
+    if (b === 2160 && !HEVC) { d.disabled = true; not = 'Bu tarayıcı 4K (H.265) açamıyor'; }
+    d.textContent = boyAdi(b);
+    d.appendChild(document.createElement('small')).textContent = not;
+    d.onclick = function () {
+      k.classList.add('gizli');
+      boy = b; takilmalar = []; depo('wn_kalite', String(b));
+      if (b === gercekBoy) return;
+      bildir(boyAdi(b) + ' hazırlanıyor, film sürüyor…', 5000);
+      yukle(true);
+    };
+    k.appendChild(d);
+  });
+}
+$('kaliteBtn').onclick = function () { $('kalite').classList.toggle('gizli'); goster(!$('kalite').classList.contains('gizli')); };
+
 // ---------------------------------------------------------------- denetimler
 var gizle = 0, bildirZ = 0, surukle = false;
 function orta(m) { $('orta').textContent = m; }
@@ -484,7 +584,7 @@ function goster(kal) {
   if (!$('giris').classList.contains('gizli')) return;
   $('oynat').className = 'acik';
   clearTimeout(gizle);
-  if (!kal) gizle = setTimeout(function () { if (!v.paused && !surukle) $('oynat').className = 'imlecsiz'; }, 3000);
+  if (!kal) gizle = setTimeout(function () { if (!v.paused && !surukle) { $('oynat').className = 'imlecsiz'; $('kalite').classList.add('gizli'); } }, 3000);
 }
 function dugmeler() {
   $('dur').innerHTML = v.paused ? IK.oynat : IK.dur;

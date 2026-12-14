@@ -1191,7 +1191,6 @@ app.include_router(hafif.make_router(current_account))
 app.include_router(dublaj.make_router(current_account, DATA_DIR))
 app.include_router(indir.make_router(current_account))
 app.include_router(spor_yayin.make_router(current_account))
-app.include_router(birlikte.make_router(current_account))
 app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s), lambda v, s: _kayma_sil(v, s),
                                   lambda y, g: _cekirdek_sor(y, g)))
 
@@ -1222,6 +1221,21 @@ def _cekirdek_sor(yol: str, govde: dict):
 app.include_router(yerli.make_router(current_account, _cekirdek_sor))
 app.include_router(goruntu.make_router(current_account, _cekirdek_sor))
 app.include_router(izleme.make_router(current_account, own_profile, db, _cekirdek_sor))
+
+
+def _son_izlenen(acc: int, baslik: str) -> dict | None:
+    """Birlikte izleme odasında oynayanın kaydı. Oynatıcının başlığı "Ad" ya da "Ad · S01E02"."""
+    with db() as c:
+        l = c.execute("SELECT h.data FROM history h JOIN profiles p ON p.id=h.profile_id WHERE p.account_id=? ORDER BY h.updated DESC LIMIT 30", (acc,)).fetchall()
+    for x in l:
+        e = json.loads(x["data"])
+        ad, s, b = str(e.get("title") or ""), e.get("season"), e.get("episode")
+        if ad and baslik in ([ad] if s is None or b is None else [f"{ad} · S{s:02}E{b:02}"]):
+            return e
+    return None
+
+
+app.include_router(birlikte.make_router(current_account, _cekirdek_sor, _son_izlenen))
 
 
 async def _oturan_altyazilar(govde: bytes) -> list | None:

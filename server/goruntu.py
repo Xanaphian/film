@@ -35,7 +35,10 @@ log = logging.getLogger("naphian")
 
 ADAY = 4                # denenecek en çok küçük kopya
 AGIR = re.compile(r"2160p|\b4k\b|\buhd\b|dolby.?vision|\bdv\b|\bdovi\b|remux|true.?hd|\bdts|\bav1\b|bdremux|\bm2ts\b", re.I)
+COK_AGIR = re.compile(r"remux|\bav1\b|bdremux|\bm2ts\b|60.?fps|\brife\b|upscal", re.I)     # 4K kopya aranırken elenenler
 KOTU = re.compile(r"\b(3d|h?-?sbs|pre.?hd|li ?ne|hdts|telesync)\b", re.I)
+DORT_K = re.compile(r"2160p|\b4k\b|\buhd\b", re.I)
+EN_COK_4K = 32000       # kbit/sn: tarayıcının önden yükleyebildiği, ev bağlantısının rahat taşıdığı 4K
 HEVC = re.compile(r"x265|h\.?265|hevc|10.?bit", re.I)
 KUCUK = re.compile(r"720p|576p|480p|360p|x265|h\.?265|hevc", re.I)
 VIDEO_UZ = ("mkv", "mp4", "avi", "m2ts", "ts", "webm", "mov", "m4v", "wmv")
@@ -80,7 +83,12 @@ def adaylar(liste: list[dict], asil: str, sure: float, boy: int, diller: list[st
     for k in liste:
         ad, kbit = _ad(k), (k.get("size") or 0) * 8 / sure / 1000
         if (not k.get("cached") or k.get("hash") == asil or str(k.get("hash")).startswith("yt:") or "CAM" in (k.get("tags") or [])
-                or AGIR.search(ad) or KOTU.search(ad) or not 450 < kbit < 16000 or (boy == 1080 and KUCUK.search(ad))):
+                or KOTU.search(ad) or (boy == 1080 and KUCUK.search(ad))):
+            continue
+        if boy == 2160:
+            if not DORT_K.search(ad) or COK_AGIR.search(ad) or not 6000 < kbit < EN_COK_4K:
+                continue
+        elif AGIR.search(ad) or not 450 < kbit < 16000:
             continue
         p = min(k.get("score") or 0, 300) / 10
         sesler = set(k.get("sesler") or [])
@@ -89,13 +97,13 @@ def adaylar(liste: list[dict], asil: str, sure: float, boy: int, diller: list[st
             p -= 700
         if baslik and baslik in _sade(ad):
             p += 150
-        if HEVC.search(ad):
+        if HEVC.search(ad) and boy != 2160:
             p -= 120
-        if re.search("1080p" if boy == 1080 else "720p", ad, re.I):
+        if boy != 2160 and re.search("1080p" if boy == 1080 else "720p", ad, re.I):
             p += 80
         if re.search(r"\b(480p|360p|xvid)\b", ad, re.I):
             p -= 40
-        if re.search(r"\bhdr", ad, re.I):
+        if boy != 2160 and re.search(r"\bhdr", ad, re.I):
             p -= 50
         if re.search(r"\bx264\b|h\.?264|\bavc\b", ad, re.I):
             p += 10
@@ -128,28 +136,65 @@ def dosya_sec(dosyalar: list[dict], h: dict, ipucu: str | None) -> dict | None:
     return min(havuz, key=boy, default=None)
 
 
+def _ac(cekirdek: Callable[[str, dict], object], k: dict, hedef: dict) -> str:
+    """Kopyanın oynatma adresi."""
+    no = cekirdek("torbox/add_magnet", {"magnet": f"magnet:?xt=urn:btih:{k['hash']}", "hash": k["hash"]})
+    for _ in range(5):
+        t = cekirdek("torbox/torrent", {"id": no})
+        if (t.get("download_present") or t.get("download_finished")) and t.get("files"):
+            break
+        time.sleep(1.5)
+    else:
+        raise Olmadi("hazır değil")
+    f = dosya_sec(t["files"], hedef, k.get("filename"))
+    if not f:
+        raise Olmadi("dosya yok")
+    return cekirdek("torbox/stream_link", {"torrent_id": no, "file_id": f["id"]})
+
+
+_bulunan: dict[tuple, dict] = {}        # (asıl kopya, bölüm, boy, kim için) → görüntüsü tutan kopya
+_kilit = threading.Lock()
+
+
+def kopya_bul(cekirdek: Callable[[str, dict], object], url: str, hash_: str, hedef: dict, asil: dict, ses: int, boy: int, kim: str,
+              uygun: Callable[[str, dict], bool], surer: Callable[[], bool] = lambda: True) -> tuple[str, dict, tuple[int, int], dict] | None:
+    """Filmin istenen boydaki, zamanı asıl kopyayla eşleşen başka kopyası:
+    (adresi, bilgisi, aynı dildeki ses izleri (asılda, bunda), {"oran", "kayma"})."""
+    diller = asil["diller"]
+    anahtar = (hash_, hedef.get("season"), hedef.get("episode"), boy, kim)
+    eski = _bulunan.get(anahtar)
+    liste = [eski] if eski else adaylar(cekirdek("kaynak/bul", {"target": hedef})[0] or [], hash_, asil["sure"], boy, diller, hedef.get("title") or "")
+    for k in liste:
+        if not surer():
+            raise Olmadi("vazgeçildi")
+        try:
+            u = _ac(cekirdek, k, hedef)
+            kucuk = _bak_ya_da_bos(u) if izinli(u) else {"sure": 0}
+            if kucuk["sure"] < 30 or not kucuk["en"] or not uygun(u, kucuk):
+                continue
+            izler = _ortak_iz(diller, kucuk["diller"], ses) or ((ses, 0) if kucuk["diller"] and not diller[ses] else None)
+            s = izler and esle(url, izler[0], asil, u, izler[1], kucuk)
+        except HTTPException:
+            raise
+        except Exception as e:
+            log.info("goruntu adayi olmadi: %s", type(e).__name__)
+            continue
+        if s:
+            with _kilit:
+                _bulunan[anahtar] = k
+                while len(_bulunan) > 2000:
+                    _bulunan.pop(next(iter(_bulunan)))
+            return u, kucuk, izler, s
+    _bulunan.pop(anahtar, None)
+    return None
+
+
 def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, dict], object]) -> APIRouter:
     r = APIRouter()
     havuz = ThreadPoolExecutor(4, thread_name_prefix="goruntu")
     isler: dict[str, tuple[int, Future, float]] = {}
     son_is: dict[tuple[int, str], str] = {}     # cihazın en son isteği: öncekiler yarıda bırakılır
-    bulunan: dict[tuple, dict] = {}             # (asıl kopya, bölüm, boy) → görüntüsü tutan kopya
     kilit = threading.Lock()
-
-    def ac(k: dict, hedef: dict) -> str:
-        """Kopyanın oynatma adresi."""
-        no = cekirdek("torbox/add_magnet", {"magnet": f"magnet:?xt=urn:btih:{k['hash']}", "hash": k["hash"]})
-        for _ in range(5):
-            t = cekirdek("torbox/torrent", {"id": no})
-            if (t.get("download_present") or t.get("download_finished")) and t.get("files"):
-                break
-            time.sleep(1.5)
-        else:
-            raise Olmadi("hazır değil")
-        f = dosya_sec(t["files"], hedef, k.get("filename"))
-        if not f:
-            raise Olmadi("dosya yok")
-        return cekirdek("torbox/stream_link", {"torrent_id": no, "file_id": f["id"]})
 
     def hazirla(b: GoruntuIn, acc: int, kimlik: str) -> str:
         t0 = time.time()
@@ -177,35 +222,13 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
             return kendisi()
         if ses is None or not b.target.get("title"):
             raise Olmadi("Bu videonun küçüğü hazırlanamıyor")
-        anahtar = (b.hash, b.target.get("season"), b.target.get("episode"), b.boy)
-        eski = bulunan.get(anahtar)
-        liste = [eski] if eski else []
-        if not eski:
-            l = cekirdek("kaynak/bul", {"target": b.target})
-            liste = adaylar(l[0] or [], b.hash, asil["sure"], b.boy, diller, b.target.get("title") or "")
-        for k in liste:
-            if not surer():
-                raise Olmadi("vazgeçildi")
-            try:
-                url = ac(k, b.target)
-                kucuk = _bak_ya_da_bos(url) if izinli(url) else {"sure": 0}
-                if kucuk["sure"] < 30 or kucuk["en"] > 2000 or not kucuk["en"] or (b.boy == 1080 and (kucuk["en"] < 1300 or kucuk["kod"] != "h264")):
-                    continue
-                izler = _ortak_iz(diller, kucuk["diller"], ses) or ((ses, 0) if kucuk["diller"] and not diller[ses] else None)
-                s = izler and esle(b.url, izler[0], asil, url, izler[1], kucuk)
-            except HTTPException:
-                raise
-            except Exception as e:
-                log.info("goruntu adayi olmadi: %s", type(e).__name__)
-                continue
-            if not s:
-                continue
-            with kilit:
-                bulunan[anahtar] = k
-                while len(bulunan) > 2000:
-                    bulunan.pop(next(iter(bulunan)))
+
+        def uygun(_: str, k: dict) -> bool:
+            return k["en"] <= 2000 and not (b.boy == 1080 and (k["en"] < 1300 or k["kod"] != "h264"))
+
+        if x := kopya_bul(cekirdek, b.url, b.hash, b.target, asil, ses, b.boy, "", uygun, surer):
+            url, kucuk, _, s = x
             return yayin(lambda: Oturum(url, asil["sure"], ses, b.boy, (kucuk["en"], kucuk["boy"], kucuk["kare"]), (b.url, 1, 0.0), (s["oran"], s["kayma"], kucuk["sure"])), "kucuk kopya")
-        bulunan.pop(anahtar, None)
         # küçük kopyası yok: 1080p HEVC zorlukla da olsa canlı küçültülür, 4K küçültülemez
         if asil["en"] <= 2000 and b.boy != 1080:
             return kendisi()
