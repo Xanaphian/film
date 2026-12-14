@@ -98,6 +98,8 @@ pub struct TbTorrent {
     pub files: Vec<TbFile>,
     #[serde(deserialize_with = "lenient::string")]
     pub created_at: String,
+    /// İndirme başarısız olduysa nedeni (bağlantıdan indirmede)
+    pub error: Option<String>,
 }
 
 impl TbTorrent {
@@ -337,6 +339,67 @@ impl TorBox {
         data.as_str()
             .map(str::to_string)
             .ok_or_else(|| "TorBox link döndürmedi".into())
+    }
+
+    // ------------------------------------------------ bağlantıdan indirme
+
+    /// İnternetteki bir dosyayı TorBox'a indirtir, indirme kimliğini döndürür.
+    pub fn web_ekle(&self, link: &str) -> Result<i64> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/web_ekle", json!({ "link": link }));
+        }
+        let data = read(
+            CLIENT
+                .post(format!("{API}/webdl/createwebdownload"))
+                .header("Authorization", self.auth())
+                .multipart(reqwest::blocking::multipart::Form::new().text("link", link.to_string()))
+                .send(),
+        )?;
+        ["webdownload_id", "webdl_id", "web_id", "id"]
+            .iter()
+            .find_map(|k| data.get(k).and_then(Value::as_i64))
+            .ok_or_else(|| "TorBox indirme kimliği döndürmedi".into())
+    }
+
+    /// Bağlantıdan indirmenin durumu ve dosyaları
+    pub fn web_durum(&self, id: i64) -> Result<TbTorrent> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/web_durum", json!({ "id": id }));
+        }
+        let data = read(
+            CLIENT
+                .get(format!("{API}/webdl/mylist"))
+                .header("Authorization", self.auth())
+                .query(&[("bypass_cache", "true".to_string()), ("id", id.to_string())])
+                .send(),
+        )?;
+        let v = match data {
+            Value::Array(mut a) if !a.is_empty() => a.remove(0),
+            v => v,
+        };
+        if !v.is_object() {
+            return Err("İndirme TorBox'ta bulunamadı".into());
+        }
+        serde_json::from_value(v).map_err(|e| format!("İndirme okunamadı: {e}"))
+    }
+
+    pub fn web_link(&self, id: i64, file_id: i64) -> Result<String> {
+        if self.uzak() {
+            return crate::uzak::cagir("torbox/web_link", json!({ "id": id, "file_id": file_id }));
+        }
+        let data = read(
+            CLIENT
+                .get(format!("{API}/webdl/requestdl"))
+                .header("Authorization", self.auth())
+                .query(&[
+                    ("token", self.key.trim().to_string()),
+                    ("web_id", id.to_string()),
+                    ("file_id", file_id.to_string()),
+                    ("redirect", "false".into()),
+                ])
+                .send(),
+        )?;
+        data.as_str().map(str::to_string).ok_or_else(|| "TorBox link döndürmedi".into())
     }
 }
 

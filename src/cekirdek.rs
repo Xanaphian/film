@@ -163,6 +163,17 @@ fn isle(yol: &str, g: &Value) -> Result<Value, String> {
             ok(TB.stream_link(id, arg(g, "file_id")?)).inspect_err(|_| kimlik_unut(id))
         }
 
+        // Bağlantıdan indirme: kimin hangi indirmeye erişebildiğine server/app.py bakar
+        "torbox/web_ekle" => {
+            let link: String = arg(g, "link")?;
+            if !(link.starts_with("https://") || link.starts_with("http://")) {
+                return Err("Geçersiz bağlantı".into());
+            }
+            ok(TB.web_ekle(&link))
+        }
+        "torbox/web_durum" => ok(TB.web_durum(arg(g, "id")?)),
+        "torbox/web_link" => ok(TB.web_link(arg(g, "id")?, arg(g, "file_id")?)),
+
         "altyazi/indir" => {
             let langs: Vec<String> = arg(g, "langs")?;
             let per: usize = arg::<usize>(g, "per_lang")?.min(5);

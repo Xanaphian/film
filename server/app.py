@@ -150,6 +150,12 @@ CREATE TABLE IF NOT EXISTS altyazi_kayma (
   created INTEGER NOT NULL,
   PRIMARY KEY (video, sub, account)
 );
+CREATE TABLE IF NOT EXISTS web_indirme (
+  account_id INTEGER NOT NULL,
+  tb_id INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (account_id, tb_id)
+);
 CREATE TABLE IF NOT EXISTS translations (
   hash TEXT PRIMARY KEY,
   data TEXT NOT NULL,
@@ -1180,6 +1186,7 @@ import hafif  # noqa: E402
 import esitle  # noqa: E402
 import indir  # noqa: E402
 import izleme  # noqa: E402
+import takvim  # noqa: E402
 import birlikte  # noqa: E402
 import dublaj  # noqa: E402
 import yerli  # noqa: E402
@@ -1232,6 +1239,7 @@ def _cekirdek_sor(yol: str, govde: dict):
 app.include_router(yerli.make_router(current_account, _cekirdek_sor))
 app.include_router(goruntu.make_router(current_account, _cekirdek_sor))
 app.include_router(izleme.make_router(current_account, own_profile, db, _cekirdek_sor))
+app.include_router(takvim.make_router(current_account, own_profile, db, _cekirdek_sor))
 
 
 def _son_izlenen(acc: int, baslik: str) -> dict | None:
@@ -1274,6 +1282,26 @@ async def _oturan_altyazilar(govde: bytes) -> list | None:
     return [[f"{ad.removesuffix('.srt')}.{hashlib.sha1(('o:' + m).encode('utf-8', 'replace')).hexdigest()[:16]}.srt", m] for ad, m in l]
 
 
+# Bağlantıdan indirme TorBox'taki ortak hesapla yapılır: herkes yalnız kendi indirmesine erişir,
+# günde en çok WEB_GUNLUK bağlantı eklenir.
+WEB_GUNLUK = 25
+
+
+def _web_izin(acc: int, yol: str, govde: bytes) -> None:
+    with db() as c:
+        if yol == "torbox/web_ekle":
+            n = c.execute("SELECT COUNT(*) FROM web_indirme WHERE account_id=? AND created>?", (acc, now() - 86400)).fetchone()[0]
+            if n >= WEB_GUNLUK:
+                raise HTTPException(429, "Bugünlük bağlantı indirme sınırına ulaştın")
+            return
+        try:
+            kimlik = int(json.loads(govde or b"{}")["id"])
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, "Geçersiz istek")
+        if not c.execute("SELECT 1 FROM web_indirme WHERE account_id=? AND tb_id=?", (acc, kimlik)).fetchone():
+            raise HTTPException(404, "İndirme bulunamadı")
+
+
 @app.post("/api/cekirdek/{yol:path}")
 async def cekirdek(yol: str, request: Request, acc: int = Depends(current_account)):
     if not CEKIRDEK_YOL.match(yol):
@@ -1289,6 +1317,8 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
     govde = await request.body()
     if len(govde) > 1_000_000:
         raise HTTPException(413, "İstek çok büyük")
+    if yol.startswith("torbox/web_"):
+        _web_izin(acc, yol, govde)
     altyazi = yol == "altyazi/indir"
     if altyazi and (hazir := await _oturan_altyazilar(govde)) is not None:
         return {"sonuc": hazir}
@@ -1320,6 +1350,9 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
         return {"sonuc": detay}
     if r.status_code != 200:
         raise HTTPException(r.status_code if r.status_code in (400, 404, 502) else 502, veri.get("error") or "Hata")
+    if yol == "torbox/web_ekle":
+        with db() as c:
+            c.execute("INSERT OR REPLACE INTO web_indirme VALUES (?,?,?)", (acc, int(veri["sonuc"]), now()))
     if istek:
         # "mucize", "kulak jack" gibi yalnız Türkçe adıyla bilinenler de bulunsun
         dublaj.katalog_ekle(yol, istek, veri.get("sonuc"))

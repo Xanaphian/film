@@ -380,6 +380,35 @@ pub fn delete_comment(id: i64) -> Result<()> {
     delete(&format!("/api/comments/{id}")).map(|_| ())
 }
 
+// ---------------------------------------------------------- Yeni bölümler
+
+/// Yapımların takvimi: kimlik → bilgi (sunucunun bilmediği yapım yanıtta yok)
+pub fn takvim(kimlikler: &[String]) -> Result<std::collections::HashMap<String, crate::takvim::Bilgi>> {
+    let l: Vec<Value> = kimlikler.iter().map(|k| json!({ "id": k })).collect();
+    parse(send(CLIENT.post(url("/api/takvim")).timeout(Duration::from_secs(40)).json(&json!({ "items": l })))?)
+}
+
+/// Takip edilen dizinin çıkıp hazırlanmış, daha izlenmemiş bölümü
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct YeniBolum {
+    pub id: String,
+    pub sezon: u32,
+    pub bolum: u32,
+    pub goruldu: bool,
+    pub ad: String,
+    pub kind: String,
+    pub poster: Option<String>,
+}
+
+pub fn yeni_bolumler(profile: i64) -> Result<Vec<YeniBolum>> {
+    parse(get(&format!("/api/profiles/{profile}/yeni"))?)
+}
+
+pub fn yeni_goruldu(profile: i64) -> Result<()> {
+    post(&format!("/api/profiles/{profile}/yeni/goruldu"), json!({})).map(|_| ())
+}
+
 // --------------------------------------------------------------- Sohbet
 
 pub fn chat(after: i64) -> Result<Vec<ChatMsg>> {

@@ -76,6 +76,8 @@ enum Msg {
     Watch(Event),
     WatchDone(Result<Outcome, String>),
     Library(Result<Vec<TbTorrent>, String>),
+    /// Profil, hazırlanmış yeni bölümler
+    YeniBolumler(i64, Vec<crate::backend::YeniBolum>),
     KeyTest(Result<String, String>),
     /// Birlikte izleme odası açıldı / açılamadı
     OdaAcildi(Result<Arc<Oda>, String>),
@@ -200,6 +202,8 @@ enum Action {
     PlayDownload(String),
     OpenFolder,
     LibTab(LibTab),
+    /// Yapıştırılan bağlantı ya da magnet TorBox üzerinden indirilir
+    WebIndir(String),
     EpRange(u32),
     ToggleAlt,
     /// true Türkçe dublaj, false altyazılı
@@ -235,6 +239,13 @@ pub struct App {
     /// Satır kaydırma istekleri (ok düğmeleri)
     scroll_req: HashMap<String, f32>,
     last_update_check: f64,
+    /// Takip edilen dizilerin hazırlanmış yeni bölümleri; en son hangi profil için ne zaman soruldu
+    yeni_bolumler: Vec<crate::backend::YeniBolum>,
+    yeni_soruldu: (i64, f64),
+    /// Kütüphanem > İndirilenler'e yapıştırılan bağlantı
+    web_input: String,
+    /// Açık sayfadaki yapımın takvimi
+    takvim: Option<(String, crate::takvim::Bilgi)>,
     detail: Option<Detail>,
     images: HashMap<String, Img>,
     /// resmin son kullanıldığı kare (uzun süre görünmeyen dokular bellekten atılır)
@@ -519,6 +530,10 @@ impl App {
             nav_under: None,
             scroll_req: HashMap::new(),
             last_update_check: 0.0,
+            yeni_bolumler: vec![],
+            yeni_soruldu: (0, 0.0),
+            web_input: String::new(),
+            takvim: None,
             detail: None,
             images: HashMap::new(),
             img_used: HashMap::new(),
@@ -1227,6 +1242,35 @@ impl App {
         });
     }
 
+    fn yeni_bolum_sor(&self, ctx: &egui::Context) {
+        let (pid, tx, ctx) = (self.social.profile_id(), self.tx.clone(), ctx.clone());
+        if pid == 0 {
+            return;
+        }
+        std::thread::spawn(move || {
+            if let Ok(l) = crate::backend::yeni_bolumler(pid) {
+                let _ = tx.send(Msg::YeniBolumler(pid, l));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn yeni_bolum_geldi(&mut self, pid: i64, l: Vec<crate::backend::YeniBolum>, ctx: &egui::Context) {
+        if pid != self.social.profile_id() {
+            return;
+        }
+        // izlerken haber verilmez, sonraki soruşta söylenir
+        let yeni: Vec<_> = l.iter().filter(|y| !y.goruldu).collect();
+        if let (Some(y), true) = (yeni.first(), self.playback.is_none()) {
+            let ad = format!("{} {}. bölüm izlemeye hazır", y.ad, y.bolum);
+            self.toast(ctx, if yeni.len() > 1 { format!("{ad} · {} yeni bölüm daha", yeni.len() - 1) } else { ad }, false);
+            // pencere arkadaysa görev çubuğunda yanar
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            std::thread::spawn(move || crate::backend::yeni_goruldu(pid));
+        }
+        self.yeni_bolumler = l;
+    }
+
     fn check_update(&mut self, ctx: &egui::Context, manual: bool) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -1309,6 +1353,7 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Catalog(feed, id, skip, res) => self.on_catalog(feed, id, skip, res),
+                Msg::YeniBolumler(pid, l) => self.yeni_bolum_geldi(pid, l, ctx),
                 Msg::Resmi(id, l, eslesti) => {
                     if let Some(d) = self.detail.as_mut().filter(|d| d.preview.id == id) {
                         // boş liste: eşleme gecikti, eldeki videolar kalır
@@ -1713,6 +1758,13 @@ impl App {
                     let dir = downloads::folder();
                     let _ = std::fs::create_dir_all(&dir);
                     ctx.open_url(egui::OpenUrl::same_tab(format!("file:///{}", dir.to_string_lossy().replace('\\', "/"))));
+                }
+                Action::WebIndir(s) => {
+                    let c = ctx.clone();
+                    match self.downloads.baglanti(&s, self.tb(), self.cfg.clone(), move || c.request_repaint()) {
+                        Ok(()) => self.web_input.clear(),
+                        Err(e) => self.toast(ctx, e, true),
+                    }
                 }
                 Action::LibTab(t) => {
                     self.lib_tab = t;
@@ -2485,6 +2537,15 @@ impl eframe::App for App {
         } else if now - self.last_update_check > 1800.0 && self.update.is_none() {
             self.last_update_check = now;
             self.check_update(ctx, false);
+        }
+        // Takip edilen dizilerin yeni bölümleri: profil açılınca ve 5 dakikada bir
+        let pid = self.social.profile_id();
+        if pid != self.yeni_soruldu.0 || now - self.yeni_soruldu.1 > 300.0 {
+            if pid != self.yeni_soruldu.0 {
+                self.yeni_bolumler.clear();
+            }
+            self.yeni_soruldu = (pid, now);
+            self.yeni_bolum_sor(ctx);
         }
         self.process_messages(ctx);
         self.evict_images(ctx);

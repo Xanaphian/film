@@ -53,6 +53,10 @@ pub struct Item {
     pub state: State,
     pub status: String,
     pub created: u64,
+    /// Yapıştırılan bağlantı ya da magnet (film değil, genel indirme)
+    pub baglanti: Option<String>,
+    /// Bağlantının TorBox'taki indirme kimliği
+    pub tb_id: Option<i64>,
     #[serde(skip)]
     pub speed: u64,
 }
@@ -179,8 +183,12 @@ impl Downloads {
             if let Some(it) = l.iter().find(|i| i.key == key) {
                 if delete_file {
                     if let Some(p) = &it.path {
+                        // çok dosyalı indirme kendi klasöründe durur; indirme klasörünün dışına dokunulmaz
+                        if it.baglanti.is_some() && p.is_dir() && p.parent() == Some(folder().as_path()) {
+                            let _ = std::fs::remove_dir_all(p);
+                        }
                         let _ = std::fs::remove_file(p);
-                        let _ = std::fs::remove_file(p.with_extension("part"));
+                        let _ = std::fs::remove_file(if it.baglanti.is_some() { parca_yolu(p) } else { p.with_extension("part") });
                     }
                     for s in &it.subs {
                         let _ = std::fs::remove_file(s);
@@ -209,6 +217,7 @@ impl Downloads {
             if let Some(p) = prev {
                 // tekrar denemede yarım dosya ve sürüm korunur
                 item.path = item.path.or(p.path);
+                item.tb_id = item.tb_id.or(p.tb_id);
                 if item.hash.is_empty() {
                     item.hash = p.hash;
                     item.source_title = p.source_title;
@@ -223,7 +232,10 @@ impl Downloads {
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            let res = me.run(&item, source, &tb, &cfg, &cancel, &repaint);
+            let res = match &item.baglanti {
+                Some(a) => me.baglanti_indir(&item, a, &tb, &cancel, &repaint),
+                None => me.run(&item, source, &tb, &cfg, &cancel, &repaint),
+            };
             match res {
                 Ok(()) => me.update(&key, |i| {
                     i.state = State::Done;
@@ -327,15 +339,27 @@ impl Downloads {
         }
         self.update(&key, |i| i.subs = subs, true);
 
-        // Dosya: önce .part olarak iner, bitince adı düzeltilir. Yarım kalırsa kaldığı yerden devam eder.
+        // Dosya: önce .part olarak iner, bitince adı düzeltilir
         let part = dest.with_extension("part");
-        let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        let done = self.dosya_indir(&key, &url, &dest, &part, (0, size), cancel, repaint)?;
+        self.update(&key, |i| {
+            i.done = done;
+            i.total = done;
+        }, true);
+        Ok(())
+    }
+
+    /// Tek dosyayı `part`a indirip bitince `dest`e taşır; yarım kalan kaldığı yerden sürer.
+    /// `(onceki, toplam)`: aynı kayıttaki daha önce inmiş dosyalar ve hepsinin boyutu.
+    #[allow(clippy::too_many_arguments)]
+    fn dosya_indir(&self, key: &str, url: &str, dest: &Path, part: &Path, (onceki, toplam): (u64, u64), cancel: &AtomicBool, repaint: &dyn Fn()) -> Result<u64, String> {
+        let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(20))
             .timeout(None::<Duration>)
             .build()
             .map_err(|e| e.to_string())?;
-        let mut req = client.get(&url);
+        let mut req = client.get(url);
         if have > 0 {
             req = req.header("Range", format!("bytes={have}-"));
         }
@@ -346,14 +370,14 @@ impl Downloads {
             .write(true)
             .append(resumed)
             .truncate(!resumed)
-            .open(&part)
+            .open(part)
             .map_err(|e| format!("Dosya yazılamadı: {e}"))?;
         let mut done = if resumed { have } else { 0 };
-        let total = if resumed { have + resp.content_length().unwrap_or(0) } else { resp.content_length().unwrap_or(size) };
-        self.update(&key, |i| {
+        let total = if resumed { have + resp.content_length().unwrap_or(0) } else { resp.content_length().unwrap_or(0) };
+        self.update(key, |i| {
             i.state = State::Downloading;
-            i.total = total.max(size);
-            i.done = done;
+            i.total = toplam.max(onceki + total);
+            i.done = onceki + done;
             i.status = "İniyor".into();
         }, true);
 
@@ -374,8 +398,8 @@ impl Downloads {
             let el = tick.elapsed();
             if el >= Duration::from_millis(700) {
                 let speed = (since as f64 / el.as_secs_f64()) as u64;
-                self.update(&key, |i| {
-                    i.done = done;
+                self.update(key, |i| {
+                    i.done = onceki + done;
                     i.speed = speed;
                 }, false);
                 tick = Instant::now();
@@ -386,14 +410,239 @@ impl Downloads {
         file.flush().map_err(|e| e.to_string())?;
         drop(file);
         if dest.exists() {
-            let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(dest);
         }
-        std::fs::rename(&part, &dest).map_err(|e| format!("Dosya taşınamadı: {e}"))?;
+        std::fs::rename(part, dest).map_err(|e| format!("Dosya taşınamadı: {e}"))?;
+        Ok(done)
+    }
+
+    /// Yapıştırılan bağlantıyı (http ya da magnet) TorBox üzerinden indirmeye başlar.
+    pub fn baglanti(&self, adres: &str, tb: TorBox, cfg: Config, repaint: impl Fn() + Send + 'static) -> Result<(), String> {
+        let adres = adres.trim();
+        let magnet = magnet_hash(adres);
+        if adres.to_lowercase().starts_with("magnet:") && magnet.is_none() {
+            return Err("Bu magnet okunamadı".into());
+        }
+        if magnet.is_none() && !(adres.starts_with("https://") || adres.starts_with("http://")) {
+            return Err("http ile başlayan bir bağlantı ya da magnet yapıştır".into());
+        }
+        let key = format!("baglanti:{}", magnet.as_deref().unwrap_or(adres));
+        if self.get(&key).is_some_and(|i| i.active()) {
+            return Err("Bu zaten iniyor".into());
+        }
+        let item = Item { key, title: adres_adi(adres), baglanti: Some(adres.to_string()), ..Default::default() };
+        self.start(item, None, tb, cfg, repaint);
+        Ok(())
+    }
+
+    fn baglanti_indir(&self, item: &Item, adres: &str, tb: &TorBox, cancel: &AtomicBool, repaint: &dyn Fn()) -> Result<(), String> {
+        let key = item.key.clone();
+        let magnet = magnet_hash(adres);
+        let bak = |id: i64| if magnet.is_some() { tb.torrent(id) } else { tb.web_durum(id) };
+        self.update(&key, |i| i.status = "TorBox'a ekleniyor…".into(), false);
+        repaint();
+        // yarıda kalan indirme TorBox'ta duruyorsa yeniden eklenmez
+        let id = match item.tb_id.filter(|id| bak(*id).is_ok_and(|t| !basarisiz(&t))) {
+            Some(id) => id,
+            None => match &magnet {
+                Some(h) => tb.add_magnet(adres, h)?,
+                None => match tb.web_ekle(adres) {
+                    Ok(id) => id,
+                    // TorBox'ın tanımadığı site: adres doğrudan bir dosyaysa bilgisayara buradan iner
+                    Err(e) if e.contains("UNSUPPORTED_SITE") => return self.dogrudan_indir(item, adres, cancel, repaint),
+                    Err(e) => return Err(e),
+                },
+            },
+        };
+        self.update(&key, |i| i.tb_id = Some(id), true);
+        let bas = Instant::now();
+        let mut hata = 0;
+        let t = loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("İptal edildi".into());
+            }
+            match bak(id) {
+                Ok(t) if t.ready() && !t.files.is_empty() => break t,
+                Ok(t) if basarisiz(&t) => {
+                    let neden = t.error.filter(|e| !e.is_empty()).unwrap_or(t.download_state);
+                    return Err(format!("TorBox indiremedi: {neden}"));
+                }
+                Ok(t) => {
+                    hata = 0;
+                    let pct = if t.progress <= 1.0 { t.progress * 100.0 } else { t.progress };
+                    self.update(&key, |i| i.status = format!("TorBox indiriyor · %{pct:.0}"), false);
+                }
+                // yeni eklenen hemen listede görünmeyebilir, bağlantı bir an kopabilir
+                Err(e) => {
+                    hata += 1;
+                    if hata > 8 {
+                        return Err(e);
+                    }
+                }
+            }
+            repaint();
+            if bas.elapsed() > Duration::from_secs(12 * 3600) {
+                return Err("TorBox 12 saatte indiremedi".into());
+            }
+            std::thread::sleep(Duration::from_secs(4));
+        };
+        let mut dosyalar: Vec<(i64, String, u64)> =
+            t.files.iter().map(|f| (f.id, dosya_adi(if f.short_name.is_empty() { &f.name } else { &f.short_name }), f.size)).collect();
+        // aynı adlı dosyalar (ör. her klasörde "info.txt") birbirinin üstüne yazılmasın
+        let mut gorulen = std::collections::HashSet::new();
+        for (id, ad, _) in dosyalar.iter_mut() {
+            if !gorulen.insert(ad.to_lowercase()) {
+                *ad = format!("{id} {ad}");
+            }
+        }
+        let klasor = dosyalar.len() > 1;
+        let ad = match dosyalar.first() {
+            Some(tek) if !klasor => tek.1.clone(),
+            _ => dosya_adi(if t.name.is_empty() { &item.title } else { &t.name }),
+        };
+        let toplam: u64 = dosyalar.iter().map(|d| d.2).sum();
+        let kok = item.path.clone().unwrap_or_else(|| bos_yol(&folder(), &ad));
+        std::fs::create_dir_all(if klasor { kok.as_path() } else { kok.parent().unwrap_or(&kok) }).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
         self.update(&key, |i| {
-            i.done = done;
-            i.total = done;
+            i.title = ad.clone();
+            i.path = Some(kok.clone());
+            i.total = toplam;
+        }, true);
+        let mut inen = 0;
+        for (fid, ad, boyut) in dosyalar {
+            let dest = if klasor { kok.join(&ad) } else { kok.clone() };
+            // tekrar denemede tamamı inmiş olanlar atlanır
+            if std::fs::metadata(&dest).is_ok_and(|m| boyut > 0 && m.len() == boyut) {
+                inen += boyut;
+                continue;
+            }
+            let url = if magnet.is_some() { tb.stream_link(id, fid)? } else { tb.web_link(id, fid)? };
+            inen += self.dosya_indir(&key, &url, &dest, &parca_yolu(&dest), (inen, toplam), cancel, repaint)?;
+        }
+        self.update(&key, |i| {
+            i.done = inen;
+            i.total = inen;
         }, true);
         Ok(())
+    }
+}
+
+impl Downloads {
+    fn dogrudan_indir(&self, item: &Item, adres: &str, cancel: &AtomicBool, repaint: &dyn Fn()) -> Result<(), String> {
+        let key = item.key.clone();
+        self.update(&key, |i| i.status = "Doğrudan indiriliyor…".into(), false);
+        repaint();
+        let r = crate::http::CLIENT.get(adres).send().and_then(|r| r.error_for_status()).map_err(|_| "Bu adres açılamadı".to_string())?;
+        let tur = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        if tur.starts_with("text/html") {
+            return Err("Bu siteden indirilemiyor. Dosyanın kendi bağlantısını yapıştır.".into());
+        }
+        let son = r.url().to_string();
+        let boyut = r.content_length().unwrap_or(0);
+        drop(r);
+        let ad = dosya_adi(&if Path::new(&item.title).extension().is_some() { item.title.clone() } else { adres_adi(&son) });
+        let dest = item.path.clone().unwrap_or_else(|| bos_yol(&folder(), &ad));
+        std::fs::create_dir_all(folder()).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+        self.update(&key, |i| {
+            i.title = ad;
+            i.path = Some(dest.clone());
+            i.total = boyut;
+        }, true);
+        let n = self.dosya_indir(&key, adres, &dest, &parca_yolu(&dest), (0, boyut), cancel, repaint)?;
+        self.update(&key, |i| {
+            i.done = n;
+            i.total = n;
+        }, true);
+        Ok(())
+    }
+}
+
+/// "film.zip" → "film.zip.part"
+fn parca_yolu(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_os_string();
+    s.push(".part");
+    s.into()
+}
+
+fn basarisiz(t: &crate::torbox::TbTorrent) -> bool {
+    let d = t.download_state.to_lowercase();
+    !t.ready() && (d.contains("fail") || d.contains("error"))
+}
+
+/// Magnetin btih özeti (40 hane onaltılık ya da 32 hane base32)
+fn magnet_hash(s: &str) -> Option<String> {
+    let q = s.strip_prefix("magnet:?")?;
+    let h = q.split('&').find_map(|p| p.strip_prefix("xt=urn:btih:"))?.to_lowercase();
+    (matches!(h.len(), 32 | 40) && h.chars().all(|c| c.is_ascii_alphanumeric())).then_some(h)
+}
+
+/// TorBox adı gelene kadar listede görünen ad
+fn adres_adi(s: &str) -> String {
+    let coz = |x: &str| urlencoding::decode(&x.replace('+', " ")).map(|c| c.to_string()).unwrap_or_else(|_| x.to_string());
+    let ad = match s.strip_prefix("magnet:?") {
+        Some(q) => q.split('&').find_map(|p| p.strip_prefix("dn=")).map(coz).unwrap_or_default(),
+        None => {
+            let y = s.split("://").nth(1).unwrap_or(s).split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+            coz(y.rsplit('/').next().unwrap_or(y))
+        }
+    };
+    let ad = safe_name(&ad);
+    if ad.is_empty() { "İndirme".into() } else { ad }
+}
+
+/// Sunucudan gelen ad yalnız dosya adıdır: klasör kısmı ve Windows'ta geçersiz olanlar atılır.
+fn dosya_adi(s: &str) -> String {
+    let ad = s.rsplit(['/', '\\']).next().unwrap_or(s);
+    let p = Path::new(ad);
+    let uzanti = p.extension().map(|e| safe_name(&e.to_string_lossy())).filter(|e| !e.is_empty() && e.len() <= 10);
+    let govde = match &uzanti {
+        Some(_) => safe_name(&p.file_stem().unwrap_or_default().to_string_lossy()),
+        None => safe_name(ad),
+    };
+    // CON, NUL gibi adlar Windows'ta aygıttır
+    let ilk = govde.split('.').next().unwrap_or("").to_uppercase();
+    let aygit = ["CON", "PRN", "AUX", "NUL"].contains(&ilk.as_str()) || (ilk.len() == 4 && (ilk.starts_with("COM") || ilk.starts_with("LPT")));
+    let govde = if govde.is_empty() || aygit { format!("dosya {govde}").trim().to_string() } else { govde };
+    match uzanti {
+        Some(u) => format!("{govde}.{u}"),
+        None => govde,
+    }
+}
+
+/// Klasörde aynı adda dosya varsa "ad (2).zip"
+fn bos_yol(dir: &Path, ad: &str) -> PathBuf {
+    let p = Path::new(ad);
+    let g = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let u = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut y = dir.join(ad);
+    let mut n = 2;
+    while y.exists() || parca_yolu(&y).exists() {
+        y = dir.join(format!("{g} ({n}){u}"));
+        n += 1;
+    }
+    y
+}
+
+#[cfg(test)]
+mod baglanti_testleri {
+    use super::*;
+
+    #[test]
+    fn baglanti_adlari() {
+        assert_eq!(adres_adi("https://ornek.com/a/Oyun%20Kurulum.zip?x=1"), "Oyun Kurulum.zip");
+        let m = "magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&dn=Ubuntu+24.04";
+        assert_eq!(adres_adi(m), "Ubuntu 24.04");
+        assert_eq!(magnet_hash(m).unwrap().len(), 40);
+        assert_eq!(magnet_hash("magnet:?xt=urn:btih:kisa"), None);
+    }
+
+    #[test]
+    fn gelen_ad_klasorden_cikamaz() {
+        assert_eq!(dosya_adi("../../Windows/a.exe"), "a.exe");
+        assert_eq!(dosya_adi("..\\..\\b.zip"), "b.zip");
+        assert_eq!(dosya_adi(".."), "dosya");
+        assert_eq!(dosya_adi("con.txt"), "dosya con.txt");
+        assert_eq!(dosya_adi("a.tar.gz"), "a.tar.gz");
     }
 }
 

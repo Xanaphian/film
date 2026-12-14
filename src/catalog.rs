@@ -67,6 +67,9 @@ pub struct Episode {
     pub title: String,
     pub thumbnail: Option<String>,
     pub overview: Option<String>,
+    /// Yayın anı ("2026-12-25T08:00:00.000Z"); kaynak vermiyorsa yok
+    #[serde(default)]
+    pub yayin: Option<String>,
     /// Kaynak arama için hedef
     pub target: Target,
 }
@@ -396,6 +399,7 @@ pub fn meta(p: &Preview) -> Result<Meta> {
                 title: ep_title,
                 thumbnail: s(vid, "thumbnail"),
                 overview,
+                yayin: s(vid, "released").or_else(|| s(vid, "firstAired")),
                 target,
             });
         }

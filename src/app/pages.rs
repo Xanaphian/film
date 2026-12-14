@@ -174,6 +174,12 @@ impl App {
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("scroll_top"), true));
     }
 
+    /// Daha yayınlanmamış bölümün tarihi
+    fn yayin_tarihi(&self, m: &Meta, e: &catalog::Episode) -> Option<String> {
+        let b = self.takvim.as_ref().filter(|(id, _)| *id == m.preview.id).map(|x| &x.1);
+        crate::takvim::cikmadi(e, m.preview.kind == Kind::Anime, b)
+    }
+
     /// Detay sayfası için varsayılan hedef: film ya da kaldığı/ilk bölüm.
     fn default_target(&self, m: &Meta) -> Option<Target> {
         if m.episodes.is_empty() {
@@ -185,7 +191,8 @@ impl App {
                 let i = m.episodes.iter().position(|e| Some(e.season) == h.season && Some(e.episode) == h.episode)?;
                 // bitirdiyse bir sonraki bölüm
                 if h.finished() {
-                    m.episodes.get(i + 1)
+                    // sıradaki daha çıkmadıysa son izlenende kalır
+                    m.episodes.get(i + 1).filter(|e| self.yayin_tarihi(m, e).is_none()).or(m.episodes.get(i))
                 } else {
                     m.episodes.get(i)
                 }
@@ -415,7 +422,12 @@ impl App {
             }
             ui.add_space(6.0);
             let title = ui.add(egui::Label::new(RichText::new(&name).font(t::fs(13.5)).color(t::TEXT)).truncate().sense(Sense::click()));
-            ui.label(RichText::new(year_kind(p)).font(t::f(12.0)).color(t::TEXT_FAINT));
+            // yeni bölüm tarihi varsa yılın yerine o; yılı bilinmeyen liste kartlarında bölüm sayısı
+            let yeni = self.yeni_bolumler.iter().find(|y| y.id == p.id).map(|y| (format!("{}. bölüm hazır", y.bolum), true));
+            let (alt, one) = yeni
+                .or_else(|| crate::takvim::bak(&p.id, p.kind, &ctx)?.kart(p.year.is_none()))
+                .unwrap_or_else(|| (year_kind(p), false));
+            ui.add(egui::Label::new(RichText::new(alt).font(t::f(12.0)).color(if one { t::READY_FG } else { t::TEXT_FAINT })).truncate());
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || title.clicked() {
                 acts.push(Action::Open(p.clone()));
             }
@@ -729,12 +741,43 @@ impl App {
         ui.add_space(22.0);
     }
 
+    /// Takip edilen dizilerin çıkıp hazırlanmış bölümleri
+    fn yeni_bolum_satiri(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let mut gorulen = std::collections::HashSet::new();
+        let l: Vec<Preview> = self
+            .yeni_bolumler
+            .iter()
+            .filter(|y| gorulen.insert(y.id.clone()))
+            .map(|y| Preview {
+                id: y.id.clone(),
+                kind: Kind::from_key(&y.kind),
+                stype: if y.kind == "anime" { "anime" } else { "series" }.into(),
+                name: y.ad.clone(),
+                poster: y.poster.clone(),
+                year: None,
+                background: None,
+                rating: None,
+                description: None,
+                genres: vec![],
+            })
+            .collect();
+        if l.is_empty() {
+            return;
+        }
+        section_title(ui, "Yeni bölümler hazır");
+        ui.add_space(4.0);
+        let w = Self::card_width(ui.available_width(), 170.0);
+        self.carousel(ui, "yeni-bolum", l.len(), w, &mut |app, ui, i| app.poster_card(ui, &l[i], w, acts));
+        ui.add_space(22.0);
+    }
+
     pub(super) fn home(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
         self.ensure_feed(&Feed::new(Kind::Movie, Src::Top), &ctx);
         self.ensure_feed(&Feed::new(Kind::Series, Src::Top), &ctx);
         self.hero(ui, acts);
         ui.add_space(6.0);
+        self.yeni_bolum_satiri(ui, acts);
         self.continue_row(ui, acts);
         self.personal_rows(ui, acts);
         let more = |k: Kind| Some(Action::Nav(Page::Browse(k)));
@@ -915,6 +958,11 @@ impl App {
         let error = d.error.clone();
         let name = extras.as_ref().and_then(|x| x.display_title()).unwrap_or_else(|| self.display_name(&d.preview).to_string());
         let name = if name.is_empty() { preview.name.clone() } else { name };
+        let takvim = crate::takvim::bak(&preview.id, preview.kind, &ctx);
+        let gelecek = takvim.as_ref().and_then(|b| b.gelecek());
+        // daha hiç bölümü çıkmamış: İzle yerine tarih yazar
+        let baslamadi = takvim.as_ref().is_some_and(|b| b.baslamadi());
+        self.takvim = takvim.map(|b| (preview.id.clone(), b));
 
         let w = ui.available_width();
         let hero_h = (w * 0.42).clamp(500.0, 640.0);
@@ -962,7 +1010,13 @@ impl App {
                 if let Some(c) = meta.as_ref().and_then(|m| m.country.clone()) {
                     top.push(c.split(',').next().unwrap_or(&c).trim().to_string());
                 }
-                ui.label(RichText::new(top.join("  ·  ")).font(t::fm(13.0)).color(t::TEXT_DIM));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new(top.join("  ·  ")).font(t::fm(13.0)).color(t::TEXT_DIM));
+                    if let Some(g) = &gelecek {
+                        ui.label(RichText::new(format!("  ·  {g}")).font(t::fm(13.0)).color(t::READY_FG));
+                    }
+                });
                 // Yapımın logosu varsa büyük başlık yerine logo
                 let logo = meta.as_ref().and_then(|m| m.logo.clone()).and_then(|u| self.texture(&u, (800, 310), &ctx));
                 match logo {
@@ -1018,7 +1072,9 @@ impl App {
                 if let Some(e) = &error {
                     ui.label(RichText::new(e).color(t::DANGER));
                 }
-                if meta.is_some() {
+                if baslamadi {
+                    t::pill(ui, gelecek.as_deref().unwrap_or("Daha yayınlanmadı"), false);
+                } else if meta.is_some() {
                     self.watch_panel(ui, &extras, &meta, acts);
                 }
                 ui.add_space(8.0);
@@ -1034,7 +1090,7 @@ impl App {
         }
 
         if let Some(m) = &meta {
-            if !m.episodes.is_empty() {
+            if !m.episodes.is_empty() || baslamadi {
                 ui.add_space(8.0);
                 self.episodes(ui, m, acts);
             } else if let Some(l) = self.detail.as_ref().filter(|d| d.resmi_acik && d.resmi.len() > 1).map(|d| d.resmi.clone()) {
@@ -1335,6 +1391,26 @@ impl App {
                 }
             }
         });
+        let anime = m.preview.kind == Kind::Anime;
+        let takvim = self.takvim.clone().filter(|(id, _)| *id == m.preview.id).map(|x| x.1);
+        if let Some(g) = takvim.as_ref().and_then(|b| b.gelecek()).filter(|_| !dublajli) {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                egui::Frame::new()
+                    .fill(t::SURFACE)
+                    .stroke(Stroke::new(1.0, t::BORDER))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::symmetric(18, 14))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(g).font(t::fs(15.0)).color(t::READY_FG));
+                            let not = "Çıkınca burada listelenir. İzliyorsan ya da listene eklediysen kendiliğinden hazırlanır, haber verilir.";
+                            ui.label(RichText::new(not).font(t::f(13.0)).color(t::TEXT_DIM));
+                        });
+                    });
+            });
+        }
         // Çok uzun sezonlar (One Piece gibi) 100'erli parçalara bölünür
         let eps: Vec<_> = if all.len() as u32 > EP_CHUNK {
             ui.add_space(4.0);
@@ -1396,6 +1472,19 @@ impl App {
                                     acts.push(Action::WatchResmi(v.id.clone(), format!("{} · S{} B{} · {}", m.preview.name, e.season, e.episode, v.ad)));
                                 }
                             }
+                            return;
+                        }
+                        if let Some(tarih) = crate::takvim::cikmadi(e, anime, takvim.as_ref()) {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(cw, ih), Sense::hover());
+                            if ui.is_rect_visible(rect) {
+                                ui.painter().rect_filled(rect, CornerRadius::same(10), t::SURFACE_2);
+                                if let Some(tx) = e.thumbnail.as_deref().and_then(|u| self.texture(u, (640, 360), &ctx)) {
+                                    t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 10, Color32::from_gray(70));
+                                }
+                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, tarih, t::fs(16.0), t::READY_FG);
+                            }
+                            ui.add_space(6.0);
+                            ui.add(egui::Label::new(RichText::new(format!("{}. {}", e.episode, e.title)).font(t::fs(13.5)).color(t::TEXT_FAINT)).truncate());
                             return;
                         }
                         let (rect, r) = ui.allocate_exact_size(Vec2::new(cw, ih), Sense::click());
@@ -1755,6 +1844,25 @@ impl App {
             }
         });
         ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.web_input)
+                    .hint_text(RichText::new("Bağlantı ya da magnet yapıştır").color(t::TEXT_FAINT))
+                    .font(t::f(14.0))
+                    .margin(Vec2::new(14.0, 9.0))
+                    .desired_width((ui.available_width() - PAD - 130.0).min(820.0)),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (t::pill_small(ui, "İndir", true).clicked() || enter) && !self.web_input.trim().is_empty() {
+                acts.push(Action::WebIndir(self.web_input.trim().to_string()));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            ui.label(RichText::new("Mega, MediaFire, Google Drive, GitHub gibi siteler ve magnet. Önce TorBox indirir, sonra hızlıca bilgisayarına iner.").font(t::f(12.5)).color(t::TEXT_FAINT));
+        });
+        ui.add_space(14.0);
         if items.is_empty() {
             self.empty_note(ui, "Henüz indirme yok. Bir filmin ya da dizinin sayfasında İndir'e bas; dosya Masaüstüne iner.");
         }
@@ -1805,7 +1913,11 @@ impl App {
                                         if t::pill_small(ui, "Sil", false).on_hover_text("Dosyayı da siler").clicked() {
                                             acts.push(Action::DlRemove(it.key.clone(), true));
                                         }
-                                        if t::pill_small(ui, "▶ Oynat", true).clicked() {
+                                        if it.baglanti.is_some() && !it.path.as_ref().is_some_and(|p| play::is_video(&p.to_string_lossy())) {
+                                            if t::pill_small(ui, "Klasörü aç", true).clicked() {
+                                                acts.push(Action::OpenFolder);
+                                            }
+                                        } else if t::pill_small(ui, "▶ Oynat", true).clicked() {
                                             acts.push(Action::PlayDownload(it.key.clone()));
                                         }
                                     }

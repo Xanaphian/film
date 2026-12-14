@@ -28,6 +28,7 @@ mod tmdb;
 mod downloads;
 mod local;
 mod spor;
+mod takvim;
 mod uzak;
 
 fn app_icon() -> egui::IconData {

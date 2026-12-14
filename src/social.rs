@@ -1585,7 +1585,17 @@ impl SocialUi {
                                 }
                                 let g = ui.painter().layout_no_wrap(crate_clip(&pv.name, 20), t::fs(12.5), t::TEXT);
                                 ui.painter().galley(Pos2::new(prect.left(), prect.bottom() + 5.0), g, t::TEXT);
-                                let g = ui.painter().layout_no_wrap(note.clone(), t::f(11.5), t::TEXT_FAINT);
+                                let (note, renk) = match crate::takvim::bak(&pv.id, pv.kind, ctx).filter(|_| tab != ProfileTab::History).and_then(|b| b.kart(true)) {
+                                    Some((y, one)) => {
+                                        // dar kart: uzun tarihte saat kesik görüneceğine hiç yazılmaz
+                                        let y = if y.chars().count() > 26 { y.split(" · ").next().unwrap_or(&y).to_string() } else { y };
+                                        (y, if one { t::READY_FG } else { t::TEXT_FAINT })
+                                    }
+                                    None => (note.clone(), t::TEXT_FAINT),
+                                };
+                                let mut is = egui::text::LayoutJob::simple_singleline(note, t::f(11.5), renk);
+                                is.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                                let g = ui.painter().layout_job(is);
                                 ui.painter().galley(Pos2::new(prect.left(), prect.bottom() + 22.0), g, t::TEXT_FAINT);
                                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !pv.id.is_empty() {
                                     open = Some(pv.clone());

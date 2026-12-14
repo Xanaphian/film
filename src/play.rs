@@ -1341,6 +1341,7 @@ mod tests {
             episode: e,
             title: format!("B{e}"),
             thumbnail: None,
+            yayin: None,
             overview: None,
             target: Target::default(),
         };
