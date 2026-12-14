@@ -7,6 +7,8 @@
 # İmza: depo ayarlarında şu iki secret varsa APK sabit anahtarla imzalanır
 #   ANDROID_KEYSTORE_BASE64    (keystore dosyasının, PKCS12, base64 hâli)
 #   ANDROID_KEYSTORE_PASSWORD
+# base64 dosyası elle seçilmez, panoya bütünüyle alınır (PowerShell):
+#   Get-Content keystore-base64.txt -Raw | Set-Clipboard
 # Yoksa APK her derlemede değişen hata ayıklama anahtarıyla imzalanır: kurulur ama eskisinin
 # ÜSTÜNE kurulamaz ("Uygulama yüklenmedi"), önce eskisini kaldırmak gerekir. Anahtar
 # değişmemeli; parmak izi IMZA ile denetlenir (gizli değildir, her APK'nın içinde vardır).
