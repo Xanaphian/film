@@ -130,6 +130,11 @@ fn butce() -> bool {
 }
 
 fn baglanti_al(tb: &TorBox, target: &Target, s: &Source) -> Result<Baglanti> {
+    baglanti_al_(tb, target, s, false)
+}
+
+/// `istendi`: kullanıcı seçti ya da "İzle"ye bastı, saatlik hazırlık sınırı uygulanmaz.
+fn baglanti_al_(tb: &TorBox, target: &Target, s: &Source, istendi: bool) -> Result<Baglanti> {
     if !s.cached {
         return Err("kopya TorBox'ta hazır değil".into());
     }
@@ -144,7 +149,7 @@ fn baglanti_al(tb: &TorBox, target: &Target, s: &Source) -> Result<Baglanti> {
     };
     // aynı kopyayı iki iş birden isterse ikincisi birincinin sonucunu bekler
     h.get_or_init(|| {
-        if !butce() {
+        if !butce() && !istendi {
             return Err("saatlik hazırlık sınırı".into());
         }
         let t0 = Instant::now();
@@ -163,7 +168,12 @@ fn baglanti_al(tb: &TorBox, target: &Target, s: &Source) -> Result<Baglanti> {
 
 /// Birlikte izlemede sıradaki film: misafir de aynı adresten hazırlanır.
 pub fn adres(tb: &TorBox, target: &Target, s: &Source) -> Option<String> {
-    baglanti_al(tb, target, s).ok().map(|b| b.url)
+    baglanti_al_(tb, target, s, true).ok().map(|b| b.url)
+}
+
+/// Kopyanın bağlantısı alındı mı (hazırlık başlamadıysa ya da sürüyorsa false, olmadıysa true).
+pub fn bitti(target: &Target, hash: &str) -> bool {
+    kilit(&BAGLANTI).get(&anahtar(target, hash)).is_some_and(|h| h.get().is_some())
 }
 
 /// "İzle"ye basıldı: kopya hazırsa (ya da hazırlanıyorsa, bitince) bağlantısı.
@@ -204,20 +214,60 @@ pub struct Birlesik {
     pub hash: String,
     /// Görüntü kopyasının kalitesi ("4K", "1080p")
     pub kalite: String,
-    pub ses_url: String,
-    /// görüntüdeki saniye = sesteki saniye + kayma
-    pub kayma: f64,
+    pub ses: crate::birlikte::DisSes,
     zaman: Instant,
 }
 
 /// Görüntü kopyasının kalitesi ve ölçümün sonucu (sürerken boş)
 static BIRLESIK: Lazy<Mutex<HashMap<String, (String, Hucre<Option<Birlesik>>)>>> = Lazy::new(Default::default);
 
-fn duzey(s: &Source) -> u8 {
+/// Film sayfasında elle seçilen kalite: yapım → görüntünün kalite sınıfı. Boşsa dublajlı
+/// kopyanın kendi görüntüsü istendi; kayıt yoksa en iyisi kendiliğinden bulunur.
+static ISTENEN: Lazy<Mutex<HashMap<String, String>>> = Lazy::new(Default::default);
+
+fn yapim(t: &Target) -> String {
+    format!("{:?}|{:?}|{}", t.imdb, t.kitsu.as_ref().map(|k| &k.0), t.title)
+}
+
+pub fn goruntu_iste(target: &Target, sinif: Option<String>) {
+    let mut m = kilit(&ISTENEN);
+    match sinif {
+        Some(s) => m.insert(yapim(target), s),
+        None => m.remove(&yapim(target)),
+    };
+}
+
+fn istenen(target: &Target) -> Option<String> {
+    kilit(&ISTENEN).get(&yapim(target)).cloned()
+}
+
+fn birlesik_anahtar(target: &Target, hash: &str) -> String {
+    format!("{}|{}", anahtar(target, hash), istenen(target).unwrap_or_else(|| "*".into()))
+}
+
+pub fn duzey(s: &Source) -> u8 {
     match s.tags.iter().find_map(|t| ["SD", "720p", "1080p", "1440p", "4K"].iter().position(|x| x == t)) {
         Some(i) => i as u8,
         None => 2, // yazmıyorsa 1080p sayılır
     }
+}
+
+/// Denenecek görüntü kopyaları: iyi olan önce, seçim varsa yalnız o kaliteden.
+fn goruntu_kopyalari(list: &[Source], ses: &Source, cfg: &Config, istenen: Option<&str>) -> Vec<Source> {
+    let mut kalan = list.to_vec();
+    let mut out: Vec<Source> = vec![];
+    // bir kopya dublajla aynı kurgu değilse (uzun sürüm gibi) sıradakine bakılır
+    while out.len() < 3 {
+        let uygun = |s: &Source| istenen.map_or_else(|| cfg.quality_ok(&s.tags), |k| sources::quality_class(s) == k);
+        let Some(g) = goruntu_kopyasi(&kalan, ses, uygun) else { break };
+        kalan.retain(|s| s.hash != g.hash);
+        // kendiliğinden seçilirken kalite düşürülmez: 4K uymazsa başka bir 4K
+        if istenen.is_none() && out.first().is_some_and(|x| duzey(x) != duzey(&g)) {
+            break;
+        }
+        out.push(g);
+    }
+    out
 }
 
 /// Dublajlı kopyadan daha yüksek çözünürlüklü, hemen açılan en iyi kopya.
@@ -240,60 +290,74 @@ pub fn birlesik_hazirla(tb: &TorBox, cfg: &Config, target: &Target, ses: &Source
     if !target.dublaj() || crate::backend::token().is_empty() {
         return;
     }
-    let Some(g) = goruntu_kopyasi(list, ses, |s| cfg.quality_ok(&s.tags)) else { return };
-    let kalite = sources::quality_class(&g);
-    let k = anahtar(target, &ses.hash);
+    let istek = istenen(target);
+    let mut adaylar = match istek.as_deref() {
+        Some("") => return,
+        x => goruntu_kopyalari(list, ses, cfg, x),
+    };
+    // seçilen kalite bu bölümde yoksa (sıradaki bölüm) en iyisi
+    if adaylar.is_empty() && istek.is_some() {
+        adaylar = goruntu_kopyalari(list, ses, cfg, None);
+    }
+    let Some(kalite) = adaylar.first().map(sources::quality_class) else { return };
+    let k = birlesik_anahtar(target, &ses.hash);
     let h = {
         let mut m = kilit(&BIRLESIK);
-        let eski = m.get(&k).is_some_and(|(_, h)| h.get().is_some_and(|b| b.as_ref().is_some_and(|b| b.zaman.elapsed() > OMUR)));
+        // olumsuz sonuç yeniden istenince bir daha denenir: o an okunamamış olabilir
+        let eski = m.get(&k).is_some_and(|(_, h)| h.get().is_some_and(|b| b.as_ref().is_none_or(|b| b.zaman.elapsed() > OMUR)));
         if eski {
             m.remove(&k);
         }
         m.entry(k.clone()).or_insert_with(|| (kalite.to_string(), Default::default())).1.clone()
     };
-    let olmadi = h.get_or_init(|| {
-        let t0 = Instant::now();
-        let (sb, gb) = std::thread::scope(|sc| {
-            let a = sc.spawn(|| baglanti_al(tb, target, ses));
-            let b = sc.spawn(|| baglanti_al(tb, target, &g));
-            (a.join().ok().and_then(Result::ok), b.join().ok().and_then(Result::ok))
-        });
-        let (sb, gb) = (sb?, gb?);
-        match crate::backend::ses_birlestir(&gb.url, &sb.url) {
-            Ok((kayma, _)) => {
-                kayit(&format!("dublaj {kalite} görüntüyle: kayma {kayma:+.3} sn, {} ms", t0.elapsed().as_millis()));
-                Some(Birlesik { url: gb.url, filename: gb.filename, hash: g.hash.clone(), kalite: kalite.to_string(), ses_url: sb.url, kayma, zaman: Instant::now() })
+    h.get_or_init(|| {
+        adaylar.iter().find_map(|g| {
+            let t0 = Instant::now();
+            let (sb, gb) = std::thread::scope(|sc| {
+                let a = sc.spawn(|| baglanti_al_(tb, target, ses, istek.is_some()));
+                let b = sc.spawn(|| baglanti_al_(tb, target, g, istek.is_some()));
+                (a.join().ok().and_then(Result::ok), b.join().ok().and_then(Result::ok))
+            });
+            let (sb, gb) = (sb?, gb?);
+            match crate::backend::ses_birlestir(&gb.url, &sb.url) {
+                Ok((kayma, iz)) => {
+                    kayit(&format!("dublaj {kalite} görüntüyle: kayma {kayma:+.3} sn, {} ms", t0.elapsed().as_millis()));
+                    let ses = crate::birlikte::DisSes { url: sb.url, kayma, iz };
+                    Some(Birlesik { url: gb.url, filename: gb.filename, hash: g.hash.clone(), kalite: kalite.clone(), ses, zaman: Instant::now() })
+                }
+                Err(e) => {
+                    kayit(&format!("dublaj {kalite} görüntüyle olmadı: {e} · {}", gb.filename));
+                    None
+                }
             }
-            Err(e) => {
-                kayit(&format!("dublaj {kalite} görüntüyle olmadı: {e}"));
-                None
-            }
-        }
-    })
-    .is_none();
-    // olumsuz sonuç akılda tutulmaz: o an okunamayan kopya bir dahaki açılışta yeniden denenir
-    if olmadi {
-        let mut m = kilit(&BIRLESIK);
-        if m.get(&k).is_some_and(|(_, x)| std::sync::Arc::ptr_eq(x, &h)) {
-            m.remove(&k);
-        }
-    }
+        })
+    });
 }
 
-/// Film sayfası için: dublaj hangi kalitede görüntüyle oynayacak, hazır mı (ölçüm sürüyorsa false).
-pub fn birlesik_durum(target: &Target, hash: &str) -> Option<(String, bool)> {
+/// Dublajın daha iyi görüntüyle birleştirilmesi ne durumda
+#[derive(Clone, Copy, PartialEq)]
+pub enum Asama {
+    Suruyor,
+    Hazir,
+    Olmadi,
+}
+
+/// Film sayfası için: dublaj hangi kalitede görüntüyle oynayacak, hazır mı.
+pub fn birlesik_durum(target: &Target, hash: &str) -> Option<(String, Asama)> {
+    let k = birlesik_anahtar(target, hash);
     let m = kilit(&BIRLESIK);
-    let (kalite, h) = m.get(&anahtar(target, hash))?;
+    let (kalite, h) = m.get(&k)?;
     match h.get() {
-        Some(None) => None,
-        Some(Some(b)) => (b.zaman.elapsed() < OMUR).then(|| (kalite.clone(), true)),
-        None => Some((kalite.clone(), false)),
+        Some(None) => Some((kalite.clone(), Asama::Olmadi)),
+        Some(Some(b)) => (b.zaman.elapsed() < OMUR).then(|| (kalite.clone(), Asama::Hazir)),
+        None => Some((kalite.clone(), Asama::Suruyor)),
     }
 }
 
 /// "İzle"ye basıldı: daha iyi görüntü hazırsa o; ölçüm sürüyorsa en çok `bekle` kadar beklenir.
 pub fn birlesik(target: &Target, hash: &str, bekle: Duration) -> Option<Birlesik> {
-    let h = kilit(&BIRLESIK).get(&anahtar(target, hash))?.1.clone();
+    let k = birlesik_anahtar(target, hash);
+    let h = kilit(&BIRLESIK).get(&k)?.1.clone();
     let t0 = Instant::now();
     loop {
         if let Some(b) = h.get() {
@@ -458,7 +522,7 @@ fn hazirla(tb: &TorBox, target: &Target, s: &Source) {
 /// Film sayfası açıkken her karede çağrılır; seçim değişmedikçe bir şey yapmaz.
 /// `sabit`: yarım kalan film aynı kopyadan sürecek, başka kopya aranmaz.
 pub fn iste(tb: TorBox, cfg: &Config, target: &Target, secili: &Source, sabit: bool, list: impl FnOnce() -> Vec<Source>, bitti: impl Fn() + Send + 'static) {
-    let k = format!("{}|{}", anahtar(target, &secili.hash), altyazili(target));
+    let k = format!("{}|{}|{:?}", anahtar(target, &secili.hash), altyazili(target), istenen(target));
     {
         let mut son = kilit(&SON);
         if *son == k {

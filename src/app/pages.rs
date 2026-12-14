@@ -1081,12 +1081,11 @@ impl App {
         let target = d.target.clone().or_else(|| self.default_target(m));
         let Some(target) = target else { return };
         let loading = d.sources_loading;
-        let only_cached = self.cfg.only_cached;
         let yt = d.yt.clone();
         let yt_loading = d.yt_loading;
         let turkish = self.detail_turkish();
         let sources = self.usable_sources();
-        let alt_open = d.alt_open;
+        let (alt_open, secili) = (d.alt_open, d.kalite.clone());
         let (dublaj_var, dublaj) = (self.dublaj_var(), self.dublaj_secili());
         let warnings = d.warnings.clone();
         let (resmi, resmi_acik) = (d.resmi.clone(), d.resmi_acik);
@@ -1098,7 +1097,7 @@ impl App {
                 self.siraya_koy(&target, s);
             }
         }
-        let alts: Vec<Source> = sources::alternatives(&sources, best.as_ref(), only_cached, 4).into_iter().cloned().collect();
+        let kaliteler = self.kaliteler(&sources);
         let ep_label = match (target.season, target.episode, &target.kitsu) {
             (_, _, Some((_, e))) if !m.episodes.is_empty() => format!(" · {e}. bölüm"),
             (Some(s), Some(e), _) => format!(" · S{s} B{e}"),
@@ -1185,6 +1184,7 @@ impl App {
 
         // En iyi sürüm kartı: boyut yok, sadece ne izleneceği
         ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(v) = yt.first() {
                 ui.label(RichText::new("Oynatılacak").font(t::f(12.5)).color(t::TEXT_FAINT));
@@ -1209,10 +1209,13 @@ impl App {
                 Some(s) => {
                     ui.label(RichText::new("Oynatılacak").font(t::f(12.5)).color(t::TEXT_FAINT));
                     // dublaj düşük kalitedeyse görüntü daha iyi kopyadan gelir: gerçekte oynayacak olan yazılır
-                    let birlesik = if dublaj && self.acik_oda().is_none() { crate::hazirlik::birlesik_durum(&target, &s.hash) } else { None };
-                    if dublaj && self.acik_oda().is_none() && !birlesik.as_ref().is_some_and(|b| b.1) {
+                    use crate::hazirlik::Asama;
+                    let durum = if dublaj { crate::hazirlik::birlesik_durum(&target, &s.hash) } else { None };
+                    if dublaj && !durum.as_ref().is_some_and(|b| b.1 == Asama::Hazir) {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
                     }
+                    let olmadi = durum.clone().filter(|b| b.1 == Asama::Olmadi && secili.is_some()).map(|b| b.0);
+                    let birlesik = durum.filter(|b| b.1 != Asama::Olmadi).map(|(k, a)| (k, a == Asama::Hazir));
                     match &birlesik {
                         Some((k, true)) => {
                             t::badge(ui, k, BadgeKind::Strong);
@@ -1242,13 +1245,21 @@ impl App {
                         t::badge(ui, &audio, BadgeKind::Plain);
                     }
                     if s.cached && birlesik.as_ref().is_none_or(|b| b.1) {
-                        t::badge(ui, "Hemen açılır", BadgeKind::Ready);
+                        // elle seçilen kalitenin hazırlandığı görünsün
+                        if secili.is_some() && !crate::hazirlik::bitti(&target, &s.hash) {
+                            ui.spinner();
+                            ui.label(RichText::new("hazırlanıyor…").font(t::f(12.5)).color(t::TEXT_DIM));
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                        } else {
+                            t::badge(ui, "Hemen açılır", BadgeKind::Ready);
+                        }
                     }
-                    if !alts.is_empty() {
-                        ui.add_space(6.0);
-                        let txt = if alt_open { "Gizle" } else { "Başka kalite" };
-                        let r = ui.add(egui::Label::new(RichText::new(txt).font(t::fm(12.5)).color(t::TEXT_DIM).underline()).sense(Sense::click()));
-                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if let Some(k) = olmadi {
+                        ui.label(RichText::new(format!("{k} kopya dublajla uyuşmadı")).font(t::f(12.5)).color(t::TEXT_DIM));
+                    }
+                    if kaliteler.len() > 1 {
+                        ui.add_space(4.0);
+                        if t::pill_small(ui, if alt_open { "Kapat" } else { "Kalite seç" }, false).clicked() {
                             acts.push(Action::ToggleAlt);
                         }
                     }
@@ -1271,20 +1282,23 @@ impl App {
                 None => {}
             }
         });
-        if alt_open && !alts.is_empty() {
+        if alt_open && kaliteler.len() > 1 {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                for s in &alts {
-                    let mut label = sources::quality_class(s);
-                    if s.cached {
-                        label.push_str(" · hemen");
-                    }
-                    if t::chip(ui, &label, None, false).on_hover_text("Bu kaliteyle oynat").clicked() {
-                        acts.push(Action::Watch(target.clone(), s.clone()));
+                if t::chip(ui, "Otomatik", None, secili.is_none()).clicked() {
+                    acts.push(Action::Kalite(None));
+                }
+                for (k, hemen) in &kaliteler {
+                    let ad = if *hemen { k.clone() } else { format!("{k} · önce iner") };
+                    if t::chip(ui, &ad, None, secili.as_ref() == Some(k)).clicked() {
+                        acts.push(Action::Kalite(Some(k.clone())));
                     }
                 }
             });
+            ui.add_space(4.0);
+            let not = if self.acik_oda().is_some() { "Seçince sende ve odadakilerde hazırlanır. Film, İzle'ye basınca başlar." } else { "Seçince hazırlanır. Film, İzle'ye basınca başlar." };
+            ui.label(RichText::new(not).font(t::f(12.5)).color(t::TEXT_FAINT));
         }
     }
 

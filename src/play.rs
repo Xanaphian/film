@@ -68,6 +68,8 @@ pub struct PlayOptions {
     pub oda: Option<Arc<Oda>>,
     /// Ayrı ses akışı (YouTube) ve canlı yayın mı: odaya bildirilir
     pub ses: Option<String>,
+    /// Dublaj başka kopyadan ekleniyorsa odadakiler de oradan duyar
+    pub dis: Option<birlikte::DisSes>,
     pub canli: bool,
     /// Davetle izlerken odadaki videonun numarası
     pub medya_no: Option<i64>,
@@ -259,7 +261,7 @@ fn watch_bir(
     // Film sayfasında hazırlandıysa hemen olur; yoksa ilk ölçüm en çok 25 sn beklenir. Yetişmezse
     // dublajlı kopya oynar, ölçüm arkada sürer (sonraki açılışta olur).
     let vlc = cfg.player.to_lowercase().contains("vlc");
-    let birlesik = if target.dublaj() && opts.oda.is_none() && !vlc {
+    let birlesik = if target.dublaj() && !vlc {
         crate::hazirlik::birlesik(target, &source.hash, Duration::ZERO).or_else(|| {
             emit(Event::Status("Daha iyi görüntü hazırlanıyor…".into()));
             let (bitti, bekle) = std::sync::mpsc::channel();
@@ -283,13 +285,9 @@ fn watch_bir(
     let (url, filename, hash, opts) = match birlesik {
         Some(b) => {
             emit(Event::Status(format!("Görüntü {} kopyadan, Türkçe ses dublajlı kopyadan", b.kalite)));
-            extra.push(format!("--audio-files-append={}", b.ses_url));
-            extra.push(format!("--audio-delay={:.3}", b.kayma));
-            // menüden görüntünün kendi sesine geçilirse kaydırma kalkar (torbank-osc.lua)
-            extra.push(format!("--script-opts-append=torbank-seskayma={:.3}", b.kayma));
-            extra.push("--alang=tr,tur,tr-TR".into());
+            extra.extend(b.ses.mpv());
             // çözünürlük değiştirilirse ayrı ses kopmasın; Türkçe ses zaten var
-            (b.url, b.filename, b.hash, PlayOptions { kopya: None, ses_sart: false, ..opts })
+            (b.url, b.filename, b.hash, PlayOptions { kopya: None, ses_sart: false, dis: Some(b.ses), ..opts })
         }
         None => (url, filename, source.hash.clone(), opts),
     };
@@ -563,6 +561,7 @@ fn run_player(
                 baslik: title.to_string(),
                 url: url.to_string(),
                 ses: opts.ses.clone(),
+                dis: opts.dis.clone(),
                 canli: opts.canli,
                 altyazilar: ortak_subs.clone(),
                 medya_no: opts.medya_no,
@@ -1218,10 +1217,11 @@ pub fn misafir(cfg: &Config, oda: &Arc<Oda>, wid: Option<i64>, cancel: Arc<Atomi
         izlenen = d.medya_no;
         emit(Event::Baslik(d.baslik.clone()));
         let mut extra = vec!["--ytdl=no".to_string()];
-        match &m.ses {
-            Some(a) => extra.push(format!("--audio-files-append={}", crate::backend::abs_url(a))),
-            None if !m.canli => extra.push(format!("--aid={}", m.ses_iz + 1)),
-            None => {}
+        match (&m.ses, &m.dis) {
+            (_, Some(d)) => extra.extend(d.mpv()),
+            (Some(a), _) => extra.push(format!("--audio-files-append={}", crate::backend::abs_url(a))),
+            _ if !m.canli => extra.push(format!("--aid={}", m.ses_iz + 1)),
+            _ => {}
         }
         if !m.canli {
             extra.push(format!("--start={:.2}", d.simdi()));

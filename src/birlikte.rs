@@ -40,6 +40,38 @@ pub struct Medya {
     pub ses_iz: i64,
     pub canli: bool,
     pub sure: f64,
+    /// Dublaj başka kopyadan
+    pub dis: Option<DisSes>,
+}
+
+/// Görüntü bir kopyadan, Türkçe ses başka kopyadan: görüntüdeki saniye = sesteki + kayma
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisSes {
+    pub url: String,
+    pub kayma: f64,
+    /// Türkçe sesin o dosyadaki sırası
+    pub iz: usize,
+}
+
+impl DisSes {
+    /// Oynatıcının (mpv) bu sesi açması için verilecekler
+    pub fn mpv(&self) -> Vec<String> {
+        vec![
+            format!("--audio-files-append={}", self.url),
+            format!("--audio-delay={:.3}", self.kayma),
+            // menüden görüntünün kendi sesine geçilirse kaydırma kalkar (torbank-osc.lua)
+            format!("--script-opts-append=torbank-seskayma={:.3}", self.kayma),
+            "--alang=tr,tur,tr-TR".into(),
+        ]
+    }
+}
+
+/// Odadaki davetli
+#[derive(Clone, Debug)]
+pub struct Kisi {
+    pub ad: String,
+    /// Sıradaki film onda yüzde kaç hazır (bildirmediyse `None`)
+    pub hazir: Option<i64>,
 }
 
 /// Odanın son bilinen durumu
@@ -57,7 +89,8 @@ pub struct Durum {
     konum: f64,
     an: Instant,
     /// Odadaki misafirlerin adları
-    pub kisiler: Vec<String>,
+    pub sirada_no: i64,
+    pub kisiler: Vec<Kisi>,
     /// Videosu yüklendiği için beklenenler: (kişi, ad)
     bekleyen: Vec<(String, String)>,
     olay: Option<Olay>,
@@ -86,6 +119,11 @@ impl Durum {
             ses_iz: n(m, "ses_iz"),
             canli: m.get("canli").and_then(Value::as_bool).unwrap_or(false),
             sure: m.get("sure").and_then(Value::as_f64).unwrap_or(0.0),
+            dis: m.get("dis_ses").and_then(Value::as_str).map(|u| DisSes {
+                url: u.to_string(),
+                kayma: m.get("dis_kayma").and_then(Value::as_f64).unwrap_or(0.0),
+                iz: 0,
+            }),
         });
         let olay = v.get("olay").filter(|o| n(o, "sira") > 0).map(|o| Olay { sira: n(o, "sira"), tur: s(o, "tur"), kisi: s(o, "kisi"), ad: s(o, "ad") });
         Some(Durum {
@@ -95,11 +133,12 @@ impl Durum {
             medya_no: n(v, "medya_no"),
             medya,
             sirada: v.get("sirada").filter(|x| x.is_object()).map(|x| s(x, "baslik")),
+            sirada_no: v.get("sirada").map_or(0, |x| n(x, "no")),
             alt_no: n(v, "alt_no"),
             oynuyor: v.get("oynuyor").and_then(Value::as_bool).unwrap_or(false),
             konum: v.get("konum").and_then(Value::as_f64).unwrap_or(0.0),
             an: Instant::now(),
-            kisiler: v.get("kisiler").and_then(Value::as_array).into_iter().flatten().map(|k| s(k, "ad")).collect(),
+            kisiler: v.get("kisiler").and_then(Value::as_array).into_iter().flatten().map(|k| Kisi { ad: s(k, "ad"), hazir: k.get("hazir").and_then(Value::as_i64) }).collect(),
             bekleyen: v.get("bekleyen").and_then(Value::as_array).into_iter().flatten().map(|k| (s(k, "kisi"), s(k, "ad"))).collect(),
             olay,
         })
@@ -238,7 +277,10 @@ impl Oda {
     /// Açan: odadaki videoyu değiştirir (None: şu an bir şey oynamıyor).
     fn medya_koy(&self, baslik: Option<&str>, m: Option<&Medya>, konum: f64, oynuyor: bool) -> Result<i64, String> {
         let medya = m.map(|m| {
-            json!({ "url": m.url, "ses": m.ses, "ses_iz": m.ses_iz.clamp(0, 60), "canli": m.canli, "sure": m.sure.max(0.0) })
+            json!({
+                "url": m.url, "ses": m.ses, "ses_iz": m.ses_iz.clamp(0, 60), "canli": m.canli, "sure": m.sure.max(0.0),
+                "dis_ses": m.dis.as_ref().map(|d| &d.url), "dis_kayma": m.dis.as_ref().map_or(0.0, |d| d.kayma), "dis_iz": m.dis.as_ref().map_or(0, |d| d.iz),
+            })
         });
         let v = backend::birlikte_put(
             &format!("/{}/medya", self.kod),
@@ -248,10 +290,15 @@ impl Oda {
     }
 
     /// Açan bir filmin sayfasında: "İzle"ye basmadan misafirde yüklenmeye başlar.
-    pub fn siraya_koy(&self, mut v: Value) {
+    /// Sunucunun verdiği sıra numarasını döndürür.
+    pub fn siraya_koy(&self, mut v: Value) -> Option<i64> {
         v["anahtar"] = json!(self.anahtar);
-        if let Err(e) = backend::birlikte_put(&format!("/{}/sirada", self.kod), v) {
-            crate::hazirlik::kayit(&format!("sıradaki film bildirilemedi: {e}"));
+        match backend::birlikte_put(&format!("/{}/sirada", self.kod), v) {
+            Ok(v) => v.get("no").and_then(Value::as_i64),
+            Err(e) => {
+                crate::hazirlik::kayit(&format!("sıradaki film bildirilemedi: {e}"));
+                None
+            }
         }
     }
 
@@ -286,6 +333,7 @@ pub struct Oynatma {
     pub baslik: String,
     pub url: String,
     pub ses: Option<String>,
+    pub dis: Option<DisSes>,
     pub canli: bool,
     /// İndirilenler: oynatma başladıktan sonra dolabilir
     pub altyazilar: Arc<Mutex<Vec<PathBuf>>>,
@@ -389,7 +437,8 @@ pub fn esle(oda: &Oda, o: &Oynatma, dur: &AtomicBool) {
             let m = Medya {
                 url: goreli(&o.url),
                 ses: o.ses.as_deref().map(goreli),
-                ses_iz,
+                ses_iz: if o.dis.is_some() { 0 } else { ses_iz },
+                dis: o.dis.clone(),
                 canli: o.canli,
                 sure: if o.canli { 0.0 } else { sure },
             };

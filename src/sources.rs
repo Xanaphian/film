@@ -412,9 +412,11 @@ pub fn rank(s: &Source) -> (bool, i64, u64, i64) {
     (s.cached, s.score, s.size.unwrap_or(0) / 100_000_000, s.seeders.unwrap_or(0))
 }
 
-/// Akışa uygunluk: kalite puanı, çok büyük dosyada (takılabilir) düşer.
+/// Akışa uygunluk: kalite puanı, çok büyük dosyada (takılabilir) ve AV1'de düşer
+/// (eski ekran kartları AV1'i çözemiyor: 4K'da film geç açılıp kare atlıyor).
 pub fn akis_puani(s: &Source) -> i64 {
-    s.score - if s.size.unwrap_or(0) > 40_000_000_000 { 150 } else { 0 }
+    let buyuk = s.size.unwrap_or(0) > 40_000_000_000;
+    s.score - if buyuk { 150 } else { 0 } - if s.tags.contains(&"AV1") { 150 } else { 0 }
 }
 
 /// Akış için "en mantıklı" sürüm: hemen açılan, CAM olmayan, kalite sınırına uyan
@@ -441,24 +443,19 @@ pub fn quality_class(s: &Source) -> String {
     format!("{res}{hdr}")
 }
 
-/// En iyi seçimin dışında her kalite sınıfından birer seçenek (en fazla `n`).
-pub fn alternatives<'a>(list: &'a [Source], best: Option<&Source>, only_cached: bool, n: usize) -> Vec<&'a Source> {
-    let mut seen = std::collections::HashSet::new();
-    if let Some(b) = best {
-        seen.insert(quality_class(b));
-    }
-    let mut out = Vec::new();
-    for s in list.iter().filter(|s| !s.tags.contains(&"CAM") && (!only_cached || s.cached)) {
-        if best.is_some_and(|b| b.hash == s.hash) {
-            continue;
-        }
-        if seen.insert(quality_class(s)) {
-            out.push(s);
-        }
-        if out.len() >= n {
-            break;
+/// Seçilebilecek kaliteler, iyiden kötüye: (sınıfı, hemen açılan kopyası var mı).
+pub fn kaliteler<'a>(list: impl IntoIterator<Item = &'a Source>, only_cached: bool) -> Vec<(String, bool)> {
+    const SIRA: [&str; 5] = ["4K", "1440p", "1080p", "720p", "SD"];
+    let mut out: Vec<(String, bool)> = vec![];
+    for s in list.into_iter().filter(|s| !s.tags.contains(&"CAM") && (!only_cached || s.cached)) {
+        let k = quality_class(s);
+        match out.iter_mut().find(|x| x.0 == k) {
+            Some(x) => x.1 |= s.cached,
+            None if !k.starts_with('?') => out.push((k, s.cached)),
+            None => {}
         }
     }
+    out.sort_by_key(|(k, _)| (SIRA.iter().position(|x| k.starts_with(x)), std::cmp::Reverse(k.len())));
     out
 }
 
@@ -518,9 +515,9 @@ mod tests {
             src("d", "Movie 1080p WEB-DL", true, 4),
         ];
         assert_eq!(best(&list, |_| true, false).unwrap().hash, "b");
-        let alts = alternatives(&list, best(&list, |_| true, false), false, 3);
-        assert!(alts.iter().any(|s| s.hash == "d"));
-        assert!(alts.iter().all(|s| s.hash != "b"));
+        let av1 = [src("e", "Movie 2160p BluRay AV1 HDR10 TrueHD", true, 20), src("f", "Movie 2160p BluRay REMUX HEVC HDR", true, 60)];
+        assert_eq!(best(&av1, |_| true, true).unwrap().hash, "f");
+        assert_eq!(kaliteler(&list, true), vec![("4K Dolby Vision".to_string(), true), ("1080p".to_string(), true)]);
     }
 
     #[test]

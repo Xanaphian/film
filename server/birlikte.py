@@ -146,11 +146,13 @@ class Oda:
         m, s = self.medya, self.sirada
         return {
             "sira": self.sira, "baslik": self.baslik, "sahip": self.sahip_ad, "medya_no": self.medya_no,
-            "medya": {k: m[k] for k in ("url", "ses", "ses_iz", "canli", "sure")} | {"sirada_no": m.get("no", 0)} if m else None,
+            "medya": {k: m[k] for k in ("url", "ses", "ses_iz", "canli", "sure", "dis_ses", "dis_kayma")} | {"sirada_no": m.get("no", 0)} if m else None,
             "sirada": {k: s[k] for k in ("no", "baslik", "poster", "arka", "bas", "sure")} if s else None,
             "alt_no": self.alt_no if self.alt else 0, "oynuyor": self.yuruyor(), "konum": round(self.simdi(), 3),
             "bekleyen": [{"kisi": k, "ad": x["ad"]} for k, x in self.takilan.items()],
-            "kisiler": [{"kisi": k, "ad": x["ad"]} for k, x in self.kisiler.items()], "olay": self.olay,
+            # hazir: sıradaki film bu kişide yüzde kaç hazır (bildirmediyse None)
+            "kisiler": [{"kisi": k, "ad": x["ad"], "hazir": x["hazir"][1] if s and x.get("hazir", (0, 0))[0] == s["no"] else None}
+                        for k, x in self.kisiler.items()], "olay": self.olay,
         }
 
 
@@ -184,6 +186,10 @@ def medya_gecerli(url: str) -> bool:
         return True
     u = urlparse(url)
     return u.scheme == "https" and not u.username and u.port in (None, 443) and (u.hostname or "").endswith(TORBOX + CANLI)
+
+
+def dis_gecerli(url: str | None) -> bool:
+    return url is None or (medya_gecerli(url) and not KENDI.match(url))
 
 
 def _ad(s: str) -> str:
@@ -247,6 +253,13 @@ def tarayici_karari(d: dict, ses_iz: int) -> dict:
 
 def _dil(d: str) -> str:
     return goruntu.DIL.get(d, d) if d not in ("und", "mul") else ""
+
+
+def dis_sesli(m: dict, x: dict) -> dict:
+    """Dublaj başka kopyadaysa tarayıcıya giden ses de oradan alınır."""
+    if not m.get("dis_ses"):
+        return x
+    return {**x, "karar": {**x["karar"], "ses": m["dis_iz"]}, "ses_url": m["dis_ses"], "ses_kayma": m["dis_kayma"]}
 
 
 def kaynak_sec(cekirdek: Callable[[str, dict], object], m: dict, kayit_al: Callable[[], dict | None], boy: int, hevc: bool) -> dict:
@@ -365,6 +378,9 @@ class Medya(BaseModel):
     ses_iz: int = Field(default=0, ge=0, le=60)              # açanın seçtiği ses izi
     canli: bool = False
     sure: float = Field(default=0, ge=0, le=86400)
+    dis_ses: str | None = Field(default=None, max_length=2500)  # dublaj başka kopyadan: görüntüdeki saniye = sesteki + dis_kayma
+    dis_kayma: float = Field(default=0, ge=-600, le=600)
+    dis_iz: int = Field(default=0, ge=0, le=60)
 
 
 class MedyaIn(BaseModel):
@@ -384,6 +400,15 @@ class SiradaIn(BaseModel):
     dil: str = Field(default="", max_length=10)             # açılacak ses ("tr" dublaj); boşsa dosyanın ilk sesi
     konum: float = Field(default=0, ge=0, le=86400)         # yarım kalan film kaldığı yerden açılır
     kayit: dict = Field(default={})                         # hangi yapım, hangi kopya (geçmiş kaydındaki gibi)
+    dis_ses: str | None = Field(default=None, max_length=2500)
+    dis_kayma: float = Field(default=0, ge=-600, le=600)
+    dis_iz: int = Field(default=0, ge=0, le=60)
+
+
+class HazirlikIn(BaseModel):
+    kisi: str = Field(pattern=r"^[\w-]{6,40}$")
+    no: int
+    yuzde: int = Field(ge=0, le=100)
 
 
 class AltIn(BaseModel):
@@ -430,7 +455,7 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
         isler = m.setdefault("isler", {})
         if (boy, hevc) not in isler:
             isler[boy, hevc] = asyncio.create_task(asyncio.to_thread(
-                kaynak_sec, cekirdek, m, lambda: son_izlenen(o.acc, o.baslik), boy, hevc))
+                lambda: dis_sesli(m, kaynak_sec(cekirdek, m, lambda: son_izlenen(o.acc, o.baslik), boy, hevc))))
         return isler[boy, hevc]
 
     @r.get("/izle/{kod}", response_class=HTMLResponse)
@@ -460,13 +485,13 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
     async def medya(kod: str, body: MedyaIn):
         o = _sahip(kod, body.anahtar)
         m = body.medya
-        if m and not (medya_gecerli(m.url) and (m.ses is None or KENDI.match(m.ses))):
+        if m and not (medya_gecerli(m.url) and (m.ses is None or KENDI.match(m.ses)) and dis_gecerli(m.dis_ses)):
             raise HTTPException(400, "Bu video birlikte izlenemez")
         if body.baslik is not None:
             o.baslik = body.baslik.strip()
         yeni, s = m.model_dump() if m else None, o.sirada
         if yeni and s and s["url"] == yeni["url"]:
-            if "karar" in s and s["ses_iz"] == yeni["ses_iz"]:
+            if "karar" in s and s["ses_iz"] == yeni["ses_iz"] and s["dis_ses"] == yeni["dis_ses"]:
                 # önden hazırlanan film başladı: kopyası ve bekleyenin yüklediği akış aynen sürer
                 yeni = s | {"sure": yeni["sure"] or s["sure"]}
                 for a in o.akislar.values():
@@ -491,13 +516,14 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
     async def siraya(kod: str, body: SiradaIn):
         """Açan kişi bir filmin sayfasında: "İzle"ye basmadan hazırlanır."""
         o = _sahip(kod, body.anahtar)
-        if not medya_gecerli(body.url) or KENDI.match(body.url):
+        if not medya_gecerli(body.url) or KENDI.match(body.url) or not dis_gecerli(body.dis_ses):
             raise HTTPException(400, "Bu video önden hazırlanamaz")
         if o.medya:
             return {"no": 0}
         kayit = {k: body.kayit.get(k) for k in ("title", "imdb", "season", "episode", "kitsu", "hash")}
         o.sirada_no += 1
-        s = o.sirada = {"url": body.url, "ses": None, "ses_iz": -1, "canli": False, "sure": 0.0, "dil": _dil(body.dil), "kayit": kayit,
+        s = o.sirada = {"url": body.url, "ses": None, "ses_iz": 0 if body.dis_ses else -1,
+                        "dis_ses": body.dis_ses, "dis_kayma": body.dis_kayma, "dis_iz": body.dis_iz, "canli": False, "sure": 0.0, "dil": _dil(body.dil), "kayit": kayit,
                         "no": o.sirada_no, "baslik": body.baslik.strip(), "bas": body.konum,
                         **{k: x if RESIM.match(x := getattr(body, k)) else "" for k in ("poster", "arka")}}
         o.akislar = {j: a for j, a in o.akislar.items() if a["medya"] is o.medya}
@@ -511,6 +537,18 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
 
         s["on"] = asyncio.create_task(on())
         return {"no": s["no"]}
+
+    @r.post("/api/birlikte/{kod}/hazirlik")
+    async def hazirlik(kod: str, body: HazirlikIn):
+        """Davetlide sıradaki filmin ne kadarı hazır: açan görsün, hazır olunca başlatsın."""
+        o = _oda(kod)
+        x = o.kisiler.get(body.kisi)
+        if not x:
+            raise HTTPException(403, "Önce odaya katıl")
+        if o.sirada and o.sirada["no"] == body.no and x.get("hazir") != (body.no, body.yuzde):
+            x["hazir"] = (body.no, body.yuzde)
+            o.duyur()
+        return {"sira": o.sira}
 
     @r.put("/api/birlikte/{kod}/alt")
     async def alt_yaz(kod: str, body: AltIn):
@@ -621,7 +659,7 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
             k = x["karar"]
             boylar = [b for b, var in ((2160, m["karar"]["en"] > 2000), (1080, m["karar"]["en"] > 1300), (720, True)) if var]
             ortak = {"boy": x["boy"], "boylar": boylar, "sure": m["sure"]}
-            if k["dogrudan"] and x["url"] == m["url"] and k["kopya"]:
+            if k["dogrudan"] and x["url"] == m["url"] and k["kopya"] and not x["ses_url"]:
                 return {"tur": "dogrudan", "url": m["url"], "bas": 0, **ortak}
             # odadaki zaman → kopyanın kendi başından saniye
             yer = max(0.0, min(body.bas, max(0.0, (m["sure"] or 1e9) - 5)) * x["oran"] + x["kayma"])
@@ -662,7 +700,7 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
                 # saniyelerce geriden başlıyordu
                 pay = 0.15 if k["kopya"] and a["yer"] > 0 else 0
                 proc = await asyncio.create_subprocess_exec(
-                    *komut(x["url"], a["yer"] + pay, k, x["ses_url"], (a["yer"] + pay - x["kayma"]) / x["oran"], x["oran"]), limit=1 << 20, stdin=asyncio.subprocess.DEVNULL,
+                    *komut(x["url"], a["yer"] + pay, k, x["ses_url"], (a["yer"] + pay - x["kayma"]) / x["oran"] - x.get("ses_kayma", 0.0), x["oran"]), limit=1 << 20, stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
                 assert proc.stdout
                 while not o.kapandi and (a["medya"] is o.medya or a["medya"] is o.sirada) and not await request.is_disconnected():

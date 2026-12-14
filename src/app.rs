@@ -116,6 +116,8 @@ struct Detail {
     extras: Option<tmdb::Extras>,
     /// Diğer sürümler açık mı
     alt_open: bool,
+    /// Elle seçilen kalite ("4K HDR"); yoksa en iyisi kendiliğinden seçilir
+    kalite: Option<String>,
     /// Yabancı yapımda seçim: Some(true) Türkçe dublaj, yoksa altyazılı (orijinal ses)
     dublaj: Option<bool>,
     /// Uzun animelerde bölüm aralığı (ör. 101–200 için 100)
@@ -167,6 +169,8 @@ impl Playback {
 }
 
 enum Action {
+    /// Oynatılacak kalite seçildi (None: kendiliğinden); başlatmaz, hazırlatır
+    Kalite(Option<String>),
     Nav(Page),
     Open(Preview),
     Back,
@@ -263,6 +267,8 @@ pub struct App {
     /// Odaya en son bildirilen sıradaki film ve kaçıncı bildirim olduğu
     sirada: String,
     sirada_no: Arc<std::sync::atomic::AtomicU64>,
+    /// Şu an seçili kopyanın odadaki sıra numarası (daha bildirilmediyse 0)
+    sirada_bildirilen: Arc<std::sync::atomic::AtomicI64>,
 }
 
 fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, (u32, u32), egui::Context)> {
@@ -539,6 +545,7 @@ impl App {
             oda_aciliyor: false,
             sirada: String::new(),
             sirada_no: Default::default(),
+            sirada_bildirilen: Default::default(),
         }
     }
 
@@ -574,6 +581,7 @@ impl App {
             autoplay: false,
             extras: None,
             alt_open: false,
+            kalite: None,
             dublaj: None,
             ep_from: 0,
             yt: vec![],
@@ -816,11 +824,14 @@ impl App {
         let mut t = target.clone();
         t.turkish |= self.detail_turkish();
         t.ses_dili = self.secilen_ses();
-        let k = format!("{}|{}|{}|{:?}", oda.kod, target_key(&t), s.hash, t.ses_dili);
+        let secim = self.detail.as_ref().and_then(|d| d.kalite.clone());
+        let k = format!("{}|{}|{}|{:?}|{secim:?}", oda.kod, target_key(&t), s.hash, t.ses_dili);
         if self.sirada == k {
             return;
         }
         self.sirada = k;
+        self.sirada_bildirilen = Default::default();
+        let bildirilen = self.sirada_bildirilen.clone();
         let e = self.history_entry(&t, s);
         // "İzle"nin açacağı yer (watch_with_history)
         let yarim = self.cfg.resume && !e.finished() && self.history.iter().any(|x| x.key == e.key && x.hash == s.hash);
@@ -838,7 +849,7 @@ impl App {
                 v[x] = "".into();
             }
         }
-        let (tb, s, sayac) = (self.tb(), s.clone(), self.sirada_no.clone());
+        let (tb, s, sayac, cfg) = (self.tb(), s.clone(), self.sirada_no.clone(), self.cfg.clone());
         let no = sayac.fetch_add(1, SeqCst) + 1;
         std::thread::spawn(move || {
             // sayfalar arasında gezerken her biri için iş açılmasın
@@ -847,9 +858,28 @@ impl App {
             if !guncel() {
                 return;
             }
-            let Some(url) = crate::hazirlik::adres(&tb, &t, &s).filter(|_| guncel()) else { return };
-            v["url"] = url.into();
-            oda.siraya_koy(v);
+            // dublajın görüntüsü başka kopyadan gelecekse davetli de ikisini birden hazırlar
+            let iyi = t.dublaj().then(|| {
+                crate::hazirlik::birlesik_hazirla(&tb, &cfg, &t, &s, &crate::hazirlik::kaynaklar(&tb, &t).0);
+                crate::hazirlik::birlesik(&t, &s.hash, std::time::Duration::ZERO)
+            });
+            let url = match iyi.flatten() {
+                Some(b) => {
+                    v["kayit"]["hash"] = b.hash.into();
+                    v["dis_ses"] = b.ses.url.into();
+                    v["dis_kayma"] = b.ses.kayma.into();
+                    v["dis_iz"] = b.ses.iz.into();
+                    b.url
+                }
+                None => {
+                    let Some(url) = crate::hazirlik::adres(&tb, &t, &s) else { return };
+                    url
+                }
+            };
+            if guncel() {
+                v["url"] = url.into();
+                bildirilen.store(oda.siraya_koy(v).unwrap_or(0), SeqCst);
+            }
         });
     }
 
@@ -893,13 +923,24 @@ impl App {
     /// Açık odanın durumu: kimler bekliyor, bağlantıyı yeniden kopyala
     fn birlikte_satiri(&self, ui: &mut Ui, acts: &mut Vec<Action>) {
         let Some(o) = self.acik_oda() else { return };
-        let kisiler = o.durum().map(|d| d.kisiler).unwrap_or_default();
+        let (kisiler, no) = o.durum().map(|d| (d.kisiler, d.sirada_no)).unwrap_or_default();
+        // kalite değişince yeni kopya bildirilene dek eskisinin "hazır"ı gösterilmez
+        let guncel = no == self.sirada_bildirilen.load(std::sync::atomic::Ordering::SeqCst);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let s = if kisiler.is_empty() {
                 "Bağlantıyı gönder, sonra İzle'ye bas. Biriniz durdurunca ikinizde de durur.".to_string()
             } else {
-                format!("Odada: {}", clip(&kisiler.join(", "), 80))
+                let l: Vec<String> = kisiler
+                    .iter()
+                    .map(|k| match k.hazir {
+                        Some(_) if !guncel => format!("{} (hazırlanıyor)", k.ad),
+                        Some(100) => format!("{} (hazır)", k.ad),
+                        Some(y) => format!("{} (hazırlanıyor %{y})", k.ad),
+                        None => k.ad.clone(),
+                    })
+                    .collect();
+                format!("Odada: {}", clip(&l.join(", "), 110))
             };
             ui.label(RichText::new(s).font(t::f(13.0)).color(t::TEXT_DIM));
             if t::pill_small(ui, "Bağlantıyı kopyala", false).clicked() {
@@ -912,6 +953,12 @@ impl App {
     /// sürüm öne alınır: yoksa misafire sunucuda çevirmek gerekir.
     fn en_iyi_kaynak(&self, list: &[Source]) -> Option<Source> {
         let cfg = &self.cfg;
+        if let Some(k) = self.detail.as_ref().and_then(|d| d.kalite.as_ref()) {
+            let l: Vec<Source> = list.iter().filter(|s| sources::quality_class(s) == *k).cloned().collect();
+            if let Some(s) = sources::best(&l, |_| true, cfg.only_cached) {
+                return Some(s.clone());
+            }
+        }
         let uygun = |s: &Source| cfg.quality_ok(&s.tags);
         if self.acik_oda().is_some() {
             let kolay = |s: &Source| {
@@ -932,6 +979,24 @@ impl App {
         }
     }
 
+    /// Seçilebilecek kaliteler. Dublajda, dublajlı kopyadan daha iyi görüntüler de: ses
+    /// dublajlı kopyadan gelir (hazirlik::birlesik_hazirla).
+    fn kaliteler(&self, list: &[Source]) -> Vec<(String, bool)> {
+        let mut l: Vec<&Source> = list.iter().collect();
+        if let Some(d) = self.detail.as_ref().filter(|_| self.dublaj_secili() && !crate::backend::token().is_empty()) {
+            let en = list.iter().filter(|s| s.cached).map(crate::hazirlik::duzey).max().unwrap_or(u8::MAX);
+            l.extend(d.sources.iter().filter(|s| s.cached && crate::hazirlik::duzey(s) > en));
+        }
+        sources::kaliteler(l, self.cfg.only_cached)
+    }
+
+    /// Dublajda elle seçilen görüntü kalitesi hazırlığa bildirilir.
+    fn goruntu_iste(&self, target: &Target, s: &Source) {
+        let k = self.detail.as_ref().and_then(|d| d.kalite.clone()).filter(|_| self.dublaj_secili());
+        // seçilen kalite dublajlı kopyanın kendisiyse birleştirme gerekmez
+        crate::hazirlik::goruntu_iste(target, k.map(|k| if sources::quality_class(s) == k { String::new() } else { k }));
+    }
+
     /// Yarım bırakılan film ya da bölüm aynı kopyadan sürer (başka kopyada dakika tutmaz).
     fn yarim_kopya(&self, list: &[Source]) -> Option<Source> {
         let k = target_key(self.detail.as_ref()?.target.as_ref()?);
@@ -945,7 +1010,9 @@ impl App {
         let mut t = target.clone();
         t.turkish |= self.detail_turkish();
         t.ses_dili = self.secilen_ses();
-        let sabit = self.acik_oda().is_some() || self.yarim_kopya(list).is_some();
+        self.goruntu_iste(&t, s);
+        let secildi = self.detail.as_ref().is_some_and(|d| d.kalite.is_some());
+        let sabit = secildi || self.acik_oda().is_some() || self.yarim_kopya(list).is_some();
         let ctx = ctx.clone();
         crate::hazirlik::iste(self.tb(), &self.cfg, &t, s, sabit, || list.to_vec(), move || ctx.request_repaint());
     }
@@ -1536,6 +1603,7 @@ impl App {
 
     fn watch_with_history(&mut self, mut tg: Target, s: Source, ctx: &egui::Context) {
         tg.ses_dili = self.secilen_ses();
+        self.goruntu_iste(&tg, &s);
         if !self.dublaj_var() && !self.detail_turkish() && self.detail.as_ref().is_some_and(|d| d.dublaj == Some(true)) {
             self.toast(ctx, "Bunun dublajlı kopyası bulunamadı, altyazılı açılıyor", false);
         }
@@ -1662,10 +1730,16 @@ impl App {
                         d.alt_open = !d.alt_open;
                     }
                 }
+                Action::Kalite(k) => {
+                    if let Some(d) = self.detail.as_mut() {
+                        d.kalite = k;
+                    }
+                }
                 Action::Dublaj(tr) => {
                     if let Some(d) = self.detail.as_mut() {
                         d.dublaj = Some(tr);
                         d.alt_open = false;
+                        d.kalite = None;
                     }
                 }
                 Action::OpenEntry(e) => {

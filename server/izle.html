@@ -555,6 +555,14 @@ setInterval(function () {
   cubukCiz();
 }, 1000);
 
+// Film başlamadan: burada ne kadarı hazır, açan kişi görsün
+var sonHazir = '', sonHazirT = 0;
+function hazirBildir() {
+  var tamam = hazir && !hazirlik, y = tamam ? 100 : Math.min(99, parseInt($('siraDolu').style.width, 10) || 0), k = oda.medya.on + '/' + y;
+  if (k === sonHazir || (!tamam && performance.now() - sonHazirT < 2500)) return;
+  sonHazir = k; sonHazirT = performance.now();
+  istek('/hazirlik', { kisi: kisi, no: oda.medya.on, yuzde: y }).catch(function () { sonHazir = ''; });
+}
 // Video takılınca odaya haber verilir: herkes kısa süre bekler, kimse geride kalmaz.
 function bekletBildir(t) {
   istek('/durum', { kisi: kisi, ad: $('ad').value.trim(), tur: t, oynuyor: true, konum: Math.max(0, konum()), medya_no: medyaNo }).catch(function () {});
@@ -562,7 +570,7 @@ function bekletBildir(t) {
 setInterval(function () {
   if (bitti || !oda || !oda.medya || oda.medya.canli) return;
   hazirlikBak();
-  if (oda.medya.on) return;
+  if (oda.medya.on) return hazirBildir();
   var s = sure(), tamam = v.ended || (s && ortakKonum() > s - 3) ||
     (hazir && !hazirlik && !v.seeking && v.readyState > 2 && Math.abs(konum() - ortakKonum()) < 4);
   if (tamam) {
