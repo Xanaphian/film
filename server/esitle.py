@@ -58,6 +58,9 @@ EN_AZ_PENCERE = 3
 
 # ------------------------------------------------------------------ altyazı
 
+SAHIPSIZ = 180          # bu kadar saniyedir sorulmayan videonun dinlenmesi bırakılır (uygulamalar en geç 25 sn'de bir sorar)
+
+
 def _zaman_oku(m: re.Match) -> tuple[float, float]:
     """Zaman satırının başlangıç ve bitişi (sn). Kesir metin olarak okunur: ",040" 40 ms'dir."""
     g = m.groups()
@@ -124,6 +127,14 @@ def uygula_parcali(srt: str, harita: dict) -> str:
 _MODEL = Path(__file__).with_name("model") / "silero_vad.onnx"
 _oturum = None
 _oturum_kilit = threading.Lock()
+
+
+def _geri_planda():
+    """Bu iş parçası ve açacakları işlemciyi en son alır: o sırada görüntüsü hazırlanan film beklemesin."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 12)
+    except (AttributeError, OSError):
+        pass        # Linux dışı
 
 
 def _silero():
@@ -624,6 +635,7 @@ class Dinleme:
         threading.Thread(target=self._calis, args=(url, baslangic, diller, sinir), daemon=True).start()
 
     def _calis(self, url, baslangic, diller, sinir):
+        _geri_planda()
         try:
             # başlangıç yeri ayrı sıradan geçer: başkalarının uzun süren tam dinlemesi
             # yeni açılan videoyu bekletmesin
@@ -684,6 +696,7 @@ class Dinleme:
             self.oncelikli = True
 
         def calis():
+            _geri_planda()
             try:
                 isler = [threading.Thread(target=self._oku_sessiz, args=(url, x, y, iz, kanal), daemon=True) for x, y in parcalar]
                 for t in isler:
@@ -727,7 +740,7 @@ class Dinleme:
         sure = ("-t", f"{son - bas:.2f}")
         alt_arg = [x for _, yol, n in altlar for x in ("-map", f"0:s:{n}", *sure, "-c:s", "srt", "-flush_packets", "1", "-f", "srt", str(yol))]
         p = subprocess.Popen(
-            ["ffmpeg", "-v", "quiet", "-nostdin", "-rw_timeout", "20000000", "-reconnect", "1",
+            ["nice", "-n", "5", "ffmpeg", "-v", "quiet", "-nostdin", "-rw_timeout", "20000000", "-reconnect", "1",
              "-reconnect_streamed", "1", "-reconnect_delay_max", "10", "-ss", f"{bas:.2f}",
              *sure, "-i", url, "-map", f"0:a:{iz}", *sure, "-vn", *af, "-ar", str(SR), "-f", "s16le", "-", *alt_arg],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -736,7 +749,7 @@ class Dinleme:
         geldi = False
         try:
             while True:
-                if time.time() - self.son_istek > 15 * 60:
+                if time.time() - self.son_istek > SAHIPSIZ:
                     break  # kimse sormuyor (izleyici çıktı): yarıda bırak, kaldığı yer saklı
                 veri = p.stdout.read(blok)
                 if not veri:

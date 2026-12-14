@@ -70,6 +70,12 @@ class HafifIn(BaseModel):
     bas_ses: bool = False                               # bas, ses dosyasının zamanına göre verildi
 
 
+class EsleIn(BaseModel):
+    url: str = Field(max_length=2000)
+    ses_url: str = Field(max_length=2000)
+    dil: list[str] = Field(default=[], max_length=6)
+
+
 class Oturum:
     def __init__(self, url: str, sure: float, ses: int | None, boy: int = 480, boyut: tuple[int, int, str] = (0, 0, ""), ek: tuple[str, float, float] | None = None, goruntu: tuple[float, float, float] | None = None):
         self.kademe = KADEME[boy]
@@ -135,7 +141,7 @@ class Oturum:
         f = ["aresample=48000"] + ([f"asetrate={round(48000 / oran)}", "aresample=48000"] if oran != 1 else [])
         if yer < 0:     # ses dosyası görüntüden sonra başlıyor: aradaki süre sessiz
             f.append(f"adelay={round(-yer * oran * 1000)}:all=1")
-        return ["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", *AG, *(["-ss", f"{yer:.3f}"] if yer > 0 else []), *HIZLI_AC, "-vn", "-i", url, "-map", f"0:a:{self.ses}",
+        return ["nice", "-n", "5", "ffmpeg", "-v", "error", "-nostdin", *AG, *(["-ss", f"{yer:.3f}"] if yer > 0 else []), *HIZLI_AC, "-vn", "-i", url, "-map", f"0:a:{self.ses}",
                 "-af", ",".join([*f, "aresample=async=1:first_pts=0"]), "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"]
 
     def goruntu_giris(self, n: int) -> tuple[list[str], list[str]]:
@@ -168,7 +174,7 @@ class Oturum:
             giris += ["-sn", "-dn", *(["-t", f"{self.sure - n * PARCA:.3f}"] if self.goruntu else [])]
         ek = "b" if bos else ""
         return [
-            "nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-threads", "2", *giris,
+            "nice", "-n", "5", "ffmpeg", "-v", "error", "-nostdin", "-threads", "2", *giris,
             "-vf", "".join(x + "," for x in suzgec) + f"scale=w='min({en},iw)':h=-2:flags=bilinear,format=yuv420p",
             "-c:v", "libx264", "-preset", ayar, "-profile:v", "main", "-level", duzey, "-crf", str(kalite), "-maxrate", hiz, "-bufsize", ara, "-threads", "2",
             "-force_key_frames", f"expr:gte(t,n_forced*{PARCA})", "-sc_threshold", "0",
@@ -256,8 +262,7 @@ def oturum_ac(sahip: tuple[int, str], boy: int, bas: float, kur: Callable[[], Ot
         o = _oturumlar[anahtar] = kur()
         _sahip[sahip] = anahtar
     n = min(int(max(0, bas - 0.5) // PARCA), o.adet - 1)
-    if n >= BASTAKI:
-        o.iste(n)           # oynatıcı gelene dek hazırlanmaya başlasın
+    o.iste(n if n >= BASTAKI else 0)        # oynatıcı gelene dek hazırlanmaya başlasın
     return anahtar
 
 
@@ -317,6 +322,19 @@ def _ortak_iz(agir: list[str], kucuk: list[str], ses: int) -> tuple[int, int] | 
 def make_router(current_account: Callable[..., int]) -> APIRouter:
     r = APIRouter()
     threading.Thread(target=_bekci, daemon=True, name="hafif-bekci").start()
+
+    @r.post("/api/tv/esle")
+    def onden_esle(b: EsleIn, acc: int = Depends(current_account)):
+        """Film sayfası okunurken: iki kopyanın eşlemesi önden ölçülüp saklanır, "İzle"ye basınca beklenmez."""
+        if not izinli(b.url) or not izinli(b.ses_url):
+            raise HTTPException(400, "Bu adres açılamaz")
+        with ThreadPoolExecutor(2) as h:
+            bilgi, agir = h.map(_bak_ya_da_bos, (b.url, b.ses_url))
+        if bilgi["sure"] < 30 or agir["sure"] < 30:
+            raise HTTPException(502, "Video okunamadı")
+        ses = next((i for i, d in enumerate(agir["diller"]) if d and d in b.dil), None)
+        izler = None if ses is None else _ortak_iz(agir["diller"], bilgi["diller"], ses)
+        return {"tamam": bool(izler and esle(b.ses_url, izler[0], agir, b.url, izler[1], bilgi))}
 
     @r.post("/api/tv/hafif")
     def hazirla(b: HafifIn, acc: int = Depends(current_account)):

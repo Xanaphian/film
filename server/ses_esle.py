@@ -18,7 +18,7 @@ import logging
 import os
 import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -125,7 +125,8 @@ def oranlar(agir: dict, kucuk: dict) -> list[float]:
 def _olc(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int, kucuk: dict) -> dict | None:
     """{"oran", "kayma"}; kopyalar tutmuyorsa {"oran": 0}; ses okunamadıysa None (hafızaya alınmaz)."""
     sure = agir["sure"]
-    with ThreadPoolExecutor(len(YERLER)) as h, ThreadPoolExecutor(len(YERLER)) as yh:
+    h, yh = ThreadPoolExecutor(len(YERLER)), ThreadPoolExecutor(len(YERLER))
+    try:
         isler = [h.submit(_ses, agir_url, agir_iz, sure * y, PARCA) for y in YERLER]
         bos = False
         for oran in oranlar(agir, kucuk):
@@ -143,7 +144,13 @@ def _olc(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int,
                 return s is not None and s[1] >= TEPE and s[2] >= FARK
 
             sira = range(len(YERLER))
-            sonuc = list(yh.map(lambda n: bak(n, 0.0, ARALIK), sira))
+            sonuc: list = [None] * len(YERLER)
+            bakan = {yh.submit(bak, n, 0.0, ARALIK): n for n in sira}
+            for i in as_completed(bakan):
+                sonuc[bakan[i]] = i.result()
+                tutan = sorted(s[0] for s in sonuc if iyi(s))
+                if len(tutan) >= 4 and tutan[-1] - tutan[0] <= SAPMA:
+                    break       # dördü tuttu: en yavaş okunan yer beklenmez
             if not any(iyi(s) for s in sonuc):
                 s0 = bak(0, 0.0, GENIS)
                 if iyi(s0):
@@ -155,7 +162,10 @@ def _olc(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int,
                 return {"oran": oran, "kayma": round(tutan[len(tutan) // 2], 3)}
         if bos or any(len(i.result()) < SR * PARCA / 2 for i in isler):
             return None
-    return {"oran": 0}
+        return {"oran": 0}
+    finally:
+        h.shutdown(wait=False, cancel_futures=True)
+        yh.shutdown(wait=False, cancel_futures=True)
 
 
 def esle(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int, kucuk: dict) -> dict | None:
