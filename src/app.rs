@@ -260,6 +260,9 @@ pub struct App {
     /// Birlikte izleme: açık oda (varsa oynatılan her şey onunla eşitlenir)
     oda: Option<Arc<Oda>>,
     oda_aciliyor: bool,
+    /// Odaya en son bildirilen sıradaki film ve kaçıncı bildirim olduğu
+    sirada: String,
+    sirada_no: Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn spawn_image_pool(tx: Sender<Msg>) -> Sender<(String, (u32, u32), egui::Context)> {
@@ -534,6 +537,8 @@ impl App {
             social: SocialUi::default(),
             oda: None,
             oda_aciliyor: false,
+            sirada: String::new(),
+            sirada_no: Default::default(),
         }
     }
 
@@ -802,6 +807,50 @@ impl App {
         let Some(o) = self.acik_oda() else { return };
         ctx.copy_text(o.baglanti());
         self.toast(ctx, "Bağlantı kopyalandı. Arkadaşına gönder, sonra İzle'ye bas.", false);
+    }
+
+    /// Oda açıkken film sayfasında durulunca misafirler onu önden hazırlar, "İzle"ye basınca beklenmez.
+    fn siraya_koy(&mut self, target: &Target, s: &Source) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let Some(oda) = self.acik_oda().filter(|_| self.playback.is_none() && s.cached) else { return };
+        let mut t = target.clone();
+        t.turkish |= self.detail_turkish();
+        t.ses_dili = self.secilen_ses();
+        let k = format!("{}|{}|{}|{:?}", oda.kod, target_key(&t), s.hash, t.ses_dili);
+        if self.sirada == k {
+            return;
+        }
+        self.sirada = k;
+        let e = self.history_entry(&t, s);
+        // "İzle"nin açacağı yer (watch_with_history)
+        let yarim = self.cfg.resume && !e.finished() && self.history.iter().any(|x| x.key == e.key && x.hash == s.hash);
+        let baslik = match (t.season, t.episode) {
+            (Some(s), Some(b)) => format!("{} · S{s:02}E{b:02}", t.title),
+            _ => t.title.clone(),
+        };
+        let mut v = serde_json::json!({
+            "baslik": baslik, "poster": e.poster, "arka": e.background, "konum": if yarim { e.position.max(0.0) } else { 0.0 },
+            "dil": if t.turkish { Some("tr".to_string()) } else { t.ses_dili.clone() },
+            "kayit": { "title": t.title, "imdb": t.imdb, "season": t.season, "episode": t.episode, "kitsu": t.kitsu, "hash": s.hash },
+        });
+        for x in ["poster", "arka", "dil"] {
+            if v[x].is_null() {
+                v[x] = "".into();
+            }
+        }
+        let (tb, s, sayac) = (self.tb(), s.clone(), self.sirada_no.clone());
+        let no = sayac.fetch_add(1, SeqCst) + 1;
+        std::thread::spawn(move || {
+            // sayfalar arasında gezerken her biri için iş açılmasın
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            let guncel = || sayac.load(SeqCst) == no && !oda.bitti();
+            if !guncel() {
+                return;
+            }
+            let Some(url) = crate::hazirlik::adres(&tb, &t, &s).filter(|_| guncel()) else { return };
+            v["url"] = url.into();
+            oda.siraya_koy(v);
+        });
     }
 
     /// Davet bağlantısına tıklandı: üyelik ve giriş beklenmeden açılır.
@@ -1418,6 +1467,11 @@ impl App {
                                 self.toast(ctx, e, true);
                             }
                         }
+                    }
+                    // yarıda kapatılan film sayfasında durulurken odada yeniden sıraya girer; biten girmez
+                    let bitti = self.playback.as_ref().and_then(|p| p.entry.as_ref()).is_some_and(|e| e.finished());
+                    if !bitti {
+                        self.sirada.clear();
                     }
                     self.playback = None;
                     if let Some(e) = yt_hata {

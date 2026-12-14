@@ -50,6 +50,8 @@ pub struct Durum {
     pub sahip: String,
     pub medya_no: i64,
     pub medya: Option<Medya>,
+    /// Açanın sayfasında durduğu, birazdan açılacak film
+    pub sirada: Option<String>,
     alt_no: i64,
     pub oynuyor: bool,
     konum: f64,
@@ -92,6 +94,7 @@ impl Durum {
             sahip: s(v, "sahip"),
             medya_no: n(v, "medya_no"),
             medya,
+            sirada: v.get("sirada").filter(|x| x.is_object()).map(|x| s(x, "baslik")),
             alt_no: n(v, "alt_no"),
             oynuyor: v.get("oynuyor").and_then(Value::as_bool).unwrap_or(false),
             konum: v.get("konum").and_then(Value::as_f64).unwrap_or(0.0),
@@ -242,6 +245,14 @@ impl Oda {
             json!({ "anahtar": self.anahtar, "baslik": baslik, "medya": medya, "konum": konum.max(0.0), "oynuyor": oynuyor }),
         )?;
         v.get("medya_no").and_then(Value::as_i64).ok_or_else(|| "Sunucu yanıtı okunamadı".into())
+    }
+
+    /// Açan bir filmin sayfasında: "İzle"ye basmadan misafirde yüklenmeye başlar.
+    pub fn siraya_koy(&self, mut v: Value) {
+        v["anahtar"] = json!(self.anahtar);
+        if let Err(e) = backend::birlikte_put(&format!("/{}/sirada", self.kod), v) {
+            crate::hazirlik::kayit(&format!("sıradaki film bildirilemedi: {e}"));
+        }
     }
 
     /// Misafir yeni başlayan videoyu yüklüyor: açılana kadar herkes beklesin.
@@ -831,6 +842,46 @@ mod elle {
     use super::*;
     use crate::play::{self, Event, PlayOptions};
     use std::sync::mpsc::{channel, Sender};
+
+    /// Elle çalıştırılır: çalışan sunucu ve açık oturum gerekir. Açan film sayfasındayken
+    /// uygulamadaki misafirin bekleme kartı o filmin adını taşır (video açılmaz).
+    #[test]
+    #[ignore]
+    fn misafir_siradakini_gorur() {
+        let cfg = crate::config::Config::load();
+        backend::set_base(&cfg);
+        let oda = Oda::ac("Ali", || {}).expect("oda");
+        let mis = Oda::katil(&oda.kod, "Veli", || {}).expect("katılma");
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (m, k) = (mis.clone(), cancel.clone());
+        let is = std::thread::spawn(move || {
+            play::misafir(&cfg, &m, None, k, move |e| {
+                if let Event::Status(s) | Event::Bekle(s) | Event::Baslik(s) = e {
+                    let _ = tx.send(s);
+                }
+            })
+            .is_ok()
+        });
+        let bekle = |ne: &str| {
+            let son = std::time::Instant::now() + Duration::from_secs(15);
+            while std::time::Instant::now() < son {
+                if rx.recv_timeout(Duration::from_secs(15)).is_ok_and(|s| s.contains(ne)) {
+                    return;
+                }
+            }
+            panic!("görünmedi: {ne}");
+        };
+        bekle("film seçiyor");
+        for f in ["Dune", "Spider-Man"] {
+            oda.siraya_koy(json!({ "baslik": f, "url": format!("https://yok.torbox.app/{}", f.len()) }));
+            bekle(f);
+            bekle("başlatınca burada açılacak");
+        }
+        cancel.store(true, Ordering::Relaxed);
+        oda.kapat();
+        is.join().unwrap();
+    }
 
     /// Elle çalıştırılır: mpv, çalışan sunucu (TORBANK_BACKEND) ve açık oturum gerekir.
     /// TORBANK_TEST_YT=<video kimliği> cargo test birlikte::elle -- --ignored --nocapture

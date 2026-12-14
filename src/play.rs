@@ -256,16 +256,26 @@ fn watch_bir(
         return Err("İptal edildi".into());
     }
     // Dublaj yalnız düşük kalitede varsa: görüntü daha iyi kopyadan, Türkçe ses bu kopyadan.
-    // Film sayfasında hazırlandıysa hemen olur; ölçüm sürüyorsa en çok 4 sn beklenir. Hiç
-    // başlamadıysa dublajlı kopya oynar, ölçüm arkada yapılır (sonraki açılışta olur).
+    // Film sayfasında hazırlandıysa hemen olur; yoksa ilk ölçüm en çok 25 sn beklenir. Yetişmezse
+    // dublajlı kopya oynar, ölçüm arkada sürer (sonraki açılışta olur).
     let vlc = cfg.player.to_lowercase().contains("vlc");
     let birlesik = if target.dublaj() && opts.oda.is_none() && !vlc {
-        let b = crate::hazirlik::birlesik(target, &source.hash, Duration::from_secs(4));
-        if b.is_none() {
+        crate::hazirlik::birlesik(target, &source.hash, Duration::ZERO).or_else(|| {
+            emit(Event::Status("Daha iyi görüntü hazırlanıyor…".into()));
+            let (bitti, bekle) = std::sync::mpsc::channel();
             let (tb, cfg, t, s) = (tb.clone(), cfg.clone(), target.clone(), source.clone());
-            std::thread::spawn(move || crate::hazirlik::birlesik_hazirla(&tb, &cfg, &t, &s, &crate::hazirlik::kaynaklar(&tb, &t).0));
-        }
-        b
+            std::thread::spawn(move || {
+                crate::hazirlik::birlesik_hazirla(&tb, &cfg, &t, &s, &crate::hazirlik::kaynaklar(&tb, &t).0);
+                let _ = bitti.send(());
+            });
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_secs(25) && !cancel.load(Ordering::Relaxed) {
+                if !matches!(bekle.recv_timeout(Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                    break;
+                }
+            }
+            crate::hazirlik::birlesik(target, &source.hash, Duration::ZERO)
+        })
     } else {
         None
     };
@@ -1175,6 +1185,7 @@ pub fn play_canli(cfg: &Config, url: &str, title: &str, opts: PlayOptions, cance
 pub fn misafir(cfg: &Config, oda: &Arc<Oda>, wid: Option<i64>, cancel: Arc<AtomicBool>, emit: impl Fn(Event)) -> Result<Outcome, String> {
     let mut izlenen = -1;
     let mut bekliyor = false;
+    let mut yazan = String::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("Birlikte izlemeden çıkıldı".into());
@@ -1184,9 +1195,16 @@ pub fn misafir(cfg: &Config, oda: &Arc<Oda>, wid: Option<i64>, cancel: Arc<Atomi
         }
         let d = oda.durum().ok_or("Davet okunamadı")?;
         let Some(m) = d.medya.clone().filter(|_| d.medya_no != izlenen) else {
-            if !bekliyor {
+            // sıradaki film belli olunca kart onun adını taşır
+            let (baslik, yazi) = match &d.sirada {
+                Some(f) => (f.clone(), format!("{} başlatınca burada açılacak", d.sahip)),
+                None => ("Birlikte izle".to_string(), format!("{} film seçiyor, açınca burada başlayacak", d.sahip)),
+            };
+            if !bekliyor || yazan != format!("{baslik}{yazi}") {
                 bekliyor = true;
-                emit(Event::Bekle(format!("{} bir şey açınca burada başlayacak", d.sahip)));
+                yazan = format!("{baslik}{yazi}");
+                emit(Event::Baslik(baslik));
+                emit(Event::Bekle(yazi));
             }
             std::thread::sleep(Duration::from_millis(250));
             continue;

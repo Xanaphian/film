@@ -161,6 +161,11 @@ fn baglanti_al(tb: &TorBox, target: &Target, s: &Source) -> Result<Baglanti> {
     .clone()
 }
 
+/// Birlikte izlemede sıradaki film: misafir de aynı adresten hazırlanır.
+pub fn adres(tb: &TorBox, target: &Target, s: &Source) -> Option<String> {
+    baglanti_al(tb, target, s).ok().map(|b| b.url)
+}
+
 /// "İzle"ye basıldı: kopya hazırsa (ya da hazırlanıyorsa, bitince) bağlantısı.
 pub fn hazir_baglanti(target: &Target, hash: &str) -> Option<Baglanti> {
     let h = kilit(&BAGLANTI).get(&anahtar(target, hash)).cloned()?;
@@ -205,7 +210,8 @@ pub struct Birlesik {
     zaman: Instant,
 }
 
-static BIRLESIK: Lazy<Mutex<HashMap<String, Hucre<Option<Birlesik>>>>> = Lazy::new(Default::default);
+/// Görüntü kopyasının kalitesi ve ölçümün sonucu (sürerken boş)
+static BIRLESIK: Lazy<Mutex<HashMap<String, (String, Hucre<Option<Birlesik>>)>>> = Lazy::new(Default::default);
 
 fn duzey(s: &Source) -> u8 {
     match s.tags.iter().find_map(|t| ["SD", "720p", "1080p", "1440p", "4K"].iter().position(|x| x == t)) {
@@ -235,16 +241,17 @@ pub fn birlesik_hazirla(tb: &TorBox, cfg: &Config, target: &Target, ses: &Source
         return;
     }
     let Some(g) = goruntu_kopyasi(list, ses, |s| cfg.quality_ok(&s.tags)) else { return };
+    let kalite = sources::quality_class(&g);
+    let k = anahtar(target, &ses.hash);
     let h = {
         let mut m = kilit(&BIRLESIK);
-        let k = anahtar(target, &ses.hash);
-        let eski = m.get(&k).is_some_and(|h| h.get().is_some_and(|b| b.as_ref().is_some_and(|b| b.zaman.elapsed() > OMUR)));
+        let eski = m.get(&k).is_some_and(|(_, h)| h.get().is_some_and(|b| b.as_ref().is_some_and(|b| b.zaman.elapsed() > OMUR)));
         if eski {
             m.remove(&k);
         }
-        m.entry(k).or_default().clone()
+        m.entry(k.clone()).or_insert_with(|| (kalite.to_string(), Default::default())).1.clone()
     };
-    h.get_or_init(|| {
+    let olmadi = h.get_or_init(|| {
         let t0 = Instant::now();
         let (sb, gb) = std::thread::scope(|sc| {
             let a = sc.spawn(|| baglanti_al(tb, target, ses));
@@ -252,23 +259,41 @@ pub fn birlesik_hazirla(tb: &TorBox, cfg: &Config, target: &Target, ses: &Source
             (a.join().ok().and_then(Result::ok), b.join().ok().and_then(Result::ok))
         });
         let (sb, gb) = (sb?, gb?);
-        let kalite = sources::quality_class(&g);
         match crate::backend::ses_birlestir(&gb.url, &sb.url) {
             Ok((kayma, _)) => {
                 kayit(&format!("dublaj {kalite} görüntüyle: kayma {kayma:+.3} sn, {} ms", t0.elapsed().as_millis()));
-                Some(Birlesik { url: gb.url, filename: gb.filename, hash: g.hash.clone(), kalite, ses_url: sb.url, kayma, zaman: Instant::now() })
+                Some(Birlesik { url: gb.url, filename: gb.filename, hash: g.hash.clone(), kalite: kalite.to_string(), ses_url: sb.url, kayma, zaman: Instant::now() })
             }
             Err(e) => {
                 kayit(&format!("dublaj {kalite} görüntüyle olmadı: {e}"));
                 None
             }
         }
-    });
+    })
+    .is_none();
+    // olumsuz sonuç akılda tutulmaz: o an okunamayan kopya bir dahaki açılışta yeniden denenir
+    if olmadi {
+        let mut m = kilit(&BIRLESIK);
+        if m.get(&k).is_some_and(|(_, x)| std::sync::Arc::ptr_eq(x, &h)) {
+            m.remove(&k);
+        }
+    }
+}
+
+/// Film sayfası için: dublaj hangi kalitede görüntüyle oynayacak, hazır mı (ölçüm sürüyorsa false).
+pub fn birlesik_durum(target: &Target, hash: &str) -> Option<(String, bool)> {
+    let m = kilit(&BIRLESIK);
+    let (kalite, h) = m.get(&anahtar(target, hash))?;
+    match h.get() {
+        Some(None) => None,
+        Some(Some(b)) => (b.zaman.elapsed() < OMUR).then(|| (kalite.clone(), true)),
+        None => Some((kalite.clone(), false)),
+    }
 }
 
 /// "İzle"ye basıldı: daha iyi görüntü hazırsa o; ölçüm sürüyorsa en çok `bekle` kadar beklenir.
 pub fn birlesik(target: &Target, hash: &str, bekle: Duration) -> Option<Birlesik> {
-    let h = kilit(&BIRLESIK).get(&anahtar(target, hash)).cloned()?;
+    let h = kilit(&BIRLESIK).get(&anahtar(target, hash))?.1.clone();
     let t0 = Instant::now();
     loop {
         if let Some(b) = h.get() {
@@ -462,6 +487,7 @@ pub fn iste(tb: TorBox, cfg: &Config, target: &Target, secili: &Source, sabit: b
         bitti();
         if target.dublaj() && NESIL.load(Ordering::SeqCst) == nesil {
             birlesik_hazirla(&tb, &cfg, &target, &s, &kaynaklar(&tb, &target).0);
+            bitti();
         }
     });
 }

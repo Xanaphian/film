@@ -152,7 +152,7 @@ Future<({Hazirlik hz, Kaynakli kaynak, double kayma, int iz})?> dublajaGoruntu(
     durum('Daha iyi görüntü hazırlanıyor…');
     final hz = await izlemeyeHazirla(h, g, (_) {}, iptal, altyaziBekle: false);
     final r = await _api.post('/api/ses/birlestir', {'url': hz.url, 'ses_url': sesUrl, 'dil': ['tur', 'tr', 'tr-TR']},
-        sure: const Duration(seconds: 12));
+        sure: const Duration(seconds: 20));
     return (hz: hz, kaynak: g, kayma: ((r as Map)['kayma'] as num).toDouble(), iz: _i(r['iz'] ?? 0));
   } catch (_) {
     return null;

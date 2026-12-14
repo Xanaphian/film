@@ -122,20 +122,34 @@ def oranlar(agir: dict, kucuk: dict) -> list[float]:
     return out[:2]
 
 
+def _hafiften(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int, kucuk: dict) -> dict | None:
+    """Uzun parça hep saniyesi daha az yer tutan dosyadan okunur: 90 GB'lık 4K'dan beş yerde birer
+    dakika okumak 25-30 sn sürüyor, süre sınırına takılıp "kopyalar uymuyor" çıkıyordu (Dune 4K)."""
+    if not agir["bayt"] or kucuk["bayt"] / kucuk["sure"] <= agir["bayt"] / agir["sure"]:
+        return _olc(agir_url, agir_iz, agir, kucuk_url, kucuk_iz, kucuk)
+    s = _olc(kucuk_url, kucuk_iz, kucuk, agir_url, agir_iz, agir)
+    if not s or not s["oran"]:
+        return s
+    ters = 1 / s["oran"]
+    return {"oran": _yakin(ters, 1e-6) or ters, "kayma": round(-s["kayma"] * ters, 3)}
+
+
 def _olc(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int, kucuk: dict) -> dict | None:
     """{"oran", "kayma"}; kopyalar tutmuyorsa {"oran": 0}; ses okunamadıysa None (hafızaya alınmaz)."""
     sure = agir["sure"]
+    # saniyesi 5 MB'ı geçen dosyada 6 sn yeter (tepe karekökle azalır: 67-470 yerine 50-360), 10 sn'de 2-4 sn kazandırır
+    parca = 6 if agir["bayt"] / sure > 5e6 else PARCA
     h, yh = ThreadPoolExecutor(len(YERLER)), ThreadPoolExecutor(len(YERLER))
     try:
-        isler = [h.submit(_ses, agir_url, agir_iz, sure * y, PARCA) for y in YERLER]
+        isler = [h.submit(_ses, agir_url, agir_iz, sure * y, parca) for y in YERLER]
         bos = False
         for oran in oranlar(agir, kucuk):
             def bak(n: int, tahmin: float, pay: float) -> tuple[float, float, float] | None:
                 yer = sure * YERLER[n] * oran
                 bas = max(0.0, yer + tahmin - pay)
-                y = _ses(kucuk_url, kucuk_iz, bas, yer + tahmin + pay - bas + PARCA * oran)
+                y = _ses(kucuk_url, kucuk_iz, bas, yer + tahmin + pay - bas + parca * oran)
                 x = _uzat(isler[n].result(), oran)
-                if len(x) < SR * PARCA / 2 or len(y) < SR * PARCA / 2:
+                if len(x) < SR * parca / 2 or len(y) < SR * parca / 2:
                     return None
                 i, tepe, fark = yer_bul(y, x)
                 return bas + i - yer, tepe, fark
@@ -155,12 +169,18 @@ def _olc(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int,
                 s0 = bak(0, 0.0, GENIS)
                 if iyi(s0):
                     sonuc = list(yh.map(lambda n: bak(n, s0[0], 4), sira))
+            # ikisi üçü tuttu, gerisi okunamadı: kopyalar uymuyor denmez, okunamayan yerlere bir daha bakılır
+            okunmayan = [n for n in sira if sonuc[n] is None]
+            tutan = [s[0] for s in sonuc if iyi(s)]
+            if okunmayan and 2 <= len(tutan) < 4:
+                for n, s in zip(okunmayan, yh.map(lambda n: bak(n, tutan[0], 4), okunmayan)):
+                    sonuc[n] = s
             bos = bos or any(s is None for s in sonuc)
             tutan = sorted(s[0] for s in sonuc if iyi(s))
             log.info("ses esleme oran=%.5f %s", oran, " ".join("-" if s is None else f"{s[0]:+.3f}/{s[1]:.0f}" for s in sonuc))
             if len(tutan) >= 4 and tutan[-1] - tutan[0] <= SAPMA:
                 return {"oran": oran, "kayma": round(tutan[len(tutan) // 2], 3)}
-        if bos or any(len(i.result()) < SR * PARCA / 2 for i in isler):
+        if bos or any(len(i.result()) < SR * parca / 2 for i in isler):
             return None
         return {"oran": 0}
     finally:
@@ -178,7 +198,7 @@ def esle(agir_url: str, agir_iz: int, agir: dict, kucuk_url: str, kucuk_iz: int,
             s = _oku().get(anahtar)
             if s is None:
                 with _ayni_anda:
-                    s = _olc(agir_url, agir_iz, agir, kucuk_url, kucuk_iz, kucuk)
+                    s = _hafiften(agir_url, agir_iz, agir, kucuk_url, kucuk_iz, kucuk)
                 if s is not None:
                     _yaz(anahtar, s)
     finally:

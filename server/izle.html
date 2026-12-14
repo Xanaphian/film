@@ -61,9 +61,22 @@ video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
 #kalite button[aria-checked=true]{background:rgba(255,255,255,.14)}
 #kalite button:disabled{color:var(--soluk);cursor:default;background:none}
 #kalite small{display:block;font-size:12px;font-weight:400;color:var(--soluk)}
-#bildirim{position:absolute;left:50%;top:76px;transform:translateX(-50%);background:rgba(20,20,23,.92);border-radius:999px;padding:10px 18px;font-size:14px;max-width:88%;text-align:center;opacity:0;transition:opacity .18s;pointer-events:none}
+#bildirim{z-index:3;position:absolute;left:50%;top:76px;transform:translateX(-50%);background:rgba(20,20,23,.92);border-radius:999px;padding:10px 18px;font-size:14px;max-width:88%;text-align:center;opacity:0;transition:opacity .18s;pointer-events:none}
 #bildirim.var{opacity:1}
 #orta{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--soluk);pointer-events:none}
+#sira{position:absolute;inset:0;z-index:2;cursor:default;overflow:hidden;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+#siraArka{position:absolute;inset:-40px;background-size:cover;background-position:center 25%;filter:blur(28px) brightness(.32);transition:opacity .4s}
+#siraKart{position:relative;display:flex;align-items:center;gap:32px;max-width:680px;width:100%}
+#siraAfis{width:200px;aspect-ratio:2/3;object-fit:cover;border-radius:14px;background:var(--y2);flex:none}
+#siraKart>div{min-width:0;flex:1}
+#siraKart h1{margin-bottom:12px}
+#siraKart p{color:#c9c9d0}
+#siraYol{height:4px;border-radius:4px;background:rgba(255,255,255,.16);margin:26px 0 10px;overflow:hidden}
+#siraDolu{height:100%;width:0;background:#fff;border-radius:4px;transition:width .4s ease-out}
+#siraKart #siraDurum{font-size:13px;color:var(--soluk);font-variant-numeric:tabular-nums;min-height:20px}
+#siraKisi{position:absolute;left:24px;right:24px;bottom:calc(22px + env(safe-area-inset-bottom));text-align:center;font-size:13px;color:var(--soluk);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:560px){#siraKart{flex-direction:column;text-align:center;gap:22px}#siraKart>div{width:100%}#siraAfis{width:min(46vw,calc(24vh * 1.2))}}
+@media(prefers-reduced-motion:reduce){#siraArka,#siraDolu{transition:none}}
 @media(max-width:560px){#ses{display:none}.sar{display:none}}
 </style>
 </head>
@@ -85,6 +98,19 @@ video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
   <video id="v" playsinline preload="auto"></video><audio id="a" preload="auto"></audio>
   <div id="alt"></div>
   <div id="orta"></div>
+  <div id="sira" class="gizli">
+    <div id="siraArka"></div>
+    <div id="siraKart">
+      <img id="siraAfis" class="gizli" alt="">
+      <div>
+        <h1 id="siraAd"></h1>
+        <p id="siraYazi"></p>
+        <div id="siraYol" class="gizli"><div id="siraDolu"></div></div>
+        <p id="siraDurum" role="status"></p>
+      </div>
+    </div>
+    <div id="siraKisi"></div>
+  </div>
   <div id="bildirim" role="status"></div>
   <div id="ust"><span id="baslik"></span><span id="kisiler"></span></div>
   <div id="kalite" class="gizli" role="menu" aria-label="Kalite"></div>
@@ -132,8 +158,11 @@ for (var i = 0; i < rasgele.length; i++) kisi += ('0' + rasgele[i].toString(16))
 $('ad').value = depo('wn_ad');
 var masaustu = !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 istek('').then(function (d) {
-  $('gBaslik').textContent = d.baslik || 'Birlikte izle';
-  $('gAlt').textContent = d.sahip + ' seni birlikte izlemeye çağırdı. Biriniz durdurunca herkeste durur.';
+  var s = !d.medya && d.sirada;
+  $('gBaslik').textContent = (s ? s.baslik : d.medya && d.baslik) || 'Birlikte izle';
+  $('gAlt').textContent = d.sahip + ' seni birlikte izlemeye çağırdı. ' + (d.medya ? 'Film başladı.' : s ? 'Film henüz başlamadı, sen girerken hazırlanıyor.' : 'Henüz bir film açmadı, içeride bekleyebilirsin.');
+  // ad yazılırken sunucu bu tarayıcıya uygun kopyayı bulmaya başlasın
+  if (s || d.medya && !d.medya.canli) istek('/web', { bas: d.konum, medya_no: d.medya_no, sirada: s ? s.no : 0, boy: boy, hevc: HEVC }).catch(function () {});
   $('gForm').className = '';
   if (!masaustu) $('uygulama').className = 'gizli';
 }, function (e) { $('gAlt').textContent = e.message; });
@@ -195,8 +224,15 @@ function dongu() {
   })();
 }
 
+// Film başlamadan: sıradaki film durmuş bir video gibi önden yüklenir (on), başlayınca aynen sürer
 function isle(d) {
+  var s = d.sirada;
+  if (!d.medya && s) {
+    d.medya = { on: s.no, canli: false, sure: s.sure };
+    d.medya_no = 's' + s.no; d.oynuyor = false; d.konum = s.bas; d.alt_no = 0;
+  }
   oda = d;
+  siraCiz(s);
   $('baslik').textContent = d.baslik;
   var n = d.kisiler.length + 1;
   $('kisiler').textContent = n + ' kişi izliyor';
@@ -212,9 +248,14 @@ function isle(d) {
     sonOlay = o.sira;
   }
   // yeni açılan filmde odadakiler birbirini bekler; süren filme sonradan katılan kimseyi bekletmez
-  if (d.medya_no !== medyaNo) { bekletir = medyaNo !== -1; bekletiyor = false; bekletT = 0; ilkAcilis = true; medyaNo = d.medya_no; altNo = 0; altyazi = []; $('alt').innerHTML = ''; yukle(); }
+  if (d.medya && d.medya.sirada_no && medyaNo === 's' + d.medya.sirada_no) {
+    medyaNo = d.medya_no; bekletir = true; bekletT = 0; ilkAcilis = true;
+    if (hazir && !hazirlik) orta('');
+    uygula(true);
+  } else if (d.medya_no !== medyaNo) { bekletir = medyaNo !== -1; bekletiyor = false; bekletT = 0; ilkAcilis = true; medyaNo = d.medya_no; altNo = 0; altyazi = []; $('alt').innerHTML = ''; yukle(); }
   else uygula(false, hareket ? 1.2 : 0);
   var b = (d.bekleyen || []).map(function (x) { return x.kisi === kisi ? 'sen' : x.ad; });
+  if (d.medya && d.medya.on) b = [];
   if (b.length) { beklenen = true; if (!hazirlik) orta(b.length === 1 && b[0] === 'sen' ? 'Yükleniyor, herkes seni bekliyor…' : b.filter(function (x) { return x !== 'sen'; }).join(', ') + ' bekleniyor…'); }
   else if (beklenen) { beklenen = false; if (hazir && !hazirlik) orta(''); }
   if (d.alt_no && d.alt_no !== altNo) {
@@ -225,9 +266,27 @@ function isle(d) {
   cubukCiz();
 }
 
+function siraCiz(s) {
+  var acik = !bitti && (!oda.medya || oda.medya.on);
+  $('sira').classList.toggle('gizli', !acik);
+  if (!acik) return;
+  var afis = s && s.poster || '', arka = s && (s.arka || s.poster) || '';
+  $('siraAd').textContent = s ? s.baslik : 'Birazdan başlıyor';
+  $('siraYazi').textContent = s ? oda.sahip + ' başlatınca burada kendiliğinden açılacak.' : oda.sahip + ' film seçiyor. Seçtiği an burada hazırlanmaya başlar.';
+  if ($('siraAfis').getAttribute('src') !== afis) { if (afis) $('siraAfis').src = afis; else $('siraAfis').removeAttribute('src'); }
+  $('siraAfis').classList.toggle('gizli', !afis);
+  $('siraArka').style.backgroundImage = arka ? 'url("' + arka + '")' : '';
+  $('siraYol').classList.toggle('gizli', !s);
+  if (!s) siraDurum('', 0);
+  $('siraKisi').textContent = 'Odada: ' + [oda.sahip].concat(oda.kisiler.map(function (k) { return k.kisi === kisi ? 'sen' : k.ad; })).join(', ');
+}
+function siraDurum(m, yuzde) { $('siraDurum').textContent = m; $('siraDolu').style.width = yuzde + '%'; }
+$('siraAfis').onerror = function () { this.className = 'gizli'; };
+
 function kapandi(m) {
   bitti = true;
   birak();
+  $('sira').className = 'gizli';
   orta(m);
   goster(true);
 }
@@ -243,16 +302,21 @@ function birak() {
   v.removeAttribute('src'); a.removeAttribute('src');
   v.load(); a.load();
 }
+function webGovde(bas) {
+  var on = oda.medya && oda.medya.on || 0;
+  return { bas: bas, medya_no: on ? 0 : medyaNo, sirada: on, boy: boy, hevc: HEVC };
+}
 // surerken: yeni kalite hazır olana dek eldeki görüntü oynamayı sürdürür
 function yukle(surerken) {
   if (surerken && hazir) yuklemeNo++;
   else { surerken = false; birak(); }
-  if (!oda.medya) { $('kaliteBtn').classList.add('gizli'); orta(oda.sahip + ' bir şey açınca burada başlayacak.'); return; }
+  if (!oda.medya) { $('kaliteBtn').classList.add('gizli'); orta(''); return; }
   if (!surerken) orta('Görüntü hazırlanıyor…');
   var no = yuklemeNo;
   // akış birkaç saniyede gelir, oda o sırada ilerler
-  istek('/web', { bas: Math.max(0, ortakKonum() + (hedef.oynuyor ? 4 : 0)), medya_no: medyaNo, boy: boy, hevc: HEVC }).then(function (w) {
+  istek('/web', webGovde(Math.max(0, ortakKonum() + (hedef.oynuyor ? 4 : 0)))).then(function (w) {
     if (no !== yuklemeNo) return;
+    if (w.sure && oda.medya && !oda.medya.sure) oda.medya.sure = w.sure;
     if (w.tur === 'bekle') {
       if (!surerken) orta('Film tarayıcın için hazırlanıyor, bir dakikayı bulabilir…');
       return yukle(surerken);
@@ -277,7 +341,9 @@ function yukle(surerken) {
     }
     v.load();
   }, function (e) {
-    if (no !== yuklemeNo || e.kod === 409) return;
+    if (no !== yuklemeNo) return;
+    // sıradaki film tam bu sırada başladı ya da değişti: yeni durum gelince yeniden istenir
+    if (e.kod === 409) { bekle(1500).then(function () { if (no === yuklemeNo && !bitti && oda.medya) yukle(surerken); }); return; }
     if (surerken) return bildir('Kalite değiştirilemedi');
     orta(e.message);
     bekle(5000).then(function () { if (no === yuklemeNo && !bitti) yukle(); });
@@ -381,7 +447,7 @@ function akisSurdur() {
   var x = akis;
   if (!x || !x.bitti || x.son || x.istendi || !x.sb || (v.paused && !hazirlik) || akisUcu() - v.currentTime > 30) return;
   x.istendi = true;
-  istek('/web', { bas: kayma + akisUcu(), medya_no: medyaNo }).then(function (w) {
+  istek('/web', webGovde(kayma + akisUcu())).then(function (w) {
     setTimeout(function () { x.istendi = false; }, 5000);  // sürekli kopuyorsa sunucuyu boğma
     if (x !== akis || w.tur !== 'cevir') return;
     x.bitti = false; x.an = performance.now(); x.kes = new AbortController();
@@ -496,6 +562,7 @@ function bekletBildir(t) {
 setInterval(function () {
   if (bitti || !oda || !oda.medya || oda.medya.canli) return;
   hazirlikBak();
+  if (oda.medya.on) return;
   var s = sure(), tamam = v.ended || (s && ortakKonum() > s - 3) ||
     (hazir && !hazirlik && !v.seeking && v.readyState > 2 && Math.abs(konum() - ortakKonum()) < 4);
   if (tamam) {
@@ -509,7 +576,7 @@ setInterval(function () {
 
 // ---------------------------------------------------------------- hareketler (herkese gider)
 function gonder(t, oynuyor, k) {
-  if (!oda || !oda.medya || bitti) return;
+  if (!oda || !oda.medya || oda.medya.on || bitti) return;
   hedef = { oynuyor: oynuyor, konum: k, t: performance.now() };
   if (t === 'sar') git(k);
   uygula(false);
@@ -517,7 +584,7 @@ function gonder(t, oynuyor, k) {
     .catch(function () { bildir('Hareket gönderilemedi'); });
 }
 function durOynat() {
-  if (!hedef) return;
+  if (!hedef || !oda.medya || oda.medya.on) return;
   // tarayıcı kendiliğinden başlatmaya izin vermediyse ilk dokunuş yalnız burada başlatır
   if (hedef.oynuyor && v.paused) { orta(''); return uygula(true); }
   if (hedef.oynuyor) gonder('durdur', false, an()); else gonder('oynat', true, an());
@@ -578,7 +645,11 @@ $('kaliteBtn').onclick = function () { $('kalite').classList.toggle('gizli'); go
 
 // ---------------------------------------------------------------- denetimler
 var gizle = 0, bildirZ = 0, surukle = false;
-function orta(m) { $('orta').textContent = m; }
+function orta(m) {
+  var on = oda && oda.medya && oda.medya.on, y = /%(\d+)/.exec(m);
+  if (on) siraDurum(m || 'Hazır, başlaması bekleniyor', m ? (y ? +y[1] : 4) : 100);
+  $('orta').textContent = on ? '' : m;
+}
 function bildir(m, ms) { $('bildirim').textContent = m; $('bildirim').className = 'var'; clearTimeout(bildirZ); bildirZ = setTimeout(function () { $('bildirim').className = ''; }, ms || 2500); }
 function goster(kal) {
   if (!$('giris').classList.contains('gizli')) return;

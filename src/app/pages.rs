@@ -1094,6 +1094,9 @@ impl App {
         // resmî YouTube yayını varsa o açılır, kopya hazırlanmaz
         if !loading && !yt_loading && yt.is_empty() {
             self.onceden_hazirla(&target, &sources, best.as_ref(), ui.ctx());
+            if let Some(s) = &best {
+                self.siraya_koy(&target, s);
+            }
         }
         let alts: Vec<Source> = sources::alternatives(&sources, best.as_ref(), only_cached, 4).into_iter().cloned().collect();
         let ep_label = match (target.season, target.episode, &target.kitsu) {
@@ -1205,8 +1208,24 @@ impl App {
             match &best {
                 Some(s) => {
                     ui.label(RichText::new("Oynatılacak").font(t::f(12.5)).color(t::TEXT_FAINT));
+                    // dublaj düşük kalitedeyse görüntü daha iyi kopyadan gelir: gerçekte oynayacak olan yazılır
+                    let birlesik = if dublaj && self.acik_oda().is_none() { crate::hazirlik::birlesik_durum(&target, &s.hash) } else { None };
+                    if dublaj && self.acik_oda().is_none() && !birlesik.as_ref().is_some_and(|b| b.1) {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
+                    }
+                    match &birlesik {
+                        Some((k, true)) => {
+                            t::badge(ui, k, BadgeKind::Strong);
+                            t::badge(ui, "Türkçe ses", BadgeKind::Plain);
+                        }
+                        Some((k, false)) => {
+                            ui.spinner();
+                            ui.label(RichText::new(format!("{k} görüntü hazırlanıyor…")).font(t::f(12.5)).color(t::TEXT_DIM));
+                        }
+                        None => {}
+                    }
                     let mut shown = 0;
-                    for tag in &s.tags {
+                    for tag in s.tags.iter().filter(|_| birlesik.is_none()) {
                         let kind = match *tag {
                             "4K" => BadgeKind::Strong,
                             "HEVC" | "AV1" | "CAM" | "Atmos" | "HD Ses" => continue,
@@ -1219,10 +1238,10 @@ impl App {
                         }
                     }
                     let audio = audio_label(&s.title);
-                    if audio != "Belirtilmemiş" {
+                    if audio != "Belirtilmemiş" && birlesik.is_none() {
                         t::badge(ui, &audio, BadgeKind::Plain);
                     }
-                    if s.cached {
+                    if s.cached && birlesik.as_ref().is_none_or(|b| b.1) {
                         t::badge(ui, "Hemen açılır", BadgeKind::Ready);
                     }
                     if !alts.is_empty() {

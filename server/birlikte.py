@@ -8,6 +8,8 @@ Odadaki herkes durdurur, başlatır ve sarar; son hareket geçerlidir. İstemcil
 değişiklikleri uzun yoklamayla (GET /api/birlikte/<kod>?sonra=<sıra>) hemen alır.
 Birinin videosu yüklenirken takılırsa ("takildi") ortak zaman durur, o "hazir" deyince
 (en çok BEKLET saniye) herkeste kaldığı yerden sürer.
+Açan kişi bir filmin sayfasına girince film "sırada" olur: oynamaya başlamadan kopyası bulunur,
+tarayıcıda bekleyen ilk dakikasını önden yükler. "İzle"ye basılınca o yükleme oynayan film olur.
 Odalar yalnız bellektedir; sunucu yeniden başlarsa kapanır.
 
 Tarayıcıda izleyen 4K / 1080P / 720P seçer. Film o boyda ve tarayıcının açtığı biçimde
@@ -45,6 +47,8 @@ TORBOX = (".tb-cdn.st", ".torbox.app")
 CANLI = (".medya.trt.com.tr",)
 KENDI = re.compile(r"^/api/youtube/(akis|canli)/[\w-]{20,60}/(v|a|liste\.m3u8)$")
 
+RESIM = re.compile(r"^https://[\w.-]+/[\w./%~+-]+(\?[\w=&%.-]*)?$")      # afiş: sayfaya yalnız düz resim adresi gider
+
 ODA_OMRU = 12 * 3600
 SAHIPSIZ = 30 * 60          # odayı açan bu kadar süre görünmezse oda kapanır
 KISI_SINIR = 10
@@ -67,6 +71,8 @@ class Oda:
         self.acc, self.sahip_ad, self.baslik = acc, ad, baslik
         self.medya: dict | None = None
         self.medya_no = 0
+        self.sirada: dict | None = None         # açılmak üzere olan film: medya gibi, fazladan no/baslik/poster/bas
+        self.sirada_no = 0
         self.alt: dict | None = None
         self.alt_no = 0
         self.oynuyor, self.konum, self.an = False, 0.0, time.time()
@@ -137,10 +143,11 @@ class Oda:
             self.duyur(tur="ayrildi", kisi=k, ad=x["ad"])
 
     def ozet(self) -> dict:
-        m = self.medya
+        m, s = self.medya, self.sirada
         return {
             "sira": self.sira, "baslik": self.baslik, "sahip": self.sahip_ad, "medya_no": self.medya_no,
-            "medya": {k: m[k] for k in ("url", "ses", "ses_iz", "canli", "sure")} if m else None,
+            "medya": {k: m[k] for k in ("url", "ses", "ses_iz", "canli", "sure")} | {"sirada_no": m.get("no", 0)} if m else None,
+            "sirada": {k: s[k] for k in ("no", "baslik", "poster", "arka", "bas", "sure")} if s else None,
             "alt_no": self.alt_no if self.alt else 0, "oynuyor": self.yuruyor(), "konum": round(self.simdi(), 3),
             "bekleyen": [{"kisi": k, "ad": x["ad"]} for k, x in self.takilan.items()],
             "kisiler": [{"kisi": k, "ad": x["ad"]} for k, x in self.kisiler.items()], "olay": self.olay,
@@ -255,7 +262,7 @@ def kaynak_sec(cekirdek: Callable[[str, dict], object], m: dict, kayit_al: Calla
     def bul(b: int, uygun: Callable[[dict], bool]) -> dict | None:
         if asil["ses"] is None:
             return None
-        kayit = kayit_al()
+        kayit = m.get("kayit") or kayit_al()
         for _ in range(6):      # yeni açılan filmin geçmiş kaydı birkaç saniye sonra gelir
             if kayit:
                 break
@@ -368,6 +375,17 @@ class MedyaIn(BaseModel):
     oynuyor: bool = True
 
 
+class SiradaIn(BaseModel):
+    anahtar: str = Field(max_length=100)
+    url: str = Field(max_length=2500)
+    baslik: str = Field(max_length=200)
+    poster: str = Field(default="", max_length=500)
+    arka: str = Field(default="", max_length=500)
+    dil: str = Field(default="", max_length=10)             # açılacak ses ("tr" dublaj); boşsa dosyanın ilk sesi
+    konum: float = Field(default=0, ge=0, le=86400)         # yarım kalan film kaldığı yerden açılır
+    kayit: dict = Field(default={})                         # hangi yapım, hangi kopya (geçmiş kaydındaki gibi)
+
+
 class AltIn(BaseModel):
     anahtar: str = Field(max_length=100)
     srt: str = Field(max_length=800_000)
@@ -389,7 +407,8 @@ class KapatIn(BaseModel):
 
 class WebIn(BaseModel):
     bas: float = Field(default=0, ge=0, le=86400)
-    medya_no: int
+    medya_no: int = 0
+    sirada: int = 0         # sıradaki film için önden hazırlık
     boy: Literal[720, 1080, 2160] = 1080
     hevc: bool = False      # tarayıcı H.265 görüntüyü açabiliyor
 
@@ -397,6 +416,22 @@ class WebIn(BaseModel):
 def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, dict], object], son_izlenen: Callable[[int, str], dict | None]) -> APIRouter:
     """son_izlenen(hesap, başlık): odada oynayan yapımın geçmiş kaydı (hangi film, hangi kopya)."""
     r = APIRouter()
+
+    async def kaynak_hazirla(o: Oda, m: dict, boy: int, hevc: bool) -> asyncio.Task:
+        """Videoya bakılır, tarayıcıya verilecek kopya aranmaya başlar (kalite başına bir kez)."""
+        async with m.setdefault("kilit", asyncio.Lock()):
+            if "karar" not in m:
+                p = await asyncio.to_thread(_probe, m["url"])
+                k = tarayici_karari(p, max(0, m["ses_iz"]))
+                if m["ses_iz"] < 0:     # sırada: oynatıcının hangi sesi açacağı dilinden bilinir
+                    m["ses_iz"] = next((i for i, d in enumerate(k["diller"]) if m["dil"] and _dil(d) == m["dil"]), 0)
+                    k = tarayici_karari(p, m["ses_iz"])
+                m["karar"], m["sure"] = k, m["sure"] or k["sure"]
+        isler = m.setdefault("isler", {})
+        if (boy, hevc) not in isler:
+            isler[boy, hevc] = asyncio.create_task(asyncio.to_thread(
+                kaynak_sec, cekirdek, m, lambda: son_izlenen(o.acc, o.baslik), boy, hevc))
+        return isler[boy, hevc]
 
     @r.get("/izle/{kod}", response_class=HTMLResponse)
     async def sayfa(kod: str):
@@ -429,16 +464,53 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
             raise HTTPException(400, "Bu video birlikte izlenemez")
         if body.baslik is not None:
             o.baslik = body.baslik.strip()
-        o.medya = m.model_dump() if m else None
+        yeni, s = m.model_dump() if m else None, o.sirada
+        if yeni and s and s["url"] == yeni["url"]:
+            if "karar" in s and s["ses_iz"] == yeni["ses_iz"]:
+                # önden hazırlanan film başladı: kopyası ve bekleyenin yüklediği akış aynen sürer
+                yeni = s | {"sure": yeni["sure"] or s["sure"]}
+                for a in o.akislar.values():
+                    if a["medya"] is s:
+                        a["medya"] = yeni
+            else:
+                yeni["kayit"] = s["kayit"]
+        if yeni:
+            o.sirada = None
+        o.medya = yeni
         o.medya_no += 1
         o.alt = None
-        o.akislar.clear()
+        o.akislar = {j: a for j, a in o.akislar.items() if yeni and a["medya"] is yeni}
         o.takilan.clear()
         o.bekletemez.clear()
         o.bekletme.clear()
         o.ayarla(body.oynuyor and m is not None, body.konum)
         o.duyur(tur="video" if m else "bekle", kisi="", ad=o.sahip_ad)
         return {"medya_no": o.medya_no}
+
+    @r.put("/api/birlikte/{kod}/sirada")
+    async def siraya(kod: str, body: SiradaIn):
+        """Açan kişi bir filmin sayfasında: "İzle"ye basmadan hazırlanır."""
+        o = _sahip(kod, body.anahtar)
+        if not medya_gecerli(body.url) or KENDI.match(body.url):
+            raise HTTPException(400, "Bu video önden hazırlanamaz")
+        if o.medya:
+            return {"no": 0}
+        kayit = {k: body.kayit.get(k) for k in ("title", "imdb", "season", "episode", "kitsu", "hash")}
+        o.sirada_no += 1
+        s = o.sirada = {"url": body.url, "ses": None, "ses_iz": -1, "canli": False, "sure": 0.0, "dil": _dil(body.dil), "kayit": kayit,
+                        "no": o.sirada_no, "baslik": body.baslik.strip(), "bas": body.konum,
+                        **{k: x if RESIM.match(x := getattr(body, k)) else "" for k in ("poster", "arka")}}
+        o.akislar = {j: a for j, a in o.akislar.items() if a["medya"] is o.medya}
+        o.duyur()
+
+        async def on() -> None:
+            try:
+                await asyncio.wait([await kaynak_hazirla(o, s, 1080, True)])
+            except Exception as e:  # noqa: BLE001
+                log.info("birlikte önden: %s", type(e).__name__)
+
+        s["on"] = asyncio.create_task(on())
+        return {"no": s["no"]}
 
     @r.put("/api/birlikte/{kod}/alt")
     async def alt_yaz(kod: str, body: AltIn):
@@ -529,29 +601,26 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
     async def web(kod: str, body: WebIn):
         """Tarayıcının bu videoyu nasıl oynatacağı."""
         o = _oda(kod)
-        m = o.medya
-        if not m or body.medya_no != o.medya_no:
+        if body.sirada:
+            # istek yoldayken başlamış olabilir: o zaman oynayan filmdir
+            m = next((x for x in (o.sirada, o.medya) if x and x.get("no") == body.sirada), None)
+        else:
+            m = o.medya if body.medya_no == o.medya_no else None
+        if not m:
             raise HTTPException(409, "Video değişti")
         if m["canli"]:
             return {"tur": "hls", "url": m["url"], "bas": 0}
         if m["url"].startswith("/"):
             return {"tur": "cift" if m["ses"] else "dogrudan", "url": m["url"], "ses": m["ses"], "bas": 0}
         try:
-            if "karar" not in m:
-                m["karar"] = tarayici_karari(await asyncio.to_thread(_probe, m["url"]), m["ses_iz"])
-                m["sure"] = m["sure"] or m["karar"]["sure"]
-            isler = m.setdefault("isler", {})
-            sec = (body.boy, body.hevc)
-            if sec not in isler:
-                isler[sec] = asyncio.create_task(asyncio.to_thread(
-                    kaynak_sec, cekirdek, m, lambda: son_izlenen(o.acc, o.baslik), *sec))
-            bitti, _ = await asyncio.wait([isler[sec]], timeout=20)
+            is_ = await kaynak_hazirla(o, m, body.boy, body.hevc)
+            bitti, _ = await asyncio.wait([is_], timeout=20)
             if not bitti:
                 return {"tur": "bekle"}
-            x = isler[sec].result()
+            x = is_.result()
             k = x["karar"]
             boylar = [b for b, var in ((2160, m["karar"]["en"] > 2000), (1080, m["karar"]["en"] > 1300), (720, True)) if var]
-            ortak = {"boy": x["boy"], "boylar": boylar}
+            ortak = {"boy": x["boy"], "boylar": boylar, "sure": m["sure"]}
             if k["dogrudan"] and x["url"] == m["url"] and k["kopya"]:
                 return {"tur": "dogrudan", "url": m["url"], "bas": 0, **ortak}
             # odadaki zaman → kopyanın kendi başından saniye
@@ -562,6 +631,11 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
             m.pop("isler", None)
             log.warning("birlikte probe: %s", type(e).__name__)
             raise HTTPException(502, "Video okunamadı, birazdan tekrar dene")
+        if m is not o.medya and m is not o.sirada:
+            # hazırlanırken film başladı ya da başkası seçildi
+            if not (m.get("no") and o.medya and o.medya.get("no") == m["no"]):
+                raise HTTPException(409, "Video değişti")
+            m = o.medya
         jeton = secrets.token_urlsafe(16)
         if len(o.akislar) > 60:
             o.akislar.clear()
@@ -574,7 +648,7 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
         a = o.akislar.get(jeton)
         if not a:
             raise HTTPException(404, "Akış bulunamadı")
-        m, x, k = a["medya"], a["kaynak"], a["kaynak"]["karar"]
+        x, k = a["kaynak"], a["kaynak"]["karar"]
         tur, sinir = ("hafif", HAFIF) if k["kopya"] else ("agir", AGIR)
         if _calisan[tur] >= sinir:
             raise HTTPException(429, "Sunucu şu an yoğun")
@@ -591,7 +665,7 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
                     *komut(x["url"], a["yer"] + pay, k, x["ses_url"], (a["yer"] + pay - x["kayma"]) / x["oran"], x["oran"]), limit=1 << 20, stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
                 assert proc.stdout
-                while not o.kapandi and o.medya is m and not await request.is_disconnected():
+                while not o.kapandi and (a["medya"] is o.medya or a["medya"] is o.sirada) and not await request.is_disconnected():
                     parca = await proc.stdout.read(256 * 1024)
                     if not parca:
                         break
