@@ -25,9 +25,12 @@ void main() {
     for (var i = 0; i < 60 && p.state.position < const Duration(seconds: 2); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
-    expect(hatalar, isEmpty);
+    // derleme makinesinde ses aygıtı yok: yalnız o hata sayılmaz
+    expect(hatalar.where((h) => !h.contains('audio device')), isEmpty);
     expect(p.state.position, greaterThanOrEqualTo(const Duration(seconds: 2)));
-    expect(p.state.audioParams.channelCount, isNotNull);
+    expect(p.state.tracks.video.where((v) => v.codec == 'hevc'), isNotEmpty);
+    expect(p.state.tracks.audio.where((a) => a.codec == 'ac3'), isNotEmpty);
+    expect(p.state.width, 640);
     await p.dispose();
   }, skip: _video.isEmpty);
 }
