@@ -1,0 +1,79 @@
+# iPhone uygulaması (mobil/, Android ile aynı Flutter kodu). Apple hesabı olmadan
+# imzasız .ipa üretir: kullanıcı onu Sideloadly ile kendi Apple kimliğiyle imzalayıp
+# telefonuna kurar (mobil/KURULUM-IPHONE.md). Dosya artifact olarak yüklenir.
+name: ios
+
+on:
+  push:
+    branches: [main, mobil-uygulama]
+    paths: ["mobil/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: mobil
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # Xcode projesi burada üretilir, repoda tutulmaz (Android'deki gibi)
+      - name: iOS projesi
+        run: |
+          flutter --version
+          flutter create --platforms=ios --org com.xanaphian --project-name watch_naphian .
+          rm -f test/widget_test.dart
+          flutter pub get
+          dart run flutter_launcher_icons -f simge-ios.yaml
+          P=ios/Runner/Info.plist
+          ayar() { /usr/libexec/PlistBuddy -c "Delete :$1" "$P" 2>/dev/null || true; /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "$P"; }
+          ayar CFBundleDisplayName string "Watch Naphian"
+          ayar CFBundleName string "Watch Naphian"
+          ayar ITSAppUsesNonExemptEncryption bool false
+          ayar UIUserInterfaceStyle string Dark
+          plutil -lint "$P"
+
+      - name: IPA derle
+        run: |
+          set -o pipefail
+          flutter build ios --release --no-codesign 2>&1 | tee derleme.txt || {
+            echo "::error title=ios::$(grep -iE "error|failed|exception" -A3 derleme.txt | tail -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          }
+          V="$(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2)"
+          mkdir -p ../ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app ../ipa/Payload/
+          cd ../ipa
+          zip -qry "WatchNaphian-$V.ipa" Payload && rm -rf Payload
+          echo "::notice title=ipa::$(ls -la *.ipa | awk '{print $9, int($5/1000000) " MB"}')"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: WatchNaphian-iphone
+          path: ipa/*.ipa
+          if-no-files-found: error
+
+      # Simülatörde gerçekten açılıyor ve oynatıyor mu. Dosya yukarıda yüklendi:
+      # simülatörün kendi sorunu dosyayı engellemez ama iş kırmızı görünür.
+      - name: Simülatörde dene
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          command -v ffmpeg >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg >/dev/null
+          ffmpeg -v error -y -f lavfi -i testsrc=s=640x360:r=24 -f lavfi -i sine=440 -t 20 \
+            -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le -c:a ac3 /tmp/deneme.mkv
+          ID="$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([c['udid'] for r,l in json.load(sys.stdin)['devices'].items() if 'iOS' in r for c in l if c['name'].startswith('iPhone')][-1])")"
+          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b >/dev/null
+          flutter test integration_test/ios_test.dart -d "$ID" --dart-define=VIDEO=/tmp/deneme.mkv 2>&1 | tee sim.txt || {
+            echo "::error title=simulator::$(tail -50 sim.txt | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          }
+          echo "::notice title=simulator::$(tail -2 sim.txt | tr '\n' ' ')"

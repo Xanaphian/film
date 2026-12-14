@@ -1,5 +1,5 @@
 name: watch_naphian
-description: Watch Naphian — Android telefon ve tablet uygulaması.
+description: Watch Naphian — Android ve iPhone uygulaması.
 publish_to: "none"
 version: 0.9.18+918
 
@@ -19,6 +19,8 @@ dependencies:
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
   flutter_lints: ^4.0.0
   flutter_launcher_icons: ^0.14.0

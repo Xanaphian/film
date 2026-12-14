@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -85,7 +86,7 @@ class Api {
 
   Map<String, String> get _basliklar => {
         'content-type': 'application/json',
-        'user-agent': 'WatchNaphian-Android/0.1',
+        'user-agent': 'WatchNaphian-${Platform.isIOS ? 'iOS' : 'Android'}/0.1',
         if (oturum.jeton.isNotEmpty) 'authorization': 'Bearer ${oturum.jeton}',
       };
 

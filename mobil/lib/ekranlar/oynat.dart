@@ -732,9 +732,26 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     });
   }
 
+  /// Açık oynatıcı sayısı: sonraki bölüme geçerken yenisi eskisi kapanmadan açılır
+  static int _acik = 0;
+
+  /// Oynatıcı kapandı: ekran serbest kalır. iPhone kendiliğinden dike dönmez (döndürme
+  /// kilidi açıkken yan kalır), önce dik istenir.
+  static Future<void> _ekraniBirak() async {
+    if (--_acik > 0) return;
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    if (Platform.isIOS) {
+      await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      if (_acik > 0) return;
+    }
+    await SystemChrome.setPreferredOrientations([]);
+  }
+
   @override
   void initState() {
     super.initState();
+    _acik++;
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
     _ac();
@@ -1330,8 +1347,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       a.cancel();
     }
     _p.dispose();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations([]);
+    _ekraniBirak();
     super.dispose();
   }
 

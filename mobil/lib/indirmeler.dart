@@ -155,6 +155,12 @@ class Indirmeler extends ChangeNotifier {
           ..addAll(j.map((e) => Indirme.oku(e as Map<String, dynamic>)));
       }
       for (final d in liste) {
+        // iPhone uygulamanın klasörünü her güncellemede taşır: kayıtlı tam yol eskir, dosya adı kalır
+        if (Platform.isIOS) {
+          String burada(String yol) => '${k.path}/${yol.split('/').last}';
+          if (d.dosya != null) d.dosya = burada(d.dosya!);
+          d.altyazilar = [for (final a in d.altyazilar) IndirilenAltyazi(a.ad, burada(a.yol))];
+        }
         // dosyası silinmişse ya da yarıda kalmışsa
         if (d.bitti && (d.dosya == null || !File(d.dosya!).existsSync())) {
           d.durum = IndirmeDurumu.hata;

@@ -20,6 +20,9 @@ android/app/src/*
 android/app/src/main/*
 !android/app/src/main/AndroidManifest.xml
 
+# iOS iskeleti de CI'da üretilir (.github/workflows/ios.yml)
+ios/
+
 # İmza anahtarı asla repoya girmez
 *.jks
 *.keystore
