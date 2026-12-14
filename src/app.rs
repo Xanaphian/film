@@ -169,6 +169,8 @@ enum Action {
     Open(Preview),
     Back,
     FindSources(Target, bool),
+    /// Bölüm kartının üstünde duruldu: o bölüm arkada hazırlanır
+    BolumHazirla(Target),
     Watch(Target, Source),
     WatchYoutube(Target, crate::youtube::Video),
     /// Resmî Türkçe bölüm: YouTube kimliği, ekranda görünecek ad
@@ -902,7 +904,7 @@ impl App {
         let ctx_yt = ctx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let (list, warn) = sources::find(&tb, &target);
+            let (list, warn) = crate::hazirlik::kaynaklar(&tb, &target);
             let _ = tx.send(Msg::Sources(key, list, warn));
             ctx.request_repaint();
         });
@@ -1465,6 +1467,12 @@ impl App {
                 Action::Open(p) => self.open_detail(p, ctx),
                 Action::Back => self.detail = None,
                 Action::FindSources(tg, auto) => self.find_sources(tg, auto, ctx),
+                Action::BolumHazirla(mut tg) => {
+                    if self.playback.is_none() && !self.detail_turkish() {
+                        tg.ses_dili = self.secilen_ses();
+                        crate::hazirlik::bolum(self.tb(), &self.cfg, &tg);
+                    }
+                }
                 Action::Watch(tg, s) => self.watch_with_history(tg, s, ctx),
                 Action::WatchResmi(id, ad) => self.play_id(id, ad, ctx),
                 Action::ToggleResmi => {

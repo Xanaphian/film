@@ -49,6 +49,10 @@ static PUAN: Lazy<Mutex<HashMap<String, Puanlar>>> = Lazy::new(Default::default)
 static SON: Lazy<Mutex<String>> = Lazy::new(Default::default);
 static NESIL: AtomicU64 = AtomicU64::new(0);
 static EKLENEN: Lazy<Mutex<Vec<Instant>>> = Lazy::new(Default::default);
+/// Bölüm kartının üstünde durunca bulunan kopyalar: tıklanınca yeniden aranmaz
+static KAYNAK: Lazy<Mutex<HashMap<String, (Instant, Vec<Source>, Vec<String>)>>> = Lazy::new(Default::default);
+/// Bir bölümün kopya listesi bu kadar süre geçerli sayılır
+const KAYNAK_OMUR: Duration = Duration::from_secs(10 * 60);
 
 fn kilit<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -375,12 +379,46 @@ pub fn birak() {
     }
 }
 
+/// Kopya listesi: az önce bulunduysa ondan, yoksa aranır ve saklanır.
+pub fn kaynaklar(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
+    let k = target_key(target);
+    if let Some((z, l, w)) = kilit(&KAYNAK).get(&k) {
+        if z.elapsed() < KAYNAK_OMUR && !l.is_empty() {
+            return (l.clone(), w.clone());
+        }
+    }
+    let (l, w) = sources::find(tb, target);
+    if !l.is_empty() {
+        let mut m = kilit(&KAYNAK);
+        m.retain(|_, (z, _, _)| z.elapsed() < KAYNAK_OMUR);
+        m.insert(k, (Instant::now(), l.clone(), w.clone()));
+    }
+    (l, w)
+}
+
+/// Bölüm listesinde kartın üstünde durulan bölüm: kopyası bulunur, bağlantısı ve
+/// altyazısı alınır, tıklanınca beklemeden açılır. Aynı bölüme bir kez bakılır.
+pub fn bolum(tb: TorBox, cfg: &Config, target: &Target) {
+    static BAKILDI: Lazy<Mutex<HashMap<String, Instant>>> = Lazy::new(Default::default);
+    let k = format!("{}|{:?}", target_key(target), target.ses_dili);
+    {
+        let mut m = kilit(&BAKILDI);
+        m.retain(|_, z| z.elapsed() < KAYNAK_OMUR);
+        if m.contains_key(&k) {
+            return;
+        }
+        m.insert(k, Instant::now());
+    }
+    let (cfg, target) = (cfg.clone(), target.clone());
+    std::thread::spawn(move || sonraki(&tb, &cfg, &target));
+}
+
 /// Bölüm biterken sıradaki bölüm: kopyası bulunur, bağlantısı ve altyazısı alınır.
 pub fn sonraki(tb: &TorBox, cfg: &Config, target: &Target) {
     if target.turkish {
         return; // Türk yapımında önce resmî YouTube yayını açılır
     }
-    let l = sources::find(tb, target).0;
+    let l = kaynaklar(tb, target).0;
     let l = match target.ses_dili.as_deref() {
         Some("tr") => sources::dublajli(&l, cfg.only_cached),
         Some(d) => sources::orijinal_sesli(&l, d),

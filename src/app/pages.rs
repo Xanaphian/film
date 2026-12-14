@@ -1350,6 +1350,19 @@ impl App {
                             }
                             if r.hovered() {
                                 play_icon(ui, rect.center(), 22.0);
+                                // üstünde durulan bölüm arkada hazırlanır, tıklanınca hemen açılır
+                                if !selected {
+                                    let id = egui::Id::unique(("bolum_uzerinde", &key));
+                                    let simdi = ui.input(|i| i.time);
+                                    let bas = ui.ctx().data_mut(|d| *d.get_temp_mut_or(id, simdi));
+                                    if simdi - bas > 1.2 {
+                                        acts.push(Action::BolumHazirla(e.target.clone()));
+                                    } else {
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                                    }
+                                }
+                            } else {
+                                ui.ctx().data_mut(|d| d.remove::<f64>(egui::Id::unique(("bolum_uzerinde", &key))));
                             }
                         }
                         ui.add_space(6.0);
