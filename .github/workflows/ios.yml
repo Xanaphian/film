@@ -1,6 +1,9 @@
 # iPhone uygulaması (mobil/, Android ile aynı Flutter kodu). Apple hesabı olmadan
-# imzasız .ipa üretir: kullanıcı onu Sideloadly ile kendi Apple kimliğiyle imzalayıp
+# imzasız .ipa üretir: kullanıcı onu SideStore ile kendi Apple kimliğiyle imzalayıp
 # telefonuna kurar (mobil/KURULUM-IPHONE.md). Dosya artifact olarak yüklenir.
+#
+# release.yml yeni sürümde bunu `surum` ile çağırır: o zaman .ipa ve SideStore'un
+# güncellemeleri izlediği sidestore.json aynı vX.Y.Z release'ine eklenir.
 name: ios
 
 on:
@@ -8,10 +11,18 @@ on:
     branches: [main, mobil-uygulama]
     paths: ["mobil/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      surum:
+        description: "Sürüm (ör. 0.9.19); verilirse IPA v<surum> release'ine eklenir"
+        type: string
+        required: true
 
 jobs:
   ipa:
     runs-on: macos-15
+    permissions:
+      contents: write
     timeout-minutes: 60
     defaults:
       run:
@@ -19,6 +30,25 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+
+      # release.yml verdiyse o sürüm. main'e push'ta ise yayındaki sürümün release'inde
+      # IPA ya da SideStore kaynağı eksikse tamamlanır (mobil.yml'deki gibi).
+      - name: Sürüm
+        id: s
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ inputs.surum }}
+        run: |
+          V="$SURUM"
+          if [ -z "$V" ] && [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ]; then
+            C=$(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2)
+            if VARLAR=$(gh release view "v$C" --repo "${{ github.repository }}" --json assets -q '.assets[].name' 2>/dev/null) \
+               && ! { grep -qx "WatchNaphian-$C.ipa" <<< "$VARLAR" && grep -qx sidestore.json <<< "$VARLAR"; }; then
+              V="$C"
+              echo "v$C release'inde iPhone dosyası eksik, tamamlanacak."
+            fi
+          fi
+          echo "surum=$V" >> "$GITHUB_OUTPUT"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -44,26 +74,38 @@ jobs:
       - name: IPA derle
         run: |
           set -o pipefail
-          flutter build ios --release --no-codesign 2>&1 | tee derleme.txt || {
+          V="$(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2)"
+          IFS=. read -r A B C <<< "$V"
+          flutter build ios --release --no-codesign --build-name="$V" --build-number="$((A * 10000 + B * 100 + C))" 2>&1 | tee derleme.txt || {
             echo "::error title=ios::$(grep -iE "error|failed|exception" -A3 derleme.txt | tail -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
             exit 1
           }
-          V="$(grep -m1 '^version' ../Cargo.toml | cut -d'"' -f2)"
           mkdir -p ../ipa/Payload
           cp -R build/ios/iphoneos/Runner.app ../ipa/Payload/
           cd ../ipa
           zip -qry "WatchNaphian-$V.ipa" Payload && rm -rf Payload
+          python3 ../mobil/sidestore_kaynak.py "WatchNaphian-$V.ipa" "${{ github.repository }}" "$V" > sidestore.json
+          cat sidestore.json
           echo "::notice title=ipa::$(ls -la *.ipa | awk '{print $9, int($5/1000000) " MB"}')"
 
       - uses: actions/upload-artifact@v5
         with:
           name: WatchNaphian-iphone
-          path: ipa/*.ipa
+          path: ipa/*
           if-no-files-found: error
+
+      - name: Release'e ekle
+        if: steps.s.outputs.surum != ''
+        working-directory: ipa
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v${{ steps.s.outputs.surum }}" "WatchNaphian-${{ steps.s.outputs.surum }}.ipa" sidestore.json --clobber --repo "${{ github.repository }}"
 
       # Simülatörde gerçekten açılıyor ve oynatıyor mu. Dosya yukarıda yüklendi:
       # simülatörün kendi sorunu dosyayı engellemez ama iş kırmızı görünür.
+      # Sürüm yayınını bekletmesin diye release için derlerken atlanır.
       - name: Simülatörde dene
+        if: steps.s.outputs.surum == ''
         timeout-minutes: 30
         run: |
           set -o pipefail

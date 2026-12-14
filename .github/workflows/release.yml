@@ -97,11 +97,20 @@ jobs:
       surum: ${{ needs.version.outputs.version }}
     secrets: inherit
 
-  # Bütün platformlar bitince sürüm herkese görünür. Android ya da Mac derlenemezse
+  # iPhone dosyası (.ipa) ve SideStore'un güncellemeleri izlediği sidestore.json
+  ios:
+    needs: version
+    if: needs.version.outputs.is_new == 'true'
+    uses: ./.github/workflows/ios.yml
+    with:
+      surum: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
+  # Bütün platformlar bitince sürüm herkese görünür. Android, Mac ya da iPhone derlenemezse
   # Windows bekletilmez (eksik dosya işi yeniden çalıştırınca eklenir); Windows
   # derlenemezse sürüm ön sürüm olarak kalır.
   yayinla:
-    needs: [version, build, android, mac]
+    needs: [version, build, android, mac, ios]
     if: ${{ !cancelled() && needs.version.outputs.is_new == 'true' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -110,5 +119,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "v${{ needs.version.outputs.version }}" --prerelease=false --latest --repo "${{ github.repository }}"
       - name: Eksik platform uyarısı
-        if: needs.android.result != 'success' || needs.mac.result != 'success'
-        run: echo "::warning::Eksik dosya var (android ${{ needs.android.result }}, mac ${{ needs.mac.result }})"
+        if: needs.android.result != 'success' || needs.mac.result != 'success' || needs.ios.result != 'success'
+        run: echo "::warning::Eksik dosya var (android ${{ needs.android.result }}, mac ${{ needs.mac.result }}, iphone ${{ needs.ios.result }})"
