@@ -255,12 +255,38 @@ fn watch_bir(
     if cancel.load(Ordering::Relaxed) {
         return Err("İptal edildi".into());
     }
+    // Dublaj yalnız düşük kalitede varsa: görüntü daha iyi kopyadan, Türkçe ses bu kopyadan.
+    // Film sayfasında hazırlandıysa hemen olur; ölçüm sürüyorsa en çok 4 sn beklenir. Hiç
+    // başlamadıysa dublajlı kopya oynar, ölçüm arkada yapılır (sonraki açılışta olur).
+    let vlc = cfg.player.to_lowercase().contains("vlc");
+    let birlesik = if target.dublaj() && opts.oda.is_none() && !vlc {
+        let b = crate::hazirlik::birlesik(target, &source.hash, Duration::from_secs(4));
+        if b.is_none() {
+            let (tb, cfg, t, s) = (tb.clone(), cfg.clone(), target.clone(), source.clone());
+            std::thread::spawn(move || crate::hazirlik::birlesik_hazirla(&tb, &cfg, &t, &s, &crate::hazirlik::kaynaklar(&tb, &t).0));
+        }
+        b
+    } else {
+        None
+    };
+    let mut extra = Vec::new();
+    let (url, filename, hash, opts) = match birlesik {
+        Some(b) => {
+            emit(Event::Status(format!("Görüntü {} kopyadan, Türkçe ses dublajlı kopyadan", b.kalite)));
+            extra.push(format!("--audio-files-append={}", b.ses_url));
+            extra.push(format!("--audio-delay={:.3}", b.kayma));
+            extra.push("--alang=tr,tur,tr-TR".into());
+            // çözünürlük değiştirilirse ayrı ses kopmasın; Türkçe ses zaten var
+            (b.url, b.filename, b.hash, PlayOptions { kopya: None, ses_sart: false, ..opts })
+        }
+        None => (url, filename, source.hash.clone(), opts),
+    };
 
     // Altyazılar arka planda iner; oynatıcı onları beklemeden açılır (run_player ekler)
     let (gonder, gelen) = std::sync::mpsc::channel();
     {
         let tb = tb.clone();
-        let (url, filename, target, hash) = (url.clone(), filename.clone(), target.clone(), source.hash.clone());
+        let (url, filename, target, hash) = (url.clone(), filename.clone(), target.clone(), hash.clone());
         let bas = opts.start.unwrap_or(0.0);
         std::thread::spawn(move || {
             let g = match crate::hazirlik::hazir_altyazi(&target, &hash) {
@@ -280,7 +306,6 @@ fn watch_bir(
         (Some(s), Some(e)) => format!("{} · S{s:02}E{e:02}", target.title),
         _ => target.title.clone(),
     };
-    let mut extra = Vec::new();
     if let Some((kitsu, ep)) = &target.kitsu {
         emit(Event::Status("İntro bilgisi alınıyor…".into()));
         if let Some(o) = crate::skip::to_opt(&crate::skip::anime(kitsu, *ep)) {
@@ -297,7 +322,6 @@ fn watch_bir(
         return Err("İptal edildi".into());
     }
     // VLC'ye altyazı yalnız açılırken verilebilir
-    let vlc = cfg.player.to_lowercase().contains("vlc");
     let hazir = if vlc { gelen.recv().ok() } else { None };
     if vlc {
         return run_player(cfg, &url, &title, &hazir.map(|g| turkceler(&g.subs)).unwrap_or_default(), opts, cancel, emit, String::new(), Some(filename), extra, false, None);

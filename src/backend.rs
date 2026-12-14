@@ -415,6 +415,14 @@ pub fn goruntu(govde: Value, dur: &std::sync::atomic::AtomicBool) -> Result<Stri
     Err("Hazırlanamadı".into())
 }
 
+/// Dublaj başka kopyadan: görüntüdeki saniye = sesteki saniye + kayma. Kopyalar uymuyorsa hata.
+/// Dönen: (kayma, ses kopyasındaki Türkçe izin sırası).
+pub fn ses_birlestir(goruntu: &str, ses: &str) -> Result<(f64, usize)> {
+    let v = send(CLIENT.post(url("/api/ses/birlestir")).timeout(Duration::from_secs(60)).json(&json!({ "url": goruntu, "ses_url": ses, "dil": ["tur", "tr", "tr-TR"] })))?;
+    let kayma = v.get("kayma").and_then(Value::as_f64).ok_or("Sunucu yanıtı okunamadı")?;
+    Ok((kayma, v.get("iz").and_then(Value::as_u64).unwrap_or(0) as usize))
+}
+
 pub fn goruntu_kapat(cihaz: &str) -> Result<()> {
     send(CLIENT.post(url("/api/goruntu/kapat")).timeout(Duration::from_secs(15)).json(&json!({ "cihaz": cihaz }))).map(|_| ())
 }

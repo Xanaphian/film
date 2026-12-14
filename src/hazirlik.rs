@@ -188,6 +188,99 @@ impl Bekle for Hucre<Result<Baglanti>> {
     }
 }
 
+// ---------------------------------------------------------------- dublaj, daha iyi görüntüyle
+
+/// Dublaj yalnız düşük kalitede varken: görüntü daha iyi kopyadan, Türkçe ses dublajlı
+/// kopyadan. Oynatıcı sesi ayrı dosya olarak ekler, sunucunun ölçtüğü kadar kaydırır.
+#[derive(Clone)]
+pub struct Birlesik {
+    pub url: String,
+    pub filename: String,
+    pub hash: String,
+    /// Görüntü kopyasının kalitesi ("4K", "1080p")
+    pub kalite: String,
+    pub ses_url: String,
+    /// görüntüdeki saniye = sesteki saniye + kayma
+    pub kayma: f64,
+    zaman: Instant,
+}
+
+static BIRLESIK: Lazy<Mutex<HashMap<String, Hucre<Option<Birlesik>>>>> = Lazy::new(Default::default);
+
+fn duzey(s: &Source) -> u8 {
+    match s.tags.iter().find_map(|t| ["SD", "720p", "1080p", "1440p", "4K"].iter().position(|x| x == t)) {
+        Some(i) => i as u8,
+        None => 2, // yazmıyorsa 1080p sayılır
+    }
+}
+
+/// Dublajlı kopyadan daha yüksek çözünürlüklü, hemen açılan en iyi kopya.
+pub fn goruntu_kopyasi(list: &[Source], ses: &Source, ok: impl Fn(&Source) -> bool) -> Option<Source> {
+    let d = duzey(ses);
+    let havuz: Vec<Source> = list
+        .iter()
+        .filter(|s| s.cached && s.hash != ses.hash && duzey(s) > d && !s.tags.contains(&"CAM") && ok(s))
+        .cloned()
+        .collect();
+    // yalnız Dolby Vision olan (HDR10'u olmayan) kopyanın renkleri bazı ekranlarda bozuk çıkar
+    let renk_iyi: Vec<Source> = havuz.iter().filter(|s| !s.tags.contains(&"Dolby Vision") || s.tags.contains(&"HDR")).cloned().collect();
+    let l = if renk_iyi.is_empty() { havuz } else { renk_iyi };
+    sources::best(&l, |_| true, true).filter(|s| s.cached).cloned()
+}
+
+/// Arka planda çağrılır (bekletir): görüntü kopyası bulunur, iki bağlantı alınır, sunucu
+/// iki sesin arasındaki farkı ölçer. Uymayan kopyalarda sonuç yok, dublajlı kopya oynar.
+pub fn birlesik_hazirla(tb: &TorBox, cfg: &Config, target: &Target, ses: &Source, list: &[Source]) {
+    if !target.dublaj() || crate::backend::token().is_empty() {
+        return;
+    }
+    let Some(g) = goruntu_kopyasi(list, ses, |s| cfg.quality_ok(&s.tags)) else { return };
+    let h = {
+        let mut m = kilit(&BIRLESIK);
+        let k = anahtar(target, &ses.hash);
+        let eski = m.get(&k).is_some_and(|h| h.get().is_some_and(|b| b.as_ref().is_some_and(|b| b.zaman.elapsed() > OMUR)));
+        if eski {
+            m.remove(&k);
+        }
+        m.entry(k).or_default().clone()
+    };
+    h.get_or_init(|| {
+        let t0 = Instant::now();
+        let (sb, gb) = std::thread::scope(|sc| {
+            let a = sc.spawn(|| baglanti_al(tb, target, ses));
+            let b = sc.spawn(|| baglanti_al(tb, target, &g));
+            (a.join().ok().and_then(Result::ok), b.join().ok().and_then(Result::ok))
+        });
+        let (sb, gb) = (sb?, gb?);
+        let kalite = sources::quality_class(&g);
+        match crate::backend::ses_birlestir(&gb.url, &sb.url) {
+            Ok((kayma, _)) => {
+                kayit(&format!("dublaj {kalite} görüntüyle: kayma {kayma:+.3} sn, {} ms", t0.elapsed().as_millis()));
+                Some(Birlesik { url: gb.url, filename: gb.filename, hash: g.hash.clone(), kalite, ses_url: sb.url, kayma, zaman: Instant::now() })
+            }
+            Err(e) => {
+                kayit(&format!("dublaj {kalite} görüntüyle olmadı: {e}"));
+                None
+            }
+        }
+    });
+}
+
+/// "İzle"ye basıldı: daha iyi görüntü hazırsa o; ölçüm sürüyorsa en çok `bekle` kadar beklenir.
+pub fn birlesik(target: &Target, hash: &str, bekle: Duration) -> Option<Birlesik> {
+    let h = kilit(&BIRLESIK).get(&anahtar(target, hash)).cloned()?;
+    let t0 = Instant::now();
+    loop {
+        if let Some(b) = h.get() {
+            return b.clone().filter(|b| b.zaman.elapsed() < OMUR);
+        }
+        if t0.elapsed() > bekle {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 // ---------------------------------------------------------------- altyazı
 
 fn altyazi_hazirla(tb: &TorBox, target: &Target, hash: &str, b: &Baglanti) {
@@ -367,6 +460,9 @@ pub fn iste(tb: TorBox, cfg: &Config, target: &Target, secili: &Source, sabit: b
         }
         hazirla(&tb, &target, &s);
         bitti();
+        if target.dublaj() && NESIL.load(Ordering::SeqCst) == nesil {
+            birlesik_hazirla(&tb, &cfg, &target, &s, &kaynaklar(&tb, &target).0);
+        }
     });
 }
 
@@ -418,11 +514,11 @@ pub fn sonraki(tb: &TorBox, cfg: &Config, target: &Target) {
     if target.turkish {
         return; // Türk yapımında önce resmî YouTube yayını açılır
     }
-    let l = kaynaklar(tb, target).0;
+    let hepsi = kaynaklar(tb, target).0;
     let l = match target.ses_dili.as_deref() {
-        Some("tr") => sources::dublajli(&l, cfg.only_cached),
-        Some(d) => sources::orijinal_sesli(&l, d),
-        None => l,
+        Some("tr") => sources::dublajli(&hepsi, cfg.only_cached),
+        Some(d) => sources::orijinal_sesli(&hepsi, d),
+        None => hepsi.clone(),
     };
     let ok = |x: &Source| cfg.quality_ok(&x.tags);
     if altyazili(target) {
@@ -431,6 +527,7 @@ pub fn sonraki(tb: &TorBox, cfg: &Config, target: &Target) {
     let s = if altyazili(target) { sec(&l, ok, cfg.only_cached, target) } else { sources::best(&l, ok, cfg.only_cached).cloned() };
     if let Some(s) = s.filter(|s| s.cached) {
         hazirla(tb, target, &s);
+        birlesik_hazirla(tb, cfg, target, &s, &hepsi);
     }
 }
 
@@ -571,5 +668,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dublaja_daha_iyi_goruntu_secilir() {
+        let dub = kaynak("d", "Film.2024.1080p.BluRay.x264.TR-EN.Dublaj-TUR", 8);
+        let l = vec![
+            dub.clone(),
+            kaynak("k", "Film.2024.720p.WEB-DL.x264-KKK", 2),
+            kaynak("v", "Film.2024.2160p.WEB-DL.DV.HEVC-VVV", 20),
+            kaynak("h", "Film.2024.2160p.WEB-DL.HDR.HEVC-HHH", 18),
+            kaynak("c", "Film.2024.2160p.HDCAM-CCC", 4),
+        ];
+        let tum = |_: &Source| true;
+        // yalnız Dolby Vision olan ve sinema çekimi seçilmez; daha düşüğü hiç
+        assert_eq!(goruntu_kopyasi(&l, &dub, tum).map(|s| s.hash), Some("h".into()));
+        // en çok 1080p izleyen: 1080p dublajdan iyisi yok
+        let en_cok_1080 = |s: &Source| !s.tags.contains(&"4K");
+        assert!(goruntu_kopyasi(&l, &dub, en_cok_1080).is_none());
+        // dublaj 720p'deyse 1080p görüntü
+        let dub720 = kaynak("d7", "Film.2024.720p.WEB-DL.TR-Dublaj", 2);
+        let l2 = vec![dub720.clone(), kaynak("f", "Film.2024.1080p.BluRay.x264-FFF", 10)];
+        assert_eq!(goruntu_kopyasi(&l2, &dub720, en_cok_1080).map(|s| s.hash), Some("f".into()));
     }
 }

@@ -336,6 +336,28 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
         izler = None if ses is None else _ortak_iz(agir["diller"], bilgi["diller"], ses)
         return {"tamam": bool(izler and esle(b.ses_url, izler[0], agir, b.url, izler[1], bilgi))}
 
+    @r.post("/api/ses/birlestir")
+    def birlestir(b: EsleIn, acc: int = Depends(current_account)):
+        """Bilgisayar ve telefon: görüntü `url` kopyasından, ses (dublaj) `ses_url` kopyasından.
+        Oynatıcı sesi ayrı dosya olarak ekler. Yalnız iki kopyanın hızı aynıysa olur:
+        görüntüdeki saniye = sesteki saniye + kayma. İlk ölçüm 5-15 sn, sonra saklanandan gelir.
+        → {"kayma", "iz": ses kopyasında istenen dilin kaçıncı ses izi olduğu, "izler": ses izi sayısı}"""
+        if not izinli(b.url) or not izinli(b.ses_url):
+            raise HTTPException(400, "Bu adres açılamaz")
+        with ThreadPoolExecutor(2) as h:
+            goruntu, ses = h.map(_bak_ya_da_bos, (b.url, b.ses_url))
+        if goruntu["sure"] < 30 or ses["sure"] < 30:
+            raise HTTPException(502, "Video okunamadı")
+        iz = next((i for i, d in enumerate(ses["diller"]) if d and d in b.dil), None)
+        if iz is None:
+            raise HTTPException(404, "Ses kopyasında bu dil yok")
+        # ortak dil yoksa (yalnız Türkçe sesli kopya) müzik ve efektlerden ölçülür; tutmazsa reddedilir
+        izler = _ortak_iz(ses["diller"], goruntu["diller"], iz) or (iz, 0)
+        s = esle(b.ses_url, izler[0], ses, b.url, izler[1], goruntu)
+        if not s or abs(s["oran"] - 1) > 1e-6:
+            raise HTTPException(404, "Kopyalar birleştirilemiyor")
+        return {"kayma": s["kayma"], "iz": iz, "izler": len(ses["diller"])}
+
     @r.post("/api/tv/hafif")
     def hazirla(b: HafifIn, acc: int = Depends(current_account)):
         if not izinli(b.url):
