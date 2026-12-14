@@ -1832,11 +1832,14 @@ function videoAc(t, taze) {
   // video, ses dili denetlenene kadar (en çok 20 sn) başlamaz
   iz.bek = { meta: false, bas: false };
   iz.acAn = 0;
+  iz.acBekle = true;    // yeni adres gelene kadar olaylar eski yayınındır
+  if (iz.sesBakilan === s && !iz.sesDiller) iz.sesBakilan = null;   // yanıt gelmeden yeniden açıldı: bir daha sorulur
   clearTimeout(iz.bekZaman);
   yolAl(s, taze).then(function (u) {
     if (u === 'degisti' || iz !== i0 || iz.s !== s || iz.acNo !== no || simdiki !== 'oynat') return;
     // yeni yayının başlayacağı yer; önceki yayının dakikasıyla karışmasın
     iz.sonYer = iz.o.baslangic > 5 && !iz.basa ? { s: s, t: iz.o.baslangic - 5 } : null;
+    iz.acBekle = false;
     v.src = u;
     v.load();
     kaliteYaz();
@@ -1924,7 +1927,8 @@ function hizOlc(s) {
 }
 
 v.addEventListener('loadedmetadata', function () {
-  if (!iz || simdiki !== 'oynat') return;
+  // yenisi hazırlanırken eski yayın açıldı: ona "oynat" denirse yenisi hiç başlamıyor, film 0:00'da kalıyordu
+  if (!iz || simdiki !== 'oynat' || iz.acBekle) return;
   if (iz.s && v.videoWidth && v.src.indexOf('/hafif/') < 0) { iz.s.en = v.videoWidth; kaliteYaz(); }
   // Ses denetimi: altyazılıda yapımın kendi dili, dublajda Türkçe. Dosyanın içinde dil
   // değiştirilemiyor, ilk ses çalar. Tarayıcı izleri göstermezse sunucuya sorulur.
@@ -1938,10 +1942,10 @@ v.addEventListener('loadedmetadata', function () {
     // bu kopya daha önce sorulduysa yanıtı bellidir
     else if (iz.sesBakilan === iz.s) { if (iz.sesDiller && yanlisSes(iz.sesDiller[0], iz.sesDiller)) return; }
     else {
-      var s = iz.s, i0 = iz, surdur = function () { if (iz === i0 && iz.s === s) metaTamam(); };
+      var s = iz.s, i0 = iz, no = iz.acNo, surdur = function () { if (iz === i0 && iz.s === s && iz.acNo === no) metaTamam(); };
       iz.sesBakilan = s; iz.sesDiller = null;
       istek('POST', '/api/ses/izler', { url: s.url }, 10000).then(function (r) {
-        if (iz !== i0 || iz.s !== s || simdiki !== 'oynat') return;
+        if (iz !== i0 || iz.s !== s || iz.acNo !== no || simdiki !== 'oynat') return;
         if (r && r.diller && r.diller.length) iz.sesDiller = r.diller;
         if (!(iz.bek && iz.bek.bas) && r && r.diller && r.diller.length && yanlisSes(r.diller[0], r.diller)) return;
         surdur();
@@ -2076,7 +2080,8 @@ function oynatmaOlcumu() {
   olcumYolla('oynatma kare=' + v.webkitDecodedFrameCount + ' atlanan=' + (v.webkitDroppedFrameCount || 0) + ' donma=' + (iz.donma || 0) + ' boy=' + v.videoHeight + ' sn=' + Math.round(v.currentTime));
 }
 v.addEventListener('error', function () {
-  if (!iz || simdiki !== 'oynat' || !v.getAttribute('src')) return;
+  // sunucu yenisini açarken eski yayını kapatır; eskisinin hatası kopma değildir
+  if (!iz || simdiki !== 'oynat' || iz.acBekle || !v.getAttribute('src')) return;
   // televizyon hafif yayını (HLS) açamadı: aynı video tam kaliteyle
   if (iz.hafif && !iz.hafifOynadi && v.error && v.error.code !== 2) {
     kademeYaz(0); iz.hafifOlmaz = true;
@@ -2291,7 +2296,8 @@ function sarUygula() {
 function sarBak() {
   var h = sarma;
   if (!h || simdiki !== 'oynat' || !iz || !iz.s) { sarma = null; return; }
-  if (v.seeking && Date.now() - h.son < 9000) {
+  // sunucudan gelen yayında gidilen yer orada hazırlanır, 6-14 sn sürer: erken vazgeçmek beklemeyi ikiye katlıyordu
+  if (v.seeking && Date.now() - h.son < (iz.hafif ? 20000 : 9000)) {
     if (Date.now() - h.son > 1500) bildir(sureYaz(h.t) + ' yükleniyor…', 10000);
     h.saat = setTimeout(sarBak, 400); return;
   }
