@@ -121,6 +121,44 @@ Future<({Hazirlik hz, Kaynakli kaynak, bool uygun})> uygunKopyaHazirla(
   return (hz: ilkHz, kaynak: ilk, uygun: false);
 }
 
+// ------------------------------------------- dublaj, daha iyi görüntüyle
+
+int _duzey(Kaynakli k) {
+  for (final (i, e) in ['SD', '720p', '1080p', '1440p', '4K'].indexed.toList().reversed) {
+    if (k.etiketler.contains(e)) return i;
+  }
+  return 2; // yazmıyorsa 1080p sayılır
+}
+
+/// Dublajlı kopyadan daha yüksek çözünürlüklü, telefonda rahat oynayan (4K değil) en iyi kopya.
+Kaynakli? goruntuKopyasi(List<Kaynakli> l, Kaynakli ses) {
+  final d = _duzey(ses);
+  final havuz = l
+      .where((k) => k.onbellekte && k.hash != ses.hash && !k.telefondaKasar && !k.etiketler.contains('CAM') && k.youtubeId == null && _duzey(k) > d)
+      .toList()
+    ..sort((a, b) => a.karsilastir(b));
+  return havuz.isEmpty ? null : havuz.first;
+}
+
+/// Dublaj yalnız düşük kalitede varken: görüntü daha iyi kopyadan, Türkçe ses dublajlı kopyadan.
+/// Sunucu iki sesin farkını ölçer (ilk sefer 5-15 sn, sonra saklanır). Olmazsa null: dublajlı
+/// kopya kendi görüntüsüyle oynar.
+Future<({Hazirlik hz, Kaynakli kaynak, double kayma})?> dublajaGoruntu(
+    Hedef h, Kaynakli ses, String sesUrl, void Function(String) durum, Iptal iptal) async {
+  if (!h.dublaj) return null;
+  try {
+    final g = goruntuKopyasi((await kaynaklar(h)).$1, ses);
+    if (g == null || iptal.iptal) return null;
+    durum('Daha iyi görüntü hazırlanıyor…');
+    final hz = await izlemeyeHazirla(h, g, (_) {}, iptal, altyaziBekle: false);
+    final r = await _api.post('/api/ses/birlestir', {'url': hz.url, 'ses_url': sesUrl, 'dil': ['tur', 'tr', 'tr-TR']},
+        sure: const Duration(seconds: 12));
+    return (hz: hz, kaynak: g, kayma: ((r as Map)['kayma'] as num).toDouble());
+  } catch (_) {
+    return null;
+  }
+}
+
 // ------------------------------------------------------ TorBox izleme akışı
 
 const _videoUzanti = ['mkv', 'mp4', 'avi', 'm2ts', 'ts', 'webm', 'mov', 'm4v', 'wmv'];

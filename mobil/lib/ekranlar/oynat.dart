@@ -368,7 +368,23 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
           ..kaynakBaslik = kaynak.baslik
           ..dosyaAdi = hz.dosyaAdi;
         if (!uygun && !h.dublaj && mounted) bildir(context, 'Yapımın kendi dilinde kopya bulunamadı');
-        oynatici = OynaticiSayfasi(
+        final iyi = uygun
+            ? await dublajaGoruntu(h, kaynak, hz.url, (d) {
+                if (mounted) setState(() => _durum = d);
+              }, _iptal).timeout(const Duration(seconds: 15), onTimeout: () => null)
+            : null;
+        if (!mounted || _iptal.iptal) return;
+        oynatici = iyi != null
+            ? OynaticiSayfasi(
+                url: iyi.hz.url,
+                sesUrl: hz.url,
+                sesKayma: iyi.kayma,
+                baslik: widget.baslik,
+                atlamalar: hz.atlamalar,
+                kayit: widget.kayit,
+                bas: widget.bas,
+              )
+            : OynaticiSayfasi(
           url: hz.url,
           baslik: widget.baslik,
           gecAltyazi: hz.gecAltyazi,
@@ -428,6 +444,9 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
 class OynaticiSayfasi extends StatefulWidget {
   final String url;
   final String? sesUrl;
+
+  /// Ayrı ses başka kopyadansa: görüntüdeki saniye = sesteki saniye + kayma
+  final double sesKayma;
   final String baslik;
   final List<(String, String)> altyazilar;
 
@@ -449,6 +468,7 @@ class OynaticiSayfasi extends StatefulWidget {
     required this.url,
     required this.baslik,
     this.sesUrl,
+    this.sesKayma = 0,
     this.altyazilar = const [],
     this.gecAltyazi,
     this.atlamalar = const [],
@@ -729,6 +749,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     await _ozellik('demuxer-max-bytes', '${96 * 1024 * 1024}');
     await _ozellik('demuxer-readahead-secs', '30');
     await _ozellik('network-timeout', '60');
+    if (widget.sesKayma != 0) await _ozellik('audio-delay', widget.sesKayma.toStringAsFixed(3));
 
     _abonelikler.add(_p.stream.duration.listen((d) {
       if (!_basaGidildi && d > Duration.zero) {

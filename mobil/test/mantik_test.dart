@@ -159,4 +159,19 @@ void main() {
       expect(n, lessThanOrEqualTo(3));
     });
   });
+
+  test('dublaja daha iyi görüntü: telefonda 4K değil, 1080p seçilir', () {
+    Kaynakli k(String h, String ad, List<String> e, {bool tr = false}) =>
+        Kaynakli(hash: h, baslik: ad, onbellekte: true, koken: '', etiketler: e, sesTr: tr ? true : null, puan: 100);
+    final dub = k('d', 'Film.720p.TR-Dublaj', ['720p'], tr: true);
+    final l = [
+      dub,
+      k('u', 'Film.2160p.HDR', ['4K', 'HDR']),
+      k('f', 'Film.1080p.BluRay', ['1080p']),
+      k('s', 'Film.480p', ['SD']),
+    ];
+    expect(goruntuKopyasi(l, dub)?.hash, 'f');
+    // dublaj zaten 1080p ise telefonda daha iyisi yok
+    expect(goruntuKopyasi(l, k('d2', 'Film.1080p.TR', ['1080p'], tr: true)), isNull);
+  });
 }
