@@ -49,25 +49,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # release.yml'de Mac makinesi bulunamayıp iş iptal olursa (GitHub kuyruğu): main'e
-      # sonraki push'ta yayındaki sürümün eksik Mac dosyası tamamlanır, var olana dokunulmaz.
-      - name: Sürüm
-        id: s
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SURUM: ${{ inputs.surum }}
-        run: |
-          V="$SURUM"
-          if [ -z "$V" ] && [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ]; then
-            C=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-            BILGI=$(gh release view "v$C" --repo "${{ github.repository }}" --json isPrerelease,assets -q '(.isPrerelease|tostring), .assets[].name' 2>/dev/null || true)
-            if [ "$(echo "$BILGI" | head -1)" = false ] && ! echo "$BILGI" | grep -qx "${{ matrix.ciplak }}"; then
-              V="$C"
-              echo "v$C release'inde ${{ matrix.ciplak }} eksik, tamamlanacak."
-            fi
-          fi
-          echo "surum=$V" >> "$GITHUB_OUTPUT"
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -155,8 +136,26 @@ jobs:
           name: WatchNaphian-mac-${{ matrix.ad }}
           path: ${{ env.DMG }}
 
+      # release.yml'de Mac makinesi bulunamayıp iş iptal olursa (GitHub kuyruğu) main'e
+      # push'un kendi derlemesi eksik dosyayı tamamlar. Eksik mi diye en sonda bakılır:
+      # başta bakılınca sürüm daha yeni açılmış oluyor, eksik görünmüyordu (v0.9.18).
       - name: Release'e ekle
-        if: steps.s.outputs.surum != ''
+        if: inputs.surum != '' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "v${{ steps.s.outputs.surum }}" "$DMG" "${{ matrix.ciplak }}" --clobber --repo "${{ github.repository }}"
+          GH_REPO: ${{ github.repository }}
+          ISTENEN: ${{ inputs.surum }}
+        run: |
+          if [ -n "$ISTENEN" ]; then
+            gh release upload "v$ISTENEN" "$DMG" "${{ matrix.ciplak }}" --clobber
+            exit
+          fi
+          if ! VAR="$(gh release view "v$SURUM" --json assets -q '.assets[].name')"; then
+            echo "v$SURUM release'i yok, eklenecek yer yok."
+            exit 0
+          fi
+          for d in "$DMG" "${{ matrix.ciplak }}"; do
+            if echo "$VAR" | grep -qxF "$d"; then echo "$d zaten var"; continue; fi
+            # aynı anda release.yml de ekliyorsa onunki kalır
+            gh release upload "v$SURUM" "$d" || echo "::warning::$d eklenemedi"
+          done
