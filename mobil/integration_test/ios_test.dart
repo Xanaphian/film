@@ -1,11 +1,9 @@
 // iPhone simülatöründe çalışır (ios.yml): uygulama açılıyor mu, oynatıcı MKV içindeki
 // HEVC görüntüyü ve AC3 sesi gerçekten oynatıyor mu.
 import 'package:flutter/material.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:watch_naphian/main.dart' as uygulama;
 
