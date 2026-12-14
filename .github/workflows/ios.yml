@@ -115,7 +115,7 @@ jobs:
           ID="$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([c['udid'] for r,l in json.load(sys.stdin)['devices'].items() if 'iOS' in r for c in l if c['name'].startswith('iPhone')][-1])")"
           xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b >/dev/null
           flutter test integration_test/ios_test.dart -d "$ID" --dart-define=VIDEO=/tmp/deneme.mkv 2>&1 | tee sim.txt || {
-            echo "::error title=simulator::$(tail -50 sim.txt | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            echo "::error title=simulator::$(tail -90 sim.txt | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
             exit 1
           }
-          echo "::notice title=simulator::$(tail -2 sim.txt | tr '\n' ' ')"
+          echo "::notice title=simulator::$(grep -h OYNATTI sim.txt) $(tail -2 sim.txt | tr '\n' ' ')"
