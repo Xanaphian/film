@@ -309,6 +309,31 @@ fn hide_window_border(hwnd: i64) {
 #[cfg(not(windows))]
 fn hide_window_border(_hwnd: i64) {}
 
+/// Ekranı birebir kaplayan OpenGL penceresini bazı sürücüler (AMD) öne gelince masaüstü
+/// birleştiricisini atlayıp doğrudan ekrana basıyor: içine gömülen oynatıcı görünmüyor,
+/// ekran siyah kalıyor, yalnız Alt+Tab'da bir an beliriyor. Pencere ekrandan 1 piksel
+/// uzun tutulunca sürücü onu tam ekran saymıyor.
+#[cfg(windows)]
+fn tam_ekran_payi(hwnd: i64) {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
+    let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let mut p = std::mem::zeroed();
+        let mut m: MONITORINFO = std::mem::zeroed();
+        m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetWindowRect(h, &mut p) == 0 || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m) == 0 {
+            return;
+        }
+        let e = m.rcMonitor;
+        if (p.left, p.top, p.right, p.bottom) == (e.left, e.top, e.right, e.bottom) {
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, e.right - e.left, e.bottom - e.top + 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+#[cfg(not(windows))]
+fn tam_ekran_payi(_hwnd: i64) {}
+
 /// Pencere kimliği (mpv'yi uygulamanın içine gömmek için).
 fn window_id(cc: &eframe::CreationContext<'_>) -> Option<i64> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -2079,7 +2104,7 @@ fn window_full() -> bool {
 /// Pencereli tam ekran istenmişse pencereyi tam ekranda tutar: açılışta ilk
 /// karede geçer; pencere "büyütülmüş" kalmış ya da çizim alanı ekrandan kısa
 /// kalmışsa (altta görev çubuğu boyu şerit) tam ekrana yeniden geçirir.
-fn keep_window_full(ctx: &egui::Context) {
+fn keep_window_full(ctx: &egui::Context, wid: Option<i64>) {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     static BEKLE: AtomicU32 = AtomicU32::new(0);
     static DENEME: AtomicU32 = AtomicU32::new(0);
@@ -2108,6 +2133,9 @@ fn keep_window_full(ctx: &egui::Context) {
         static GOLGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !GOLGE.swap(true, Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+        }
+        if let Some(h) = wid {
+            tam_ekran_payi(h);
         }
         return;
     }
@@ -2292,7 +2320,7 @@ impl eframe::App for App {
         if self.detail.is_none() {
             crate::hazirlik::birak();
         }
-        keep_window_full(ctx);
+        keep_window_full(ctx, self.wid);
         if !self.started {
             self.started = true;
             self.check_update(ctx, false);
