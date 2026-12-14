@@ -41,6 +41,36 @@ pub struct Config {
     pub ai_subs: bool,
 }
 
+/// Deneme sürümü ("deneme" özelliği) asıl uygulamadan ayrı durur: adı, klasörü ayrıdır,
+/// kendini güncellemez, naphian:// bağlantılarını üstüne almaz.
+pub const DENEME: bool = cfg!(feature = "deneme");
+pub const UYGULAMA: &str = if DENEME { "Watch Naphian Test" } else { "Watch Naphian" };
+
+pub fn klasorler() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("app", "torbank", if DENEME { "torbank-test" } else { "torbank" })
+}
+
+/// Deneme sürümü ilk açılışta asıl uygulamanın oturumunu ve ayarlarını kopyalar
+/// (yeniden giriş gerekmesin); sonrasında ikisi birbirine dokunmaz.
+pub fn deneme_hazirla() {
+    if !DENEME {
+        return;
+    }
+    let (Some(asil), Some(yeni)) = (directories::ProjectDirs::from("app", "torbank", "torbank"), klasorler()) else { return };
+    let dosyalar = [
+        (asil.config_dir().join("config.toml"), yeni.config_dir().join("config.toml")),
+        (asil.data_dir().join("session.json"), yeni.data_dir().join("session.json")),
+        (asil.data_dir().join("history.json"), yeni.data_dir().join("history.json")),
+        (asil.data_dir().join("local.json"), yeni.data_dir().join("local.json")),
+    ];
+    for (a, b) in dosyalar {
+        if a.exists() && !b.exists() {
+            let _ = b.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::copy(a, b);
+        }
+    }
+}
+
 pub const DEFAULT_BACKEND: &str = "https://film.xanaphian.com";
 
 pub const SUB_SCALES: [f32; 4] = [0.8, 1.0, 1.25, 1.55];
@@ -155,7 +185,7 @@ impl Config {
     }
 
     pub fn path() -> Option<PathBuf> {
-        directories::ProjectDirs::from("app", "torbank", "torbank")
+        klasorler()
             .map(|d| d.config_dir().join("config.toml"))
     }
 

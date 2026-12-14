@@ -343,7 +343,7 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-fn target_key(t: &Target) -> String {
+pub fn target_key(t: &Target) -> String {
     match (&t.imdb, t.season, t.episode, &t.kitsu) {
         (_, _, _, Some((k, e))) => format!("kitsu:{k}:{e}"),
         (Some(i), Some(s), Some(e), _) => format!("{i}:{s}:{e}"),
@@ -834,7 +834,32 @@ impl App {
                 return Some(s.clone());
             }
         }
-        sources::best(list, uygun, cfg.only_cached).cloned()
+        if let Some(s) = self.yarim_kopya(list) {
+            return Some(s);
+        }
+        // altyazılı izlerken yakın kalitedekilerden altyazısı uyan kopya
+        match self.detail.as_ref().and_then(|d| d.target.as_ref()) {
+            Some(t) if !self.detail_turkish() && !self.dublaj_secili() => crate::hazirlik::sec(list, uygun, cfg.only_cached, t),
+            _ => sources::best(list, uygun, cfg.only_cached).cloned(),
+        }
+    }
+
+    /// Yarım bırakılan film ya da bölüm aynı kopyadan sürer (başka kopyada dakika tutmaz).
+    fn yarim_kopya(&self, list: &[Source]) -> Option<Source> {
+        let k = target_key(self.detail.as_ref()?.target.as_ref()?);
+        let e = self.history.iter().find(|e| e.key == k && !e.finished() && e.position > 60.0)?;
+        list.iter().find(|s| s.cached && s.hash == e.hash && self.cfg.quality_ok(&s.tags)).cloned()
+    }
+
+    /// Açık sayfadaki kopyanın bağlantısı ve altyazısı arka planda hazırlanır.
+    fn onceden_hazirla(&self, target: &Target, list: &[Source], best: Option<&Source>, ctx: &egui::Context) {
+        let Some(s) = best.filter(|_| self.playback.is_none()) else { return };
+        let mut t = target.clone();
+        t.turkish |= self.detail_turkish();
+        t.ses_dili = self.secilen_ses();
+        let sabit = self.acik_oda().is_some() || self.yarim_kopya(list).is_some();
+        let ctx = ctx.clone();
+        crate::hazirlik::iste(self.tb(), &self.cfg, &t, s, sabit, || list.to_vec(), move || ctx.request_repaint());
     }
 
     fn find_sources(&mut self, target: Target, autoplay: bool, ctx: &egui::Context) {
@@ -1583,7 +1608,7 @@ impl App {
                         if let Some(logo) = &self.logo {
                             ui.add(egui::Image::new((logo.id(), Vec2::splat(36.0))));
                         }
-                        ui.label(RichText::new("Watch Naphian").font(t::fd(21.0)).color(t::TEXT));
+                        ui.label(RichText::new(crate::config::UYGULAMA).font(t::fd(21.0)).color(t::TEXT));
                     })
                     .response
                 })
@@ -1875,7 +1900,7 @@ impl App {
                 ui.add(egui::TextEdit::singleline(tmdb_input).password(true).margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
                 ui.add_space(12.0);
                 ui.label(RichText::new("Oynatıcı").font(t::fm(14.0)));
-                ui.label(RichText::new("mpv otomatik bulunur. Bulunamazsa mpv.exe'nin tam yolunu yaz.").font(t::f(12.0)).color(t::TEXT_FAINT));
+                ui.label(RichText::new("Oynatıcı uygulamanın içinde gelir, boş bırak. Başka bir mpv kullanmak istersen tam yolunu yaz.").font(t::f(12.0)).color(t::TEXT_FAINT));
                 ui.add_space(6.0);
                 ui.add(egui::TextEdit::singleline(player_input).hint_text("mpv").margin(Vec2::new(12.0, 8.0)).desired_width(f32::INFINITY));
                 ui.add_space(14.0);
@@ -1933,7 +1958,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Watch Naphian").font(t::fd(18.0)));
+                    ui.label(RichText::new(crate::config::UYGULAMA).font(t::fd(18.0)));
                     ui.label(RichText::new(format!("Sürüm {}", updater::CURRENT)).font(t::f(12.5)).color(t::TEXT_DIM));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2256,6 +2281,9 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.detail.is_none() {
+            crate::hazirlik::birak();
+        }
         keep_window_full(ctx);
         if !self.started {
             self.started = true;

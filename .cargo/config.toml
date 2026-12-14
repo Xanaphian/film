@@ -1,0 +1,3 @@
+# Visual C++ kurulu olmayan bilgisayarda da açılsın: çalışma kitaplığı exe'nin içinde
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

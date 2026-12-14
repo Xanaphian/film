@@ -10,6 +10,7 @@ mod http;
 mod goruntu;
 mod play;
 mod player;
+mod oynatici;
 mod skip;
 mod youtube;
 mod sources;
@@ -18,6 +19,9 @@ mod altyazi_esle;
 mod subs;
 mod torbox;
 mod updater;
+mod hazirlik;
+mod dosya_sec;
+mod icizler;
 mod history;
 mod theme;
 mod tmdb;
@@ -34,6 +38,7 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    config::deneme_hazirla();
     // naphian://izle/<kod> bağlantısıyla açıldık: uygulama zaten açıksa davet ona gider
     let davet = std::env::args().nth(1).and_then(|a| birlikte::davet_kodu(&a));
     if let Some(k) = &davet {
@@ -41,10 +46,14 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
     }
-    birlikte::baglantiyi_kaydet();
+    if !config::DENEME {
+        birlikte::baglantiyi_kaydet();
+    }
+    // ilk açılışta oynatıcı çıkarılır; "İzle"ye basılana kadar biter
+    std::thread::spawn(oynatici::hazir);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Watch Naphian")
+            .with_title(config::UYGULAMA)
             .with_icon(app_icon())
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([800.0, 500.0])
@@ -59,5 +68,5 @@ fn main() -> eframe::Result<()> {
         persist_window: false,
         ..Default::default()
     };
-    eframe::run_native("torbank", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, davet)))))
+    eframe::run_native(if config::DENEME { "torbank-test" } else { "torbank" }, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, davet)))))
 }

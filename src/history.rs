@@ -73,7 +73,7 @@ pub fn now() -> u64 {
 }
 
 fn path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("app", "torbank", "torbank").map(|d| d.data_dir().join("history.json"))
+    crate::config::klasorler().map(|d| d.data_dir().join("history.json"))
 }
 
 pub fn load() -> Vec<Entry> {

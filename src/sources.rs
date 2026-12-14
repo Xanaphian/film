@@ -412,12 +412,16 @@ pub fn rank(s: &Source) -> (bool, i64, u64, i64) {
     (s.cached, s.score, s.size.unwrap_or(0) / 100_000_000, s.seeders.unwrap_or(0))
 }
 
+/// Akışa uygunluk: kalite puanı, çok büyük dosyada (takılabilir) düşer.
+pub fn akis_puani(s: &Source) -> i64 {
+    s.score - if s.size.unwrap_or(0) > 40_000_000_000 { 150 } else { 0 }
+}
+
 /// Akış için "en mantıklı" sürüm: hemen açılan, CAM olmayan, kalite sınırına uyan
 /// ve çok büyük olmayan (40 GB üstü takılabilir) en kaliteli kaynak.
 pub fn best<'a>(list: &'a [Source], ok: impl Fn(&Source) -> bool, only_cached: bool) -> Option<&'a Source> {
     let usable = |s: &&Source| !s.tags.contains(&"CAM") && (!only_cached || s.cached);
-    let streamable = |s: &Source| s.score - if s.size.unwrap_or(0) > 40_000_000_000 { 150 } else { 0 };
-    let pick = |pool: Vec<&'a Source>| pool.into_iter().max_by_key(|s| (s.cached, streamable(s), s.seeders.unwrap_or(0)));
+    let pick = |pool: Vec<&'a Source>| pool.into_iter().max_by_key(|s| (s.cached, akis_puani(s), s.seeders.unwrap_or(0)));
     let all: Vec<&Source> = list.iter().filter(usable).collect();
     pick(all.iter().copied().filter(|s| ok(s)).collect())
         .or_else(|| pick(all))

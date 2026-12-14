@@ -1228,6 +1228,7 @@ function detayDugmeleri() {
       tusHaritasi.push($('izleBtn').onclick);
       if (devam) { $('bastanBtn').onclick = function () { oyna(0); }; tusHaritasi.push($('bastanBtn').onclick); }
       $('geriBtn').onclick = geriGit;
+      ondenIste(dt, hedef, devam ? kalanKopya(dt, g) : null);
       return;
     }
     // dizi: kaldığı bölüm, sezonlar, bölümler
@@ -1251,6 +1252,7 @@ function detayDugmeleri() {
     if (ek) kartBagla();
     dublajBak(dt, ilk.b.target);
     $('izleBtn').onclick = function () { bolumOynat(ilk.b, ilk.g); };
+    ondenIste(dt, ilk.b.target, yarim(ilk.g) ? kalanKopya(dt, ilk.g) : null);
     $('geriBtn').onclick = geriGit;
     var sd = $('dDugmeler').querySelectorAll('[data-s]');
     for (var j = 0; j < sd.length; j++) sd[j].onclick = function () { sezon = +this.getAttribute('data-s'); detayVeri._sezonSecildi = true; bolumSayfa = 0; detayDugmeleri(); };
@@ -1406,6 +1408,75 @@ function dublajBirak(not) {
   kaynaklariBul();
 }
 
+// Oynatılacak kopyalar, en uygunu önce. Boş: (dublaj istendiyse) dublajlısı yok
+function kopyaSirala(liste, hedef, dublaj, dil) {
+  if (hedef.turkish) liste = liste.filter(function (k) { return k.audio_tr !== false; });
+  if (dublaj) liste = dublajlilar(liste);
+  return liste.slice().sort(function (a, b) { return tvPuani(b, dil) - tvPuani(a, dil); });
+}
+
+// ---- önden hazırlık: film sayfası okunurken oynatılacak kopyanın bağlantısı, altyazısı ve
+// internet hızı arkada hazırlanır; "İzle"ye basınca beklenmez. Yalnız TorBox'ta hazır duran
+// kopya içindir (sayfaya bakmak indirme başlatmaz); olmazsa her şey eskisi gibi yürür.
+var onden = null;   // { a: yapım + ses, hash, an, soz: Promise<s ya da null> }
+function ondenAnahtar(hedef, dublaj) { return hedefAnahtari(hedef) + (dublaj ? '|tr' : ''); }
+function ondenIste(dt, hedef, kalan) {
+  clearTimeout(ondenIste.saat);
+  var bas = Date.now();
+  (function dene() {
+    ondenIste.saat = setTimeout(function () {
+      if (detayVeri !== dt || simdiki !== 'detay') return;
+      if (dt.tmdb_id && !detayEk && Date.now() - bas < 8000) return dene();   // yapımın dili henüz gelmedi
+      if (turkUlke(dt) || hedef.turkish || (detayEk && detayEk.original_language === 'tr')) return;
+      var d = detayEk && detayEk.original_language;
+      ondenHazirla(hedef, !!dt._dublaj, d ? (DIL[d] || [d]) : null, kalan, dt.runtime);
+    }, 1500);
+  })();
+}
+// Bölümün sonuna gelinirken sıradaki bölüm hazırlanır
+function ondenSonraki() {
+  var b = iz.sonrakiBolum, kalan = v.duration - v.currentTime;
+  if (!b || !b.target || iz.resmi || iz.o.hedef.turkish || iz.ondenBolum === b || !(kalan < 300)) return;
+  iz.ondenBolum = b;
+  ondenHazirla(b.target, !!(iz.o.dublaj || iz.o.dublajIstendi), iz.asilDil, null, '');
+}
+function ondenHazirla(hedef, dublaj, asilDil, kalan, uzunluk) {
+  var a = ondenAnahtar(hedef, dublaj);
+  if (kalan && /^yt:/.test(kalan.hash)) return;
+  if (onden && onden.a === a && Date.now() - onden.an < 1800000 && (!kalan || onden.hash === kalan.hash)) return;
+  var o = onden = { a: a, hash: kalan ? kalan.hash : '', an: Date.now(), soz: null };
+  var dil = dublaj ? DIL.tr : asilDil;
+  o.soz = (kalan ? Promise.resolve([kalan]) : cekirdek('kaynak/bul', { target: hedef }, 90000).then(function (l) { return kopyaSirala(l[0] || [], hedef, dublaj, dil); })).then(function (l) {
+    var k = l[0];
+    if (!k || !k.cached || /^yt:/.test(k.hash) || onden !== o) return null;
+    o.hash = k.hash;
+    return cekirdek('torbox/add_magnet', { magnet: magnetYap(k), hash: k.hash, on: true }, 20000).then(function (id) {
+      return cekirdek('torbox/torrent', { id: id }, 20000).then(function (t) {
+        var f = (t.download_present || t.download_finished) && t.files && t.files.length && dosyaSec(t.files, hedef, k.filename);
+        if (!f) return null;
+        return cekirdek('torbox/stream_link', { torrent_id: id, file_id: f.id }, 20000).then(function (url) { return { url: url, dosya: f, kaynak: k, id: id }; });
+      });
+    });
+  }).catch(function () { return null; });
+  o.soz.then(function (s) {
+    if (!s) { if (onden === o) onden = null; return; }
+    if (onden !== o) return;
+    istek('POST', '/api/ses/izler', { url: s.url }, 10000).then(function (r) { if (r && r.diller && r.diller.length) s.diller = r.diller; }, function () {});
+    cekirdek('altyazi/indir', { on: true, url: s.url, target: hedef, langs: ['tur', 'eng'], per_lang: 2, hint: { hash: null, size: null, filename: temelAd(s.dosya) } }, 70000).catch(function () {});
+    if (simdiki !== 'detay' || (oturum.hafif || 0) > Date.now() || (hizSon && Date.now() - hizSon.an < 1200000)) return;
+    var m = /^(\d+)\s*min/.exec(uzunluk || ''), gerek = (s.dosya.size || 0) * 8 / (m ? m[1] * 60 : hedef.episode != null ? 2700 : 7200) / 1000 * 1.5;
+    if (gerek) hizOnde = { an: Date.now(), soz: hizOlcum(s.url, gerek, (oturum.aktar || 0) > Date.now()) };
+  });
+}
+// Hazırsa (ya da hazırlanıyorsa) o kopya; bir kez kullanılır, adres eskiyse verilmez
+function ondenAl(hash) {
+  var o = onden;
+  if (!o || !iz || o.a !== ondenAnahtar(iz.o.hedef, iz.o.dublaj) || o.hash !== hash || Date.now() - o.an > 1800000) return Promise.resolve(null);
+  onden = null;
+  return o.soz;
+}
+function magnetYap(k) { return 'magnet:?xt=urn:btih:' + k.hash + '&dn=' + encodeURIComponent(k.title || ''); }
+
 function kaynaklariBul() {
   var no = iz.no;
   iz.arandi = true;
@@ -1415,14 +1486,10 @@ function kaynaklariBul() {
     var liste = l[0] || [];
     // bölüm listesi kanaldan üretilmiş dizi: kaynağı YouTube videosunun kendisi
     if (liste[0] && /^yt:/.test(liste[0].hash)) { iz.o.dublaj = false; iz.kaynaklar = ytKopyalari(liste[0].hash.slice(3), liste[0].title); return sonrakiKaynak(); }
-    if (iz.o.hedef.turkish) liste = liste.filter(function (k) { return k.audio_tr !== false; });
-    if (iz.o.dublaj) {
-      liste = dublajlilar(liste).filter(function (k) { return !iz.denenen[k.hash]; });
-      if (!liste.length) return dublajBirak('Dublajlı kopya bulunamadı, altyazılı açılıyor…');
-    }
-    liste.sort(function (a, b) { return tvPuani(b, iz.origDil) - tvPuani(a, iz.origDil); });
+    liste = kopyaSirala(liste, iz.o.hedef, iz.o.dublaj, iz.origDil).filter(function (k) { return !iz.denenen[k.hash]; });
+    if (iz.o.dublaj && !liste.length) return dublajBirak('Dublajlı kopya bulunamadı, altyazılı açılıyor…');
     var eski = iz.kaynaklar || [];
-    iz.kaynaklar = eski.concat(liste.filter(function (k) { return !iz.denenen[k.hash]; }));
+    iz.kaynaklar = eski.concat(liste);
     if (!iz.kaynaklar.length || iz.sira >= iz.kaynaklar.length - 1) return hazirHata('Bu içerik için izlenebilir kopya bulunamadı.');
     sonrakiKaynak(iz.not);
   }, function (e) { if (no !== hazirlikNo) return; if (iz.iyi && iz.o.dublaj) dublajBirak(''); else hazirHata(e.message); });
@@ -1481,12 +1548,17 @@ function sonrakiKaynak(not) {
   var id, deneme = 0;
   // TorBox ara sıra eklenen kopyanın kimliğini vermiyor, birkaç saniye sonra veriyor
   var ekle = function () {
-    return cekirdek('torbox/add_magnet', { magnet: 'magnet:?xt=urn:btih:' + k.hash + '&dn=' + encodeURIComponent(k.title || ''), hash: k.hash }).catch(function (e) {
+    return cekirdek('torbox/add_magnet', { magnet: magnetYap(k), hash: k.hash }).catch(function (e) {
       if (no !== hazirlikNo || ++deneme > 2) { iz.gecici = true; throw e; }
       return bekle(1500 * deneme).then(ekle);
     });
   };
-  ekle().then(function (x) {
+  ondenAl(k.hash).then(function (s) {
+    if (no !== hazirlikNo) return;
+    if (s) { if (s.diller) { iz.sesBakilan = s; iz.sesDiller = s.diller; } return oynatHazir(s, false); }
+    return baslat();
+  });
+  function baslat() { return ekle().then(function (x) {
     id = x;
     var bas = Date.now(), sonY = -1, sonDegisim = Date.now();
     function yokla() {
@@ -1514,7 +1586,7 @@ function sonrakiKaynak(not) {
   }).catch(function (e) {
     if (no !== hazirlikNo || e.message === 'iptal') return;
     sonrakiKaynak('Bu kopya açılamadı, başka kopya deneniyor…');
-  });
+  }); }
 }
 
 var VIDEO_UZ = ['mkv', 'mp4', 'avi', 'm2ts', 'ts', 'webm', 'mov', 'm4v', 'wmv'];
@@ -1723,7 +1795,13 @@ function hizBak(url) {
     x.send();
   });
 }
-var hizSon = null;
+var hizSon = null, hizOnde = null;   // son ölçüm; film sayfasında başlamış ölçüm
+function hizOlcum(url, gerek, aktar) {
+  return (aktar ? Promise.resolve(0) : hizBak(url)).then(function (d) {
+    if (d >= gerek) return { dogrudan: d, sunucu: 0 };
+    return istek('POST', '/api/tv/aktarma', { url: url }, 8000).then(function (r) { return hizBak(r.yol); }).then(function (a) { return { dogrudan: d, sunucu: a }; }, function () { return { dogrudan: d, sunucu: 0 }; });
+  }).then(function (h) { h.an = Date.now(); if (h.dogrudan || h.sunucu) hizSon = h; return h; });
+}
 // Film başlarken bir kez: bağlantı bu kopyaya yetmiyorsa donmasını beklemeden küçüğüne geçilir
 function hizaGore(s) {
   var i0 = iz, no = iz.acNo, gerek = kopyaKbit(s.dosya && s.dosya.size) * 1.5;
@@ -1731,10 +1809,8 @@ function hizaGore(s) {
   iz.hizBakilan = s;
   var olc;
   if (hizSon && Date.now() - hizSon.an < 1200000) olc = Promise.resolve(hizSon);
-  else olc = (iz.aktar ? Promise.resolve(0) : hizBak(s.url)).then(function (d) {
-    if (d >= gerek) return { dogrudan: d, sunucu: 0 };
-    return istek('POST', '/api/tv/aktarma', { url: s.url }, 8000).then(function (r) { return hizBak(r.yol); }).then(function (a) { return { dogrudan: d, sunucu: a }; }, function () { return { dogrudan: d, sunucu: 0 }; });
-  }).then(function (h) { h.an = Date.now(); if (h.dogrudan || h.sunucu) hizSon = h; return h; });
+  else if (hizOnde && Date.now() - hizOnde.an < 30000) olc = hizOnde.soz;
+  else olc = hizOlcum(s.url, gerek, iz.aktar);
   return olc.then(function (h) {
     if (iz !== i0 || iz.acNo !== no) return false;
     var en = Math.max(h.dogrudan, h.sunucu);
@@ -2025,6 +2101,7 @@ v.addEventListener('timeupdate', function () {
   cubukCiz();
   if (Date.now() - iz.sonKayit > 15000) kaydet(false);
   kutuBak();
+  ondenSonraki();
 });
 // Bazı televizyonlar "bitti" demez, son karede durur
 setInterval(function () {
@@ -2449,7 +2526,7 @@ function altyazilariAl() {
     iz.video = fh ? 'h:' + fh.hash : 'f:' + ad.slice(0, 200);
     // altyazılar inerken sunucu sesi dinlemeye başlasın
     istek('POST', '/api/altyazi/esitle2', { url: s.url, video: iz.video, baslangic: o.baslangic || 0, diller: ['tur', 'eng'], altyazilar: [] }, 30000).catch(function () {});
-    return cekirdek('altyazi/indir', { target: o.hedef, langs: ['tur', 'eng'], per_lang: 2, hint: { hash: fh ? fh.hash : null, size: fh ? fh.boyut : null, filename: dosyaAdi } }, 70000);
+    return cekirdek('altyazi/indir', { url: s.url, target: o.hedef, langs: ['tur', 'eng'], per_lang: 2, hint: { hash: fh ? fh.hash : null, size: fh ? fh.boyut : null, filename: dosyaAdi } }, 70000);
   }).then(function (l) {
     if (!gecerli() || !l) return;
     var sayac = {};

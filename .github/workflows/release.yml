@@ -64,7 +64,12 @@ jobs:
           key: ${{ matrix.target }}
       # Ortak TorBox / TMDB anahtarları artık exe'ye gömülmez: yalnızca
       # sunucudaki /etc/naphian.env içinde durur (server/deploy.sh).
+      # mpv uygulamanın içine konur: kullanıcının ayrıca kurması gerekmez
+      - name: Oynatıcıyı hazırla
+        run: python assets/oynatici-hazirla.py
       - run: cargo build --release --target ${{ matrix.target }}
+        env:
+          OYNATICI_ZIP: ${{ github.workspace }}/target/oynatici/mpv-windows.zip
       - name: Dosyayı adlandır
         shell: bash
         run: cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${{ matrix.asset }}"

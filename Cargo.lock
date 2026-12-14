@@ -142,12 +142,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "alass-core"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4ad56e53efbd3731dc4fb0db24953d399f9789caa706b4c5a1a715010170124"
-
-[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3620,9 +3614,8 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "torbank"
-version = "0.9.14"
+version = "0.9.15"
 dependencies = [
- "alass-core",
  "directories",
  "dotenvy",
  "eframe",

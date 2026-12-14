@@ -1192,7 +1192,8 @@ app.include_router(dublaj.make_router(current_account, DATA_DIR))
 app.include_router(indir.make_router(current_account))
 app.include_router(spor_yayin.make_router(current_account))
 app.include_router(birlikte.make_router(current_account))
-app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s), lambda v, s: _kayma_sil(v, s)))
+app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s), lambda v, s: _kayma_sil(v, s),
+                                  lambda y, g: _cekirdek_sor(y, g)))
 
 
 # ------------------------------------------------------------- sunucu çekirdeği
@@ -1223,6 +1224,31 @@ app.include_router(goruntu.make_router(current_account, _cekirdek_sor))
 app.include_router(izleme.make_router(current_account, own_profile, db, _cekirdek_sor))
 
 
+async def _oturan_altyazilar(govde: bytes) -> list | None:
+    """İstekte videonun adresi (url) varsa: videonun içindeki altyazının zamanlarına
+    oturtulmuş altyazılar. None: videoda öyle bir altyazı yok, olağan yol (ses) sürer.
+    `on`: film açılmadan önce hazırlatılıyor, metinler geri yollanmaz."""
+    from starlette.concurrency import run_in_threadpool
+
+    try:
+        g = json.loads(govde or b"{}")
+    except ValueError:
+        return None
+    if not isinstance(g, dict) or not isinstance(g.get("url"), str):
+        return None
+    try:
+        l = await run_in_threadpool(_cekirdek_sor, "altyazi/oturan", {k: g.get(k) for k in ("url", "target", "langs", "per_lang", "hint")})
+    except (httpx.HTTPError, RuntimeError, ValueError) as e:
+        log.warning("oturan altyazı: %s", str(e)[:150])
+        l = None
+    if g.get("on"):
+        return []
+    if not l:
+        return None
+    # kimlik ham dosyanınkinden ayrı: eski (sesten bulunmuş) düzeltmeler bunlara uygulanmaz
+    return [[f"{ad.removesuffix('.srt')}.{hashlib.sha1(('o:' + m).encode('utf-8', 'replace')).hexdigest()[:16]}.srt", m] for ad, m in l]
+
+
 @app.post("/api/cekirdek/{yol:path}")
 async def cekirdek(yol: str, request: Request, acc: int = Depends(current_account)):
     if not CEKIRDEK_YOL.match(yol):
@@ -1239,6 +1265,8 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
     if len(govde) > 1_000_000:
         raise HTTPException(413, "İstek çok büyük")
     altyazi = yol == "altyazi/indir"
+    if altyazi and (hazir := await _oturan_altyazilar(govde)) is not None:
+        return {"sonuc": hazir}
     istek = {}
     if yol in ("katalog/feed", "katalog/catalog", "katalog/meta", "kaynak/bul"):
         try:

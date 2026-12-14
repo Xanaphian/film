@@ -16,7 +16,7 @@ pub struct Local {
 }
 
 fn path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("app", "torbank", "torbank").map(|d| d.data_dir().join("local.json"))
+    crate::config::klasorler().map(|d| d.data_dir().join("local.json"))
 }
 
 impl Local {

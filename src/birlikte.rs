@@ -674,6 +674,9 @@ fn davet_al() -> Option<String> {
 
 /// Uygulama açıkken tıklanan davetleri bekler.
 pub fn davet_bekle(gelen: impl Fn(String) + Send + 'static) {
+    if crate::config::DENEME {
+        return; // davetler asıl uygulamaya gider
+    }
     std::thread::spawn(move || loop {
         if let Some(k) = davet_al() {
             gelen(k);

@@ -91,7 +91,7 @@ impl Item {
 }
 
 fn store_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("app", "torbank", "torbank").map(|d| d.data_dir().join("downloads.json"))
+    crate::config::klasorler().map(|d| d.data_dir().join("downloads.json"))
 }
 
 /// İndirme klasörü: Masaüstü/Watch Naphian

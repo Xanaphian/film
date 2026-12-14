@@ -58,6 +58,9 @@ fn check_by_redirect() -> Result<Option<Release>> {
 
 /// Daha yeni bir sürüm varsa döndürür.
 pub fn check() -> Result<Option<Release>> {
+    if crate::config::DENEME {
+        return Ok(None);
+    }
     let resp = CLIENT
         .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
         .header("Accept", "application/vnd.github+json")

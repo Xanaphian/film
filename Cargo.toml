@@ -1,6 +1,6 @@
 [package]
 name = "torbank"
-version = "0.9.14"
+version = "0.9.15"
 edition = "2021"
 description = "TorBox ile film, dizi ve anime arayıp en yüksek kalitede izleme uygulaması"
 license = "MIT"
@@ -23,8 +23,6 @@ self-replace = { version = "1", optional = true }
 encoding_rs = "0.8"
 raw-window-handle = { version = "0.6", optional = true }
 tiny_http = { version = "0.12", optional = true }
-# altyazı hizalama, yalnız sunucu çekirdeğinde (GPL-3.0; dağıtılan uygulamaya girmez)
-alass-core = { version = "2.0", optional = true }
 # SubDL altyazıları zip içinde gelir (yalnız sunucu çekirdeği)
 zip = { version = "2", optional = true, default-features = false, features = ["deflate"] }
 
@@ -32,8 +30,10 @@ zip = { version = "2", optional = true, default-features = false, features = ["d
 default = ["gui"]
 # masaüstü uygulaması (egui arayüzü, mpv oynatıcı)
 gui = ["dep:eframe", "dep:egui", "dep:image", "dep:self-replace", "dep:raw-window-handle", "dep:rfd"]
+# yalnız deneme için ayrı uygulama ("Watch Naphian Test"); yayınlanmaz
+deneme = ["gui"]
 # sunucu çekirdeği: TorBox, TMDB, kaynak, altyazı, spor ve katalog işleri VDS'te
-sunucu = ["dep:tiny_http", "dep:alass-core", "dep:zip"]
+sunucu = ["dep:tiny_http", "dep:zip"]
 
 [[bin]]
 name = "torbank"
@@ -51,6 +51,8 @@ lto = "thin"
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", optional = true }
+# uygulamanın içindeki mpv zip olarak durur (src/oynatici.rs)
+zip = { version = "2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security"] }
 
 [build-dependencies]

@@ -14,7 +14,9 @@
 mod altyazi_esle;
 mod altyazi_kaynak;
 mod catalog;
-mod hizala;
+mod dosya_sec;
+mod icizler;
+mod kardes;
 mod http;
 mod skip;
 mod sources;
@@ -50,7 +52,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use torbox::TorBox;
 
-static TB: Lazy<TorBox> = Lazy::new(|| TorBox::new(std::env::var("TORBOX_API_KEY").unwrap_or_default()));
+pub(crate) static TB: Lazy<TorBox> = Lazy::new(|| TorBox::new(std::env::var("TORBOX_API_KEY").unwrap_or_default()));
 
 /// Önbellek: aynı istek kısa süre içinde tekrar gelirse dış servise gidilmez.
 static ONBELLEK: Lazy<Mutex<HashMap<String, (Instant, Value)>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -63,6 +65,7 @@ fn sure(yol: &str) -> Option<Duration> {
         "tmdb/find_imdb" | "tmdb/imdb_of" | "atla/anime" => dk(24 * 60),
         "kaynak/bul" => dk(10),
         "altyazi/indir" => dk(60),
+        "altyazi/oturan" => dk(20),
         "spor/takim" => Some(Duration::from_secs(25)),
         _ => None, // TorBox hesabıyla ilgili işler önbelleğe alınmaz
     }
@@ -74,6 +77,55 @@ fn arg<T: DeserializeOwned>(v: &Value, k: &str) -> Result<T, String> {
 
 fn ok<T: serde::Serialize>(r: http::Result<T>) -> Result<Value, String> {
     r.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
+}
+
+/// TorBox hesabı ortak: saatte en çok bu kadar ekleme varken film sayfasında önden hazırlık
+/// yapılır, gerçek izlemelere hep yer kalır.
+const ONDEN_SAATLIK: usize = 45;
+static EKLENEN: Lazy<Mutex<Vec<Instant>>> = Lazy::new(Default::default);
+/// hash → (ne zaman, kimlik): önden hazırlanan kopya "İzle"ye basılınca yeniden eklenmez
+static KIMLIK: Lazy<Mutex<HashMap<String, (Instant, i64)>>> = Lazy::new(Default::default);
+
+pub(crate) fn magnet_ekle(magnet: &str, hash: &str, onden: bool) -> Result<i64, String> {
+    let h = hash.to_lowercase();
+    if let Some((t, id)) = KIMLIK.lock().ok().and_then(|m| m.get(&h).copied()) {
+        if t.elapsed() < Duration::from_secs(15 * 60) {
+            return Ok(id);
+        }
+    }
+    if let Ok(mut l) = EKLENEN.lock() {
+        l.retain(|t| t.elapsed() < Duration::from_secs(3600));
+        if onden && l.len() >= ONDEN_SAATLIK {
+            return Err("Önden hazırlık sınırı doldu".into());
+        }
+        l.push(Instant::now());
+    }
+    let id = TB.add_magnet(magnet, hash).map_err(|e| e.to_string())?;
+    if let Ok(mut m) = KIMLIK.lock() {
+        if m.len() > 2000 {
+            m.clear();
+        }
+        m.insert(h, (Instant::now(), id));
+    }
+    Ok(id)
+}
+
+/// Kopya hesaptan silinmişse saklı kimliği unutulur, sonraki denemede yeniden eklenir
+fn kimlik_unut(id: i64) {
+    if let Ok(mut m) = KIMLIK.lock() {
+        m.retain(|_, x| x.1 != id);
+    }
+}
+
+/// Yalnız TorBox'ın video depoları okunur (uç başka adreslere istek attırmasın)
+fn depo_adresi(g: &Value) -> Result<String, String> {
+    let u: String = arg(g, "url")?;
+    let sunucu = u.strip_prefix("https://").and_then(|x| x.split(['/', '?', '#']).next()).unwrap_or("");
+    if [".tb-cdn.st", ".torbox.app"].iter().any(|s| sunucu.ends_with(s)) && !sunucu.contains(['@', ':', '\\']) {
+        Ok(u)
+    } else {
+        Err("Bu adres okunamaz".into())
+    }
 }
 
 fn isle(yol: &str, g: &Value) -> Result<Value, String> {
@@ -99,16 +151,45 @@ fn isle(yol: &str, g: &Value) -> Result<Value, String> {
             if !magnet.starts_with("magnet:?") {
                 return Err("Geçersiz magnet".into());
             }
-            ok(TB.add_magnet(&magnet, &arg::<String>(g, "hash")?))
+            magnet_ekle(&magnet, &arg::<String>(g, "hash")?, g.get("on") == Some(&Value::Bool(true))).map(|id| json!(id))
         }
         "torbox/find_by_hash" => ok(TB.find_by_hash(&arg::<String>(g, "hash")?)),
-        "torbox/torrent" => ok(TB.torrent(arg(g, "id")?)),
-        "torbox/stream_link" => ok(TB.stream_link(arg(g, "torrent_id")?, arg(g, "file_id")?)),
+        "torbox/torrent" => {
+            let id = arg(g, "id")?;
+            ok(TB.torrent(id)).inspect_err(|_| kimlik_unut(id))
+        }
+        "torbox/stream_link" => {
+            let id = arg(g, "torrent_id")?;
+            ok(TB.stream_link(id, arg(g, "file_id")?)).inspect_err(|_| kimlik_unut(id))
+        }
 
         "altyazi/indir" => {
             let langs: Vec<String> = arg(g, "langs")?;
             let per: usize = arg::<usize>(g, "per_lang")?.min(5);
             ok(subs::fetch(&arg(g, "target")?, &langs[..langs.len().min(6)], per, &arg(g, "hint")?))
+        }
+        // Videonun içindeki altyazının zamanlarına oturan altyazılar (ses dinlenmez).
+        // `null`: videoda altyazı yok ya da uyan Türkçe bulunamadı, eski yola kalır.
+        "altyazi/oturan" => {
+            let langs: Vec<String> = arg(g, "langs")?;
+            let per: usize = arg::<usize>(g, "per_lang")?.min(5);
+            let (target, hint): (Target, subs::VideoHint) = (arg(g, "target")?, arg(g, "hint")?);
+            let c = kardes::cizelge(&depo_adresi(g)?, &target, hint.filename.as_deref().unwrap_or(""));
+            ok(Ok(c.and_then(|c| subs::oturan(&c, &target, &langs[..langs.len().min(6)], per, &hint))))
+        }
+        // Gönderilen altyazılar videonun içindeki zamanlara uyuyor mu; kaymışsa düzeltilmişi
+        "altyazi/oturt" => {
+            let metinler: Vec<String> = arg(g, "altyazilar")?;
+            let url = depo_adresi(g)?;
+            let d = icizler::dosya(&url);
+            let kardesin = kardes::bilinen(&url);
+            let c = d.as_ref().and_then(|d| d.cizelge.as_ref()).or(kardesin.as_deref());
+            let sonuc: Vec<Value> = c.map(|c| metinler.iter().take(12).map(|m| match icizler::oturt(c, m) {
+                icizler::Oturma::Dogru(_) => json!({ "durum": "dogru" }),
+                icizler::Oturma::Duzeldi { srt, .. } => json!({ "durum": "duzeldi", "srt": srt }),
+                icizler::Oturma::Uymuyor => json!({ "durum": "uymuyor" }),
+            }).collect()).unwrap_or_default();
+            Ok(json!({ "var": c.is_some(), "turkce": d.as_ref().is_some_and(|d| d.turkce), "sonuc": sonuc }))
         }
         "atla/anime" => ok(Ok(skip::anime(&arg::<String>(g, "kitsu")?, arg(g, "episode")?))),
         "spor/takim" => ok(spor::fetch_idx(arg(g, "idx")?)),

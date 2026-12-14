@@ -1718,7 +1718,7 @@ function altyazilariAl() {
     iz.video = fh ? 'h:' + fh.hash : 'f:' + ad.slice(0, 200);
     // altyazılar inerken sunucu sesi dinlemeye başlasın
     istek('POST', '/api/altyazi/esitle2', { url: s.url, video: iz.video, baslangic: o.baslangic || 0, diller: ['tur', 'eng'], altyazilar: [] }, 30000).catch(function () {});
-    return cekirdek('altyazi/indir', { target: o.hedef, langs: ['tur', 'eng'], per_lang: 2, hint: { hash: fh ? fh.hash : null, size: fh ? fh.boyut : null, filename: dosyaAdi } }, 70000);
+    return cekirdek('altyazi/indir', { url: s.url, target: o.hedef, langs: ['tur', 'eng'], per_lang: 2, hint: { hash: fh ? fh.hash : null, size: fh ? fh.boyut : null, filename: dosyaAdi } }, 70000);
   }).then(function (l) {
     if (!gecerli() || !l) return;
     var sayac = {};

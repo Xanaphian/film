@@ -2,4 +2,5 @@
 # Gizli bilgiler: API anahtarı asla repoya girmez
 .env
 config.toml
+!/.cargo/config.toml
 *.local.toml

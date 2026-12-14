@@ -282,12 +282,49 @@ fn hizalama_referansi(all: &[Sub], hint: &VideoHint, indir: &dyn Fn(&Sub) -> Opt
     aday.into_iter().take(2).find_map(|s| indir(s))
 }
 
+/// Videonun içindeki altyazının zamanlarına (`c`) oturan altyazılar: her dilden en çok
+/// `per_lang`, en iyisi önce. Uymayanlar (başka bölüm, yapım, kesim) verilmez. Hiç altyazı
+/// ya da var olan Türkçelerden hiçbiri oturmadıysa `None`: karar sese kalır.
+#[cfg(feature = "sunucu")]
+pub fn oturan(c: &crate::icizler::Cizelge, target: &Target, langs: &[String], per_lang: usize, hint: &VideoHint) -> Option<Vec<(String, String)>> {
+    use crate::icizler::Oturma;
+    let dil = |ad: &str| ad.rsplit('.').nth(2).unwrap_or("").to_string();
+    let ham = fetch(target, langs, 5, &VideoHint { hash: None, ..hint.clone() }).ok()?;
+    let turkce_vardi = ham.iter().any(|x| dil(&x.0) == "tur");
+    let uyan: Vec<_> = std::thread::scope(|s| {
+        let isler: Vec<_> = ham
+            .into_iter()
+            .map(|(ad, metin)| {
+                s.spawn(move || match crate::icizler::oturt(c, &metin) {
+                    Oturma::Duzeldi { srt, uyum, .. } => Some((ad, srt, uyum)),
+                    Oturma::Dogru(uyum) => Some((ad, metin, uyum)),
+                    Oturma::Uymuyor => None,
+                })
+            })
+            .collect();
+        isler.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
+    let mut sonuc = Vec::new();
+    for l in langs.iter().map(|l| l.trim().to_lowercase()) {
+        let mut bu: Vec<_> = uyan.iter().filter(|x| dil(&x.0) == l).collect();
+        // başı eksik ya da en iyiden belirgin kötü oturanlar sona
+        let en = bu.iter().map(|x| x.2.tutan).fold(0.0, f64::max);
+        let eksik = bu.iter().map(|x| x.2.bas_eksik).min().unwrap_or(0);
+        bu.sort_by_key(|x| (x.2.tutan < en - 0.2, x.2.bas_eksik > eksik + 5));
+        sonuc.extend(bu.into_iter().take(per_lang).map(|x| (x.0.clone(), x.1.clone())));
+    }
+    (!sonuc.is_empty() && sonuc.iter().any(|x| dil(&x.0) == "tur") == turkce_vardi).then_some(sonuc)
+}
+
 #[cfg(feature = "sunucu")]
 fn hizala_metin(referans: &str, srt: &str) -> Option<String> {
-    let t = std::time::Instant::now();
-    let s = crate::hizala::hizala(referans, srt)?;
-    eprintln!("altyazı hizalandı: oran {:.4}, örtüşme {:.0}% → {:.0}% ({} ms)", s.oran, s.once * 100.0, s.sonra * 100.0, t.elapsed().as_millis());
-    Some(s.srt)
+    match crate::icizler::oturt(&crate::icizler::srt_cizelgesi(referans), srt) {
+        crate::icizler::Oturma::Duzeldi { srt, en_cok, .. } => {
+            eprintln!("altyazı oturtuldu: en çok {en_cok:.2} sn");
+            Some(srt)
+        }
+        _ => None, // zaten doğru ya da referansla ilgisiz: ham hâli verilir
+    }
 }
 #[cfg(not(feature = "sunucu"))]
 fn hizala_metin(_referans: &str, _srt: &str) -> Option<String> {
@@ -680,5 +717,21 @@ mod tests {
     fn keeps_good_utf8() {
         let s = "Güzel bir gün geçirdik, yarın görüşürüz. Ä";
         assert_eq!(fix_encoding(s.as_bytes(), "tur"), s);
+    }
+
+    /// Sunucu çekirdeğinin verdiği altyazılar (ağ gerekir): sıfırlanmış satır olmamalı.
+    /// cargo test --no-default-features --features sunucu bozulmadan_gelir -- --ignored --nocapture
+    #[cfg(feature = "sunucu")]
+    #[test]
+    #[ignore]
+    fn bozulmadan_gelir() {
+        let t = Target { title: "Dune: Part Two".into(), imdb: Some("tt15239678".into()), ..Default::default() };
+        let h = VideoHint { filename: Some("Dune Part Two (2024) (BDRip 1080p HEVC HDR10 EAC3 Atmos) [OEP][F8D29A16].mkv".into()), ..Default::default() };
+        for (ad, m) in fetch(&t, &["tur".into(), "eng".into()], 5, &h).unwrap() {
+            let c = parse_srt(&m);
+            let sifir = c.iter().filter(|c| c.start == 0.0).count();
+            println!("{ad} {} satır, {:.1}–{:.1}, sıfır {sifir}", c.len(), c[0].start, c[c.len() - 1].start);
+            assert!(sifir < 3);
+        }
     }
 }

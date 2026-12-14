@@ -790,6 +790,7 @@ _sonuc_onbellek: dict[tuple[str, str, int], dict] = {}
 _sonuc_kilit = threading.Lock()
 # (video, altyazı + metin özeti) → o metne en son verilen harita
 _verilen: dict[tuple[str, str], dict] = {}
+_icindeki: dict[tuple[str, str], dict] = {}  # (adres, metin özeti) → videonun kendi altyazısına göre sonuç
 OYNAMA = 0.25  # iki sonuç arasındaki fark bundan azsa eskisi kalır (ekrandaki altyazı oynayıp durmasın)
 
 TABLOLAR = """
@@ -964,7 +965,7 @@ def birlestir(harita_: dict, oran1: float, gecikme1: float) -> dict:
 
 
 def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str, str], tuple[float, float]],
-                kayma_sil: Callable[[str, str], None]) -> APIRouter:
+                kayma_sil: Callable[[str, str], None], cekirdek: Callable[[str, dict], dict] | None = None) -> APIRouter:
     """duzeltme(video, sub): kalıcı harita yokken indirilen metne uygulanmış
     (oran, gecikme) (eski eşitleme ya da elle kayma). kayma_sil(video, sub):
     kalıcı harita yazılınca eski elle kaymaları siler (onlar eski, hatalı
@@ -991,6 +992,27 @@ def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str
                       (video, sub, json.dumps(h), int(s["uymuyor"]), s["z"], int(time.time())))
         kayma_sil(video, sub)
 
+    def icindeki(url: str, srt: str | None) -> dict | None:
+        """Videonun içinde altyazı varsa zamanları dosyanın dizininden okunur (<1 sn, ses
+        dinlenmez): {"var", "turkce", "durum", "srt"}. None: öğrenilemedi."""
+        if cekirdek is None:
+            return None
+        k = (url, hashlib.sha1((srt or "").encode("utf-8", "replace")).hexdigest())
+        with _sonuc_kilit:
+            if k in _icindeki:
+                return _icindeki[k]
+        try:
+            c = cekirdek("altyazi/oturt", {"url": url, "altyazilar": [] if srt is None else [srt]})
+            s = {"var": bool(c["var"]), "turkce": bool(c["turkce"]), **(c["sonuc"][0] if c.get("sonuc") else {})}
+        except Exception as e:  # çekirdek kapalı ya da eski: ses yolu sürer
+            log.warning("videonun altyazısı okunamadı: %s", str(e)[:150])
+            return None
+        with _sonuc_kilit:
+            if len(_icindeki) > 300:
+                _icindeki.clear()
+            _icindeki[k] = s
+        return s
+
     @r.post("/api/altyazi/esitle2")
     def esitle2(body: Esitle2In, acc: int = Depends(current_account)):
         """Seçilen altyazıları videonun sesine oturtur. Ses arka planda baştan sona
@@ -1001,11 +1023,22 @@ def make_router(current_account: Callable[..., int], db, duzeltme: Callable[[str
         Altyazılar henüz indirilmemişken boş listeyle çağrılırsa yalnız dinleme başlar."""
         video = denetle(body.url, body.video)
         d = dinleme(video)
+        # Önce videonun kendi altyazısının zamanları. Hepsi onunla yerine oturduysa ses hiç
+        # dinlenmez (içindeki Türkçe altyazı isteniyorsa o dinlerken çıkarılır).
+        ic = {a.sub: icindeki(body.url, a.srt) for a in body.altyazilar}
+        ilk = next(iter(ic.values()), None) if ic else icindeki(body.url, None)
+        oturan = {k for k, x in ic.items() if x and x.get("durum") in ("dogru", "duzeldi")}
+        if ilk and ilk["var"] and len(oturan) == len(ic) and not (body.gomulu and ilk["turkce"]):
+            return {"durum": "tamam", "kapsam": 1.0, "hazir": True, "sonuclar": [
+                {"sub": k, "srt": x.get("srt"), "uymuyor": False, "uyum": 1.0, "kesin": True} for k, x in ic.items()]}
         d.baslat(body.url, body.baslangic, tuple(x[:3].lower() for x in body.diller), _ayni_anda)
         if body.konum is not None:
             d.oncelik(body.url, body.konum)
         sonuclar = []
         for a in body.altyazilar:
+            if a.sub in oturan:
+                sonuclar.append({"sub": a.sub, "srt": ic[a.sub].get("srt"), "uymuyor": False, "uyum": 1.0, "kesin": True})
+                continue
             kalici = harita(db, video, a.sub)
             if kalici is not None:
                 # indirilirken zaten uygulandı; metin harita yazılmadan önce indirildiyse

@@ -2,7 +2,7 @@
 //! gelmediğini tahmin eder. OpenSubtitles her altyazı için yayın adını, grubunu,
 //! kaynağını (BluRay, WEB, CAM…) ve fps'ini verir; videonun dosya adıyla
 //! karşılaştırılır. Aynı kopyanın altyazısı zaten tam oturur; diğerleri
-//! sunucuda bu altyazıya göre hizalanır (hizala.rs).
+//! sunucuda bu altyazıya göre hizalanır (icizler.rs).
 
 /// Kaynak ailesi: aynı ailedeki kopyalar genellikle aynı kesimdir.
 pub fn kaynak(s: &str) -> Option<&'static str> {

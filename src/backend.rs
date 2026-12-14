@@ -31,7 +31,7 @@ static SESSION: Lazy<RwLock<Session>> = Lazy::new(|| RwLock::new(load_session())
 static BASE: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(DEFAULT_BACKEND.to_string()));
 
 fn session_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("app", "torbank", "torbank").map(|d| d.data_dir().join("session.json"))
+    crate::config::klasorler().map(|d| d.data_dir().join("session.json"))
 }
 
 fn load_session() -> Session {

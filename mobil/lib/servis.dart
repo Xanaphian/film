@@ -270,6 +270,8 @@ Future<(List<(String, String)>, String)> altyazilar(Hedef h, String url, String 
     final v = await _api.cekirdek(
         'altyazi/indir',
         {
+          // sunucu altyazıyı videonun içindeki zamanlara oturtup verir (yapabiliyorsa)
+          'url': url,
           'target': h.json,
           // yalnız Türkçe gösterilir; İngilizcesi çeviri ve zamanlama için iner
           'langs': const ['tur', 'eng'],

@@ -124,6 +124,10 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
     let try_mpv = |bin: &str| -> std::io::Result<(Child, String)> {
         let ipc = ipc_path();
         let mut c = Command::new(bin);
+        // içindeki oynatıcı herkeste aynı davransın: bilgisayardaki mpv ayarları karışmaz
+        if crate::oynatici::bizim(bin) {
+            c.arg("--config=no");
+        }
         c.arg(req.url)
             .arg(format!("--force-media-title={}", req.title))
             .arg("--slang=tr,tur,tr-TR")
@@ -185,7 +189,13 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
         if bin.to_lowercase().contains("vlc") { try_vlc(bin) } else { try_mpv(bin) }
     };
 
-    let mut tried = vec![player.to_string()];
+    // Kullanıcı başka oynatıcı yazmadıysa uygulamanın içindeki; o da açılmazsa kurulu olanlar
+    let icindeki = crate::oynatici::hazir().map(|p| p.display().to_string());
+    let mut tried = vec![];
+    if player != "mpv" {
+        tried.push(player.to_string());
+    }
+    tried.extend(icindeki);
     tried.extend(candidates());
     for bin in tried {
         if let Ok((child, ipc)) = launch(&bin) {
@@ -196,7 +206,7 @@ pub fn play(player: &str, req: &PlayRequest) -> Result<Running, String> {
             });
         }
     }
-    Err("Oynatıcı bulunamadı. mpv kurun (winget install --id shinchiro.mpv -e) ya da Ayarlar'dan oynatıcı yolunu girin.".into())
+    Err("Oynatıcı açılamadı. Uygulamayı yeniden başlatmayı deneyin; düzelmezse virüs programı mpv.exe'yi engelliyor olabilir.".into())
 }
 
 #[cfg(windows)]
@@ -364,6 +374,9 @@ mod tests {
         let wid = std::env::var("TORBANK_TEST_WID").ok().and_then(|w| w.parse().ok());
         let req = PlayRequest { url: &video, title: "test", subs: &[], start: Some(8.0), wid, extra: vec![] };
         let mut run = play("mpv", &req).expect("mpv");
+        println!("oynatıcı: {}", run.player);
+        #[cfg(oynatici_icinde)]
+        assert!(crate::oynatici::bizim(&run.player));
         std::thread::sleep(std::time::Duration::from_secs(4));
         let v = query(run.ipc.as_deref().unwrap(), &["time-pos", "duration"]).expect("ipc");
         let _ = run.child.kill();

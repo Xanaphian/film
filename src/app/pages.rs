@@ -1089,6 +1089,10 @@ impl App {
         let warnings = d.warnings.clone();
         let (resmi, resmi_acik) = (d.resmi.clone(), d.resmi_acik);
         let best = self.en_iyi_kaynak(&sources);
+        // resmî YouTube yayını varsa o açılır, kopya hazırlanmaz
+        if !loading && !yt_loading && yt.is_empty() {
+            self.onceden_hazirla(&target, &sources, best.as_ref(), ui.ctx());
+        }
         let alts: Vec<Source> = sources::alternatives(&sources, best.as_ref(), only_cached, 4).into_iter().cloned().collect();
         let ep_label = match (target.season, target.episode, &target.kitsu) {
             (_, _, Some((_, e))) if !m.episodes.is_empty() => format!(" · {e}. bölüm"),
@@ -1173,6 +1177,11 @@ impl App {
                 resmi_liste(ui, &resmi, &m.preview, acts);
             }
             ui.add_space(8.0);
+        }
+
+        if let Some(s) = best.as_ref().filter(|_| crate::config::DENEME && yt.is_empty()) {
+            ui.label(RichText::new(format!("TEST · {}", crate::hazirlik::durum(&target, &s.hash))).font(t::f(12.5)).color(t::TEXT_DIM));
+            ui.add_space(4.0);
         }
 
         // En iyi sürüm kartı: boyut yok, sadece ne izleneceği
