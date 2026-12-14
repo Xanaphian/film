@@ -141,17 +141,27 @@ jobs:
           if [ -z "$KS_B64" ]; then
             echo "::warning title=imza::ANDROID_KEYSTORE_BASE64 secret'ı yok; APK hata ayıklama anahtarıyla imzalı, kurulu sürümün üstüne kurulamaz."
           else
-            echo "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/naphian.p12"
+            # Hangi secret yanlış yapıştırılmış: değerler yazılmadan söylenir
+            hata() { echo "::error title=imza::$1"; exit 1; }
+            [ -n "$KS_PASS" ] || hata "ANDROID_KEYSTORE_PASSWORD secret'ı yok ya da boş."
+            KS_PASS=$(printf %s "$KS_PASS" | tr -d '[:space:]'); export KS_PASS
+            printf %s "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/naphian.p12" 2>/dev/null \
+              || hata "ANDROID_KEYSTORE_BASE64 bozuk: keystore-base64.txt dosyasının tamamı yapıştırılmalı."
+            openssl asn1parse -inform DER -in "$RUNNER_TEMP/naphian.p12" -noout 2>/dev/null \
+              || hata "ANDROID_KEYSTORE_BASE64 bir anahtar dosyası değil (eksik ya da başka bir metin yapıştırılmış)."
+            openssl pkcs12 -in "$RUNNER_TEMP/naphian.p12" -passin env:KS_PASS -nokeys -out /dev/null 2>/dev/null \
+              || hata "ANDROID_KEYSTORE_PASSWORD yanlış: sifre.txt dosyasının içi yapıştırılmalı."
             APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
             for f in *.apk; do
-              "$APKSIGNER" sign --ks "$RUNNER_TEMP/naphian.p12" --ks-type PKCS12 --ks-pass env:KS_PASS --ks-key-alias naphian "$f"
+              "$APKSIGNER" sign --ks "$RUNNER_TEMP/naphian.p12" --ks-type PKCS12 --ks-pass env:KS_PASS --ks-key-alias naphian "$f" 2> imza-hata.txt \
+                || hata "apksigner: $(grep -iE 'exception|error|fail' imza-hata.txt | head -3 | tr '\n' ' ')"
               "$APKSIGNER" verify --print-certs "$f" > imza.txt
               if ! grep -qi "SHA-256 digest: $IMZA" imza.txt; then
                 echo "::error title=imza::$f beklenen anahtarla imzalanmadı; bu APK kurulu sürümün üstüne kurulamazdı."
                 exit 1
               fi
             done
-            rm -f "$RUNNER_TEMP/naphian.p12" *.idsig imza.txt
+            rm -f "$RUNNER_TEMP/naphian.p12" *.idsig imza.txt imza-hata.txt
           fi
           ls -la
 
