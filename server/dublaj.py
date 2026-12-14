@@ -1,9 +1,10 @@
 """Resmî Türkçe dublaj: hak sahiplerinin Türkçe YouTube kanallarındaki tam bölüm ve filmler.
 
   GET /api/dublaj/resmi?id=tt2580046&ad=...&ad_tr=...&dizi=1&yil=2015&sezon=1&bolum=3
-      → { "videolar": [{id, ad, kanal, sure, sezon, bolum, bu, uzun}], "toplam": n }
+      → { "videolar": [{id, ad, kanal, sure, sezon, bolum, bu, uzun, kart}], "toplam": n, "eslesti": bool }
         `uzun`: birkaç bölümün arka arkaya olduğu video (listenin sonunda)
-        `kart`: [sezon, bölüm], katalogdaki karşılığı (yalnız sırası doğrulanmış dizilerde)
+        `kart`: [sezon, bölüm], katalogdaki karşılığı; bulunamadıysa null (dublaj_esle.py)
+        `eslesti`: false ise karşılıklar arkada aranıyor, birkaç saniye sonra yeniden sorulur
   GET /api/dublaj/yapimlar?dizi=1 → { "yapimlar": [katalog önizlemesi + adet] }
 
 Yalnız dublaj_dizin.KANALLAR'daki resmî kanallara bakılır; kullanıcıların yüklediği
@@ -35,6 +36,7 @@ from typing import Callable
 
 from fastapi import APIRouter, Depends
 
+import dublaj_esle
 from dublaj_dizin import AFISSIZ, ASYA, KANALLAR, OZEL, SIRASI_AYNI, SIRASI_FARKLI, SURUMLU, YAPIMLAR, Yapim
 
 log = logging.getLogger("naphian.dublaj")
@@ -592,6 +594,10 @@ class Liste:
         self.klasor.mkdir(parents=True, exist_ok=True)
         self.filmler: dict[str, dict] = self._oku(self.film_dosya) or {}     # video → {id, yil, bakildi}
         self.eski = klasor / "resmi_dublaj.json"
+        self.kart_dosya = klasor / "resmi_kartlar.json"
+        self.kartlar: dict[str, dict] = self._oku(self.kart_dosya) or {}     # dizi → {"kart": {video: [sezon, bölüm] | null}, "yeniden": an | 0}
+        self.eslenen: set[str] = set()
+        self.kilit = threading.Lock()
         self.dizin = Dizin(())      # kurulması saniyeler sürer, arka planda yapılır
 
     @staticmethod
@@ -649,6 +655,44 @@ class Liste:
         if degisti:
             self.kur()
         return bool(degisti)
+
+    def kartla(self, kimlik: str, v: list[dict], sor: Callable[[str, str, dict], dict] | None) -> tuple[list[dict], bool]:
+        """Videolara katalogdaki bölümü ekler. Bilinmeyen video varsa eşleme arkada başlar: (videolar, bitti mi)"""
+        k = self.kartlar.get(kimlik) or {"kart": {}, "yeniden": 0}
+        bilinen = k["kart"]
+        kalan = [x for x in v if not x["uzun"] and not x.get("kart")]
+        yeni = any(x["id"] not in bilinen for x in kalan) or (k["yeniden"] and time.time() > k["yeniden"])
+        if sor and yeni and kimlik in _KIMLIK and re.fullmatch(r"tt\d+", kimlik):
+            with self.kilit:
+                basla = kimlik not in self.eslenen
+                self.eslenen.add(kimlik)
+            if basla:
+                threading.Thread(target=self._esle, args=(kimlik, v, sor), daemon=True, name="dublaj-esle").start()
+        return [{**x, "kart": x.get("kart") or (None if x["uzun"] else bilinen.get(x["id"]))} for x in v], kimlik not in self.eslenen
+
+    def _esle(self, kimlik: str, v: list[dict], sor: Callable[[str, str, dict], dict]) -> None:
+        eski = (self.kartlar.get(kimlik) or {}).get("kart", {})
+        kart = {x["id"]: eski.get(x["id"]) for x in v if not x["uzun"] and not x.get("kart")}
+        yeniden = 0.0
+        try:
+            dolu = {tuple(x["kart"]) for x in v if x.get("kart")} | {tuple(b) for b in kart.values() if b}
+            bolumler = [e for e in dublaj_esle.katalog(kimlik, _cinemeta, sade) if (e["s"], e["b"]) not in dolu]
+            # yalnız "5. bölüm" yazan videonun neresi olduğu addan anlaşılmaz
+            bos = [x for x in v if x["id"] in kart and not kart[x["id"]] and not dublaj_esle.SIRADAN.match(sade(x["ad"]))]
+            b = dublaj_esle.adla(bos, bolumler, sade)
+            kart.update(b)
+            bos = [x for x in bos if x["id"] not in b]
+            bolumler = [e for e in bolumler if (e["s"], e["b"]) not in b.values()]
+            if bos and bolumler:
+                kart.update(dublaj_esle.ai_ile(_KIMLIK[kimlik].ad, bos, bolumler, sor))
+            log.info("dublaj eşleme %s: %d video, %d bölüm bulundu", kimlik, len(kart), sum(bool(x) for x in kart.values()))
+        except Exception as h:  # ağ, bütçe, yanıt biçimi: bulunanlar kalır, sonra yeniden denenir
+            log.warning("dublaj eşleme %s: %s", kimlik, type(h).__name__)
+            yeniden = time.time() + 6 * 3600
+        with self.kilit:
+            self.kartlar[kimlik] = {"kart": kart, "yeniden": yeniden}
+            self._yaz(self.kart_dosya, self.kartlar)
+            self.eslenen.discard(kimlik)
 
     def film_coz(self, sor: Callable[[str], dict] = _cinemeta, ara_ver: float = 0.5, en_cok: int = 300) -> None:
         """Yeni filmlerin katalog kimliği; bulunamayanlara ayda bir yeniden bakılır."""
@@ -757,7 +801,7 @@ def katalog_ekle(yol: str, govde: dict, sonuc) -> None:
     sonuc[:] = bas + [p for p in sonuc if not isinstance(p, dict) or p.get("id") not in kimlikler]
 
 
-def make_router(current_account: Callable[..., int], klasor: Path, arka_planda: bool = True) -> APIRouter:
+def make_router(current_account: Callable[..., int], klasor: Path, sor: Callable[[str, str, dict], dict] | None = None, arka_planda: bool = True) -> APIRouter:
     global _liste
     r = APIRouter()
     _liste = liste = Liste(klasor)
@@ -779,8 +823,13 @@ def make_router(current_account: Callable[..., int], klasor: Path, arka_planda: 
     def resmi(ad: str = "", ad_tr: str = "", id: str = "", dizi: bool = True, yil: int = 0, sezon: int | None = None, bolum: int | None = None,
               acc: int = Depends(current_account)):
         v = liste.dizin.bul(id[:20], ad[:200], ad_tr[:200], dizi, yil)
-        v = [{**x, "bu": bolum is not None and x.get("kart") == [sezon, bolum]} for x in v]
-        return {"videolar": v[:1200], "toplam": len(v)}
+        tamam = True
+        if dizi:
+            v, tamam = liste.kartla(id, v, sor)
+            # oynatıcıdaki "Sonraki bölüm" listenin sırasını izler
+            v.sort(key=lambda x: (0, *x["kart"]) if x.get("kart") else (1,))
+        v = [{**x, "bu": bolum is not None and x.get("kart") is not None and list(x["kart"]) == [sezon, bolum]} for x in v]
+        return {"videolar": v[:1200], "toplam": len(v), "eslesti": tamam}
 
     @r.get("/api/dublaj/yapimlar")
     def yapimlar(dizi: bool = True, acc: int = Depends(current_account)):

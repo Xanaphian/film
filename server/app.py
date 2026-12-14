@@ -1188,7 +1188,18 @@ import spor_yayin  # noqa: E402
 app.include_router(youtube_router(current_account))
 app.include_router(aktar.make_router(current_account))
 app.include_router(hafif.make_router(current_account))
-app.include_router(dublaj.make_router(current_account, DATA_DIR))
+
+
+def _dublaj_sor(sistem: str, metin: str, sema: dict) -> dict:
+    """Türkçe bölüm adlarını katalogla eşlerken: dizi başına bir kez sorulur, sonucu saklanır."""
+    with db() as c:
+        sp = c.execute("SELECT usd FROM spend WHERE month=?", (month(),)).fetchone()
+    if sp and sp["usd"] >= MONTHLY_BUDGET_USD:
+        raise HTTPException(429, "Bu ayın yapay zekâ bütçesi doldu")
+    return ask_json(MODEL_SMART, sistem, metin, sema, max_tokens=16000)
+
+
+app.include_router(dublaj.make_router(current_account, DATA_DIR, _dublaj_sor))
 app.include_router(indir.make_router(current_account))
 app.include_router(spor_yayin.make_router(current_account))
 app.include_router(esitle.make_router(current_account, db, lambda v, s: _duzeltme(v, s), lambda v, s: _kayma_sil(v, s),

@@ -481,7 +481,7 @@ pub struct ResmiVideo {
     pub bolum: Option<u32>,
     /// birkaç bölüm arka arkaya
     pub uzun: bool,
-    /// Katalogdaki karşılığı (sezon, bölüm); yalnız kanalın sırası doğrulanmış dizilerde
+    /// Katalogdaki karşılığı (sezon, bölüm); bulunamadıysa yok
     pub kart: Option<(u32, u32)>,
 }
 
@@ -495,8 +495,8 @@ impl ResmiVideo {
     }
 }
 
-/// Yapımın resmî kanallardaki Türkçe bölümleri.
-pub fn resmi_dublaj(id: &str, ad: &str, ad_tr: &str, dizi: bool, yil: u32) -> Result<Vec<ResmiVideo>> {
+/// Yapımın resmî kanallardaki Türkçe bölümleri; false: sunucu katalogdaki karşılıklarını hâlâ arıyor.
+pub fn resmi_dublaj(id: &str, ad: &str, ad_tr: &str, dizi: bool, yil: u32) -> Result<(Vec<ResmiVideo>, bool)> {
     let v: Value = send(
         CLIENT
             .get(url(&format!(
@@ -508,7 +508,8 @@ pub fn resmi_dublaj(id: &str, ad: &str, ad_tr: &str, dizi: bool, yil: u32) -> Re
             )))
             .timeout(Duration::from_secs(20)),
     )?;
-    serde_json::from_value(v.get("videolar").cloned().unwrap_or_default()).map_err(|e| e.to_string())
+    let l = serde_json::from_value(v.get("videolar").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
+    Ok((l, v.get("eslesti").and_then(Value::as_bool).unwrap_or(true)))
 }
 
 /// YouTube videosunun oynatma bilgisi: sunucudan akan görüntü ve (varsa) ayrı ses.

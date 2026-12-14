@@ -36,6 +36,9 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
   /// Resmî YouTube kanallarındaki Türkçe dublajlı bölümler
   List<ResmiVideo> _resmi = [];
 
+  /// Bölüm listesi dublaj kipinde mi (dublajı olmayanda "Dublaj yok" yazar), karşılıklar bulundu mu
+  bool _resmiAcik = false, _eslesti = true;
+
   @override
   void initState() {
     super.initState();
@@ -92,12 +95,35 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     final ad = e != null && e.orijinalDil == 'en' ? e.orijinalAd ?? d.onizleme.ad : d.onizleme.ad;
     final yil = int.tryParse(RegExp(r'^\d{4}').stringMatch(d.onizleme.yil ?? '') ?? '') ?? 0;
     try {
-      final l = await resmiDublaj(d.onizleme.id, ad, e?.adTr ?? '', dizi: d.bolumler.isNotEmpty, yil: yil);
-      if (mounted) setState(() => _resmi = l);
+      // ilk açılışta sunucu bölümleri arkada eşler, yarım dakikayı bulabilir
+      for (var n = 0; n < 20; n++) {
+        final (l, tamam) = await resmiDublaj(d.onizleme.id, ad, e?.adTr ?? '', dizi: d.bolumler.isNotEmpty, yil: yil);
+        if (!mounted) return;
+        if (n == 0 || tamam) {
+          setState(() {
+            _resmi = l;
+            _eslesti = tamam;
+          });
+        }
+        if (tamam) return;
+        await Future<void>.delayed(const Duration(seconds: 4));
+        if (!mounted) return;
+      }
     } catch (_) {}
+    if (mounted) setState(() => _eslesti = true);
   }
 
   void _resmiOynat(ResmiVideo v) => youtubeOynat(context, v.id, '${_p.ad} · ${v.etiket}');
+
+  void _resmiTikla() {
+    final sezonlar = _resmi.map((v) => v.kart?.$1).whereType<int>().toSet();
+    if (_resmi.length < 2 || (_d?.bolumler.isEmpty ?? true) || (_eslesti && sezonlar.isEmpty)) return _resmiAc();
+    setState(() {
+      _resmiAcik = !_resmiAcik;
+      // açık sezonda hiç dublaj yoksa dublajlı ilk sezona geçilir
+      if (_resmiAcik && sezonlar.isNotEmpty && !sezonlar.contains(_sezon)) _sezon = sezonlar.reduce((a, b) => a < b ? a : b);
+    });
+  }
 
   void _resmiAc() {
     if (_resmi.length == 1) return _resmiOynat(_resmi.first);
@@ -171,7 +197,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
         avatar: const Icon(Icons.smart_display, size: 18, color: R.metin),
         label: Text(_resmi.length == 1 ? 'Türkçe izle · YouTube' : 'Türkçe bölümler (${_resmi.length}) · YouTube',
             style: const TextStyle(color: R.metin)),
-        onPressed: _resmiAc,
+        onPressed: _resmiTikla,
       );
 
   /// Seçilmediyse bu yapımın son izlendiği ses
@@ -459,10 +485,13 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 22, 16, 8),
           child: Row(children: [
-            const Text('Bölümler', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            Text(_resmiAcik ? 'Türkçe bölümler' : 'Bölümler', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             const Spacer(),
-            Text('${liste.length} bölüm', style: const TextStyle(color: R.soluk, fontSize: 13)),
-            if (liste.isNotEmpty)
+            if (_resmiAcik)
+              TextButton(onPressed: _resmiAc, child: Text(_eslesti ? 'Tüm videolar (${_resmi.length})' : 'Eşleştiriliyor…'))
+            else
+              Text('${liste.length} bölüm', style: const TextStyle(color: R.soluk, fontSize: 13)),
+            if (liste.isNotEmpty && !_resmiAcik)
               TextButton.icon(
                 onPressed: () => _indir([
                   for (final b in liste)
@@ -498,15 +527,53 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                 maxCrossAxisExtent: 560, mainAxisExtent: MediaQuery.sizeOf(context).width >= 1100 ? 148 : 140),
             itemCount: liste.length,
-            itemBuilder: (_, i) => _bolumSatiri(liste[i]),
+            itemBuilder: (_, i) => _resmiAcik ? _resmiSatiri(liste[i]) : _bolumSatiri(liste[i]),
           ),
         )
       else
         SliverList.builder(
           itemCount: liste.length,
-          itemBuilder: (_, i) => _bolumSatiri(liste[i]),
+          itemBuilder: (_, i) => _resmiAcik ? _resmiSatiri(liste[i]) : _bolumSatiri(liste[i]),
         ),
     ];
+  }
+
+  /// Dublaj kipindeki bölüm: Türkçesi varsa oynar, yoksa soluk durur
+  Widget _resmiSatiri(Bolum b) {
+    final v = _resmi.where((v) => v.kart == (b.sezon, b.no)).firstOrNull;
+    final en = genis(context) ? 190.0 : 140.0;
+    return InkWell(
+      onTap: v == null ? null : () => _resmiOynat(v),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: SizedBox(
+              width: en,
+              height: en * 9 / 16,
+              child: Stack(fit: StackFit.expand, children: [
+                Opacity(opacity: v == null ? 0.28 : 1, child: Resim(b.kucukResim ?? _p.arkaplan)),
+                if (v != null)
+                  const Center(child: Icon(Icons.play_circle_outline, size: 34, color: Colors.white70))
+                else if (_eslesti)
+                  const Center(child: Text('Dublaj yok', style: TextStyle(fontWeight: FontWeight.w600))),
+              ]),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${b.no}. ${v == null || v.ad == '${v.bolum}. bölüm' ? b.baslik : v.ad}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w600, color: v == null ? R.silik : R.metin)),
+              if (v != null) Text('${v.kanal} · YouTube', maxLines: 1, style: const TextStyle(color: R.soluk, fontSize: 12)),
+            ]),
+          ),
+        ]),
+      ),
+    );
   }
 
   Widget _bolumSatiri(Bolum b) {

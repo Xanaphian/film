@@ -1037,6 +1037,8 @@ impl App {
             if !m.episodes.is_empty() {
                 ui.add_space(8.0);
                 self.episodes(ui, m, acts);
+            } else if let Some(l) = self.detail.as_ref().filter(|d| d.resmi_acik && d.resmi.len() > 1).map(|d| d.resmi.clone()) {
+                self.resmi_izgara(ui, "Türkçe videolar", &l, &m.preview.name, acts);
             }
             let cast = extras.as_ref().map(|x| x.cast.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| m.cast.clone());
             if !cast.is_empty() {
@@ -1167,15 +1169,9 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("Türkiye'de: {}", l.join(", "))).font(t::f(12.5)).color(t::TEXT_DIM)).on_hover_text("Kaynak: JustWatch");
             }
-            if resmi_acik && resmi.len() > 1 {
-                resmi_liste(ui, &resmi, &m.preview, acts);
-            }
             ui.add_space(8.0);
         } else if !resmi.is_empty() {
             ui.horizontal(|ui| resmi_dugme(ui, &resmi, resmi_acik, &m.preview.name, acts));
-            if resmi_acik && resmi.len() > 1 {
-                resmi_liste(ui, &resmi, &m.preview, acts);
-            }
             ui.add_space(8.0);
         }
 
@@ -1280,12 +1276,23 @@ impl App {
         let from = d.ep_from;
         let current = d.target.clone();
         let resmi = d.resmi.clone();
+        // "Türkçe bölümler" açıkken aynı ızgara: dublajı olan oynar, olmayanda "Dublaj yok" yazar
+        let dublajli = d.resmi_acik && resmi.len() > 1;
+        let eslesti = d.resmi_eslesti;
+        if dublajli && eslesti && resmi.iter().all(|v| v.kart.is_none()) {
+            self.resmi_izgara(ui, "Türkçe bölümler", &resmi, &m.preview.name, acts);
+            return;
+        }
         let seasons: BTreeSet<u32> = m.episodes.iter().map(|e| e.season).collect();
         let all: Vec<_> = m.episodes.iter().filter(|e| e.season == season).cloned().collect();
         ui.horizontal_wrapped(|ui| {
             ui.add_space(PAD);
-            ui.label(RichText::new("Bölümler").font(t::fs(20.0)));
+            ui.label(RichText::new(if dublajli { "Türkçe bölümler" } else { "Bölümler" }).font(t::fs(20.0)));
             ui.add_space(12.0);
+            if dublajli && !eslesti {
+                ui.spinner();
+                ui.label(RichText::new("Dublajlı bölümler eşleştiriliyor…").font(t::f(13.0)).color(t::TEXT_DIM));
+            }
             if seasons.len() > 1 {
                 for s in &seasons {
                     let label = if *s == 0 { "Özel".to_string() } else { format!("{s}. Sezon") };
@@ -1326,10 +1333,38 @@ impl App {
                 ui.spacing_mut().item_spacing.x = GAP;
                 ui.add_space(PAD);
                 for e in row {
+                    let turkce = resmi.iter().find(|v| v.kart == Some((e.season, e.episode)));
                     ui.allocate_ui_with_layout(Vec2::new(cw, cw * 9.0 / 16.0 + 64.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(cw);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let ih = cw * 9.0 / 16.0;
+                        if dublajli {
+                            let (rect, r) = ui.allocate_exact_size(Vec2::new(cw, ih), if turkce.is_some() { Sense::click() } else { Sense::hover() });
+                            if ui.is_rect_visible(rect) {
+                                ui.painter().rect_filled(rect, CornerRadius::same(10), t::SURFACE_2);
+                                if let Some(tx) = e.thumbnail.as_deref().and_then(|u| self.texture(u, (640, 360), &ctx)) {
+                                    let ton = if turkce.is_some() { Color32::WHITE } else { Color32::from_gray(70) };
+                                    t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 10, ton);
+                                }
+                                if turkce.is_some() && r.hovered() {
+                                    hover_ring(ui, rect, 10, false);
+                                    play_icon(ui, rect.center(), 22.0);
+                                } else if turkce.is_none() && eslesti {
+                                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Dublaj yok", t::fs(16.0), t::TEXT);
+                                }
+                            }
+                            ui.add_space(6.0);
+                            let ad = turkce.map(|v| v.ad.as_str()).filter(|a| *a != format!("{}. bölüm", e.episode)).unwrap_or(&e.title);
+                            let renk = if turkce.is_some() { t::TEXT } else { t::TEXT_FAINT };
+                            ui.add(egui::Label::new(RichText::new(format!("{}. {ad}", e.episode)).font(t::fs(13.5)).color(renk)).truncate());
+                            if let Some(v) = turkce {
+                                ui.label(RichText::new(format!("{} · YouTube", v.kanal)).font(t::f(12.0)).color(t::TEXT_FAINT));
+                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Tıkla: Türkçe izle").clicked() {
+                                    acts.push(Action::WatchResmi(v.id.clone(), format!("{} · S{} B{} · {}", m.preview.name, e.season, e.episode, v.ad)));
+                                }
+                            }
+                            return;
+                        }
                         let (rect, r) = ui.allocate_exact_size(Vec2::new(cw, ih), Sense::click());
                         // görsel sadece ekrana gelince indirilir
                         if ui.is_rect_visible(rect) {
@@ -1368,7 +1403,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(RichText::new(format!("{}. {}", e.episode, e.title)).font(t::fs(13.5))).truncate());
                         // resmî kanaldaki Türkçe dublajı
-                        if let Some(v) = resmi.iter().find(|v| v.kart == Some((e.season, e.episode))) {
+                        if let Some(v) = turkce {
                             let ad = if v.ad == format!("{}. bölüm", e.episode) { "▶ Türkçe izle".to_string() } else { format!("▶ Türkçe: {}", v.ad) };
                             let r = ui.add(egui::Label::new(RichText::new(ad).font(t::fm(12.5)).color(t::TEXT).underline()).truncate().sense(Sense::click()));
                             if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} · YouTube", v.kanal)).clicked() {
@@ -1395,6 +1430,64 @@ impl App {
                 }
             });
             ui.add_space(10.0);
+        }
+        if dublajli && eslesti {
+            let kalan: Vec<_> = resmi.into_iter().filter(|v| v.kart.is_none()).collect();
+            if !kalan.is_empty() {
+                self.resmi_izgara(ui, "Öteki Türkçe videolar", &kalan, &m.preview.name, acts);
+            }
+        }
+    }
+
+    /// Katalogda karşılığı bulunmayan Türkçe videolar, kendi küçük resimleriyle.
+    fn resmi_izgara(&mut self, ui: &mut Ui, baslik: &str, l: &[crate::backend::ResmiVideo], yapim: &str, acts: &mut Vec<Action>) {
+        const PARCA: usize = 24;
+        let ctx = ui.ctx().clone();
+        let kimlik = egui::Id::unique(("resmi_izgara", yapim));
+        let kac = ui.data(|d| d.get_temp::<usize>(kimlik)).unwrap_or(PARCA);
+        ui.add_space(8.0);
+        section_title(ui, baslik);
+        ui.add_space(8.0);
+        let avail = ui.available_width() - PAD * 2.0;
+        let n = ((avail + GAP) / (280.0 + GAP)).floor().max(1.0);
+        let cw = (avail - GAP * (n - 1.0)) / n;
+        for row in l[..kac.min(l.len())].chunks(n as usize) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.add_space(PAD);
+                for v in row {
+                    ui.allocate_ui_with_layout(Vec2::new(cw, cw * 9.0 / 16.0 + 44.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(cw);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(cw, cw * 9.0 / 16.0), Sense::click());
+                        if ui.is_rect_visible(rect) {
+                            ui.painter().rect_filled(rect, CornerRadius::same(10), t::SURFACE_2);
+                            if let Some(tx) = self.texture(&format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", v.id), (640, 360), &ctx) {
+                                t::paint_cover(ui, rect, tx.id(), tx.resolution_vec2(), 10, Color32::WHITE);
+                            }
+                            if r.hovered() {
+                                hover_ring(ui, rect, 10, false);
+                                play_icon(ui, rect.center(), 22.0);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(RichText::new(v.etiket()).font(t::fs(13.5))).truncate());
+                        ui.label(RichText::new(format!("{} · YouTube", v.kanal)).font(t::f(12.0)).color(t::TEXT_FAINT));
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            acts.push(Action::WatchResmi(v.id.clone(), format!("{yapim} · {}", v.etiket())));
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.0);
+        }
+        if l.len() > kac {
+            ui.horizontal(|ui| {
+                ui.add_space(PAD);
+                if t::pill_small(ui, &format!("Daha fazla göster ({})", l.len() - kac), false).clicked() {
+                    ui.data_mut(|d| d.insert_temp(kimlik, kac + PARCA));
+                }
+            });
         }
     }
 
@@ -1796,75 +1889,4 @@ fn resmi_dugme(ui: &mut Ui, resmi: &[crate::backend::ResmiVideo], acik: bool, ad
             }
         }
     }
-}
-
-/// Türkçe bölümler: sezon düğmeleri, adla arama ve liste.
-fn resmi_liste(ui: &mut Ui, resmi: &[crate::backend::ResmiVideo], p: &Preview, acts: &mut Vec<Action>) {
-    // seçili bölme: sezon, UZUN ya da hepsi (None)
-    const UZUN: u32 = u32::MAX;
-    let kimlik = egui::Id::unique("resmi_suz").with(&p.id);
-    let (mut sec, mut aranan): (Option<u32>, String) = ui.data(|d| d.get_temp(kimlik)).unwrap_or_default();
-    let mut bolmeler: Vec<u32> = resmi.iter().filter(|v| !v.uzun).filter_map(|v| v.sezon).collect::<BTreeSet<_>>().into_iter().collect();
-    if resmi.iter().any(|v| v.uzun) && resmi.iter().any(|v| !v.uzun) {
-        bolmeler.push(UZUN);
-    }
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-        if resmi.len() > 20 {
-            let kutu = egui::TextEdit::singleline(&mut aranan).hint_text("Bölüm ara").margin(Vec2::new(10.0, 6.0)).desired_width(150.0);
-            ui.add(kutu);
-        }
-        if bolmeler.len() > 1 || (bolmeler.len() == 1 && resmi.len() > 20) {
-            if t::chip(ui, "Hepsi", None, sec.is_none()).clicked() {
-                sec = None;
-            }
-            for b in &bolmeler {
-                let ad = if *b == UZUN { "Uzun videolar".to_string() } else { format!("{b}. Sezon") };
-                if t::chip(ui, &ad, None, sec == Some(*b)).clicked() {
-                    sec = Some(*b);
-                }
-            }
-        }
-    });
-    ui.add_space(6.0);
-    let soz = kucuk_tr(aranan.trim());
-    let uyan: Vec<_> = resmi
-        .iter()
-        .filter(|v| match sec {
-            None => true,
-            Some(UZUN) => v.uzun,
-            Some(s) => !v.uzun && v.sezon == Some(s),
-        })
-        .filter(|v| soz.is_empty() || kucuk_tr(&v.etiket()).contains(&soz))
-        .collect();
-    egui::ScrollArea::vertical().id_salt("resmi_bolumler").min_scrolled_height(230.0).max_height(230.0).show(ui, |ui| {
-        if uyan.is_empty() {
-            ui.label(RichText::new("Bu adda Türkçe bölüm yok").font(t::f(13.0)).color(t::TEXT_FAINT));
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            for v in uyan {
-                if t::chip(ui, &clip(&v.etiket(), 44), None, false).on_hover_text(&v.kanal).clicked() {
-                    acts.push(Action::WatchResmi(v.id.clone(), format!("{} · {}", p.name, v.etiket())));
-                }
-            }
-        });
-    });
-    ui.data_mut(|d| d.insert_temp(kimlik, (sec, aranan)));
-}
-
-/// Aramada büyük/küçük harf ve Türkçe harf ayrımı gözetilmez ("SAPOTİLER" = "sapotiler").
-fn kucuk_tr(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'ı' | 'İ' | 'I' => 'i',
-            'ş' | 'Ş' => 's',
-            'ğ' | 'Ğ' => 'g',
-            'ç' | 'Ç' => 'c',
-            'ö' | 'Ö' => 'o',
-            'ü' | 'Ü' => 'u',
-            c => c.to_ascii_lowercase(),
-        })
-        .collect()
 }

@@ -644,13 +644,20 @@ class ResmiVideo {
 
   /// Birkaç bölüm arka arkaya
   final bool uzun;
+
+  /// Katalogdaki karşılığı (sezon, bölüm); bulunamadıysa yok
+  final (int, int)? kart;
   ResmiVideo.oku(Map<String, dynamic> j)
       : id = '${j['id']}',
         ad = '${j['ad'] ?? ''}',
         kanal = '${j['kanal'] ?? ''}',
         sezon = (j['sezon'] as num?)?.toInt(),
         bolum = (j['bolum'] as num?)?.toInt(),
-        uzun = j['uzun'] == true;
+        uzun = j['uzun'] == true,
+        kart = switch (j['kart']) {
+          [final num s, final num b] => (s.toInt(), b.toInt()),
+          _ => null,
+        };
   String get etiket => sezon == null || bolum == null
       ? ad
       : ad == '$bolum. bölüm'
@@ -659,12 +666,15 @@ class ResmiVideo {
   String get kapak => 'https://i.ytimg.com/vi/$id/mqdefault.jpg';
 }
 
-/// Yapımın resmî kanallardaki Türkçe bölümleri.
-Future<List<ResmiVideo>> resmiDublaj(String id, String ad, String adTr, {required bool dizi, required int yil}) async {
+/// Yapımın resmî kanallardaki Türkçe bölümleri; false: sunucu katalogdaki karşılıklarını hâlâ arıyor.
+Future<(List<ResmiVideo>, bool)> resmiDublaj(String id, String ad, String adTr, {required bool dizi, required int yil}) async {
   final v = await _api.get(
       '/api/dublaj/resmi?id=${Uri.encodeQueryComponent(id)}&dizi=${dizi ? 1 : 0}&yil=$yil&ad=${Uri.encodeQueryComponent(ad)}&ad_tr=${Uri.encodeQueryComponent(adTr)}',
       sure: const Duration(seconds: 20));
-  return [for (final x in (v as Map)['videolar'] as List) ResmiVideo.oku((x as Map).cast<String, dynamic>())];
+  return (
+    [for (final x in (v as Map)['videolar'] as List) ResmiVideo.oku((x as Map).cast<String, dynamic>())],
+    v['eslesti'] != false,
+  );
 }
 
 /// Türk yapımının (dizide o bölümün) resmî YouTube yayını; yoksa null.

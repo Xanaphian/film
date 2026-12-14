@@ -71,7 +71,7 @@ enum Msg {
     Sources(String, Vec<Source>, Vec<String>),
     Youtube(String, Result<Vec<crate::youtube::Video>, String>),
     /// Detay kimliği, resmî Türkçe bölümler
-    Resmi(String, Vec<crate::backend::ResmiVideo>),
+    Resmi(String, Vec<crate::backend::ResmiVideo>, bool),
     Image(String, Option<ColorImage>),
     Watch(Event),
     WatchDone(Result<Outcome, String>),
@@ -129,6 +129,8 @@ struct Detail {
     /// Resmî YouTube kanallarındaki Türkçe dublajlı bölümler, listesi açık mı
     resmi: Vec<crate::backend::ResmiVideo>,
     resmi_acik: bool,
+    /// Bölümlerin katalogdaki karşılıkları bulundu mu
+    resmi_eslesti: bool,
 }
 
 struct Playback {
@@ -575,6 +577,7 @@ impl App {
             yt_olmadi: None,
             resmi: vec![],
             resmi_acik: false,
+            resmi_eslesti: true,
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("scroll_top"), true));
     }
@@ -666,10 +669,19 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         let imdb = m.preview.id.clone();
         std::thread::spawn(move || {
-            if let Ok(l) = crate::backend::resmi_dublaj(&imdb, &ad, &ad_tr, dizi, yil) {
-                let _ = tx.send(Msg::Resmi(id, l));
-                ctx.request_repaint();
+            // ilk açılışta sunucu bölümleri arkada eşler, yarım dakikayı bulabilir
+            for n in 0..20 {
+                let Ok((l, eslesti)) = crate::backend::resmi_dublaj(&imdb, &ad, &ad_tr, dizi, yil) else { return };
+                if n == 0 || eslesti {
+                    let _ = tx.send(Msg::Resmi(id.clone(), l, eslesti));
+                    ctx.request_repaint();
+                }
+                if eslesti {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(4));
             }
+            let _ = tx.send(Msg::Resmi(id, vec![], true));
         });
     }
 
@@ -1181,9 +1193,13 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Catalog(feed, id, skip, res) => self.on_catalog(feed, id, skip, res),
-                Msg::Resmi(id, l) => {
+                Msg::Resmi(id, l, eslesti) => {
                     if let Some(d) = self.detail.as_mut().filter(|d| d.preview.id == id) {
-                        d.resmi = l;
+                        // boş liste: eşleme gecikti, eldeki videolar kalır
+                        if !l.is_empty() {
+                            d.resmi = l;
+                        }
+                        d.resmi_eslesti = eslesti;
                     }
                 }
                 Msg::Extras(id, res) => {
@@ -1503,6 +1519,15 @@ impl App {
                 Action::ToggleResmi => {
                     if let Some(d) = self.detail.as_mut() {
                         d.resmi_acik = !d.resmi_acik;
+                        // açık sezonda hiç dublaj yoksa dublajlı ilk sezona geçilir
+                        let mut sezonlar: Vec<u32> = d.resmi.iter().filter_map(|v| v.kart.map(|k| k.0)).collect();
+                        sezonlar.sort();
+                        if d.resmi_acik && !sezonlar.contains(&d.season) {
+                            if let Some(s) = sezonlar.first() {
+                                d.season = *s;
+                                d.ep_from = 0;
+                            }
+                        }
                     }
                 }
                 Action::WatchYoutube(tg, v) => self.watch_youtube(tg, v, ctx),
