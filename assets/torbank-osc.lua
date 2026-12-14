@@ -520,6 +520,14 @@ local son_konusma = nil    -- altyazıdaki son konuşmanın bittiği an (sn)
 local ep_season, ep_scroll = nil, 0
 local cd = { start = nil, iptal = false, gitti = false }
 
+-- Dublaj ayrı kopyadan: kaydırma yalnız o sese uygulanır, görüntünün kendi sesinde kalkar
+local ses_kayma = tonumber(mp.get_opt("torbank-seskayma") or "")
+if ses_kayma then
+    mp.observe_property("current-tracks/audio/external", "native", function(_, ayri)
+        if ayri ~= nil then mp.set_property_number("audio-delay", ayri and ses_kayma or 0) end
+    end)
+end
+
 mp.observe_property("user-data/torbank/bolumler", "native", function(_, v)
     if not v or v == "" then return end
     local j = utils.parse_json(v)

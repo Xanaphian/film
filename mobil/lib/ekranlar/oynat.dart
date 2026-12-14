@@ -371,7 +371,9 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
         final iyi = uygun
             ? await dublajaGoruntu(h, kaynak, hz.url, (d) {
                 if (mounted) setState(() => _durum = d);
-              }, _iptal).timeout(const Duration(seconds: 15), onTimeout: () => null)
+              }, _iptal)
+                // ilk ölçüm uzun sürer: film bekletilmez, sunucu ölçer, sonraki açılışta hazır olur
+                .timeout(const Duration(seconds: 5), onTimeout: () => null)
             : null;
         if (!mounted || _iptal.iptal) return;
         oynatici = iyi != null
@@ -379,6 +381,8 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
                 url: iyi.hz.url,
                 sesUrl: hz.url,
                 sesKayma: iyi.kayma,
+                sesIz: iyi.iz,
+                gecAltyazi: iyi.hz.gecAltyazi,
                 baslik: widget.baslik,
                 atlamalar: hz.atlamalar,
                 kayit: widget.kayit,
@@ -447,6 +451,9 @@ class OynaticiSayfasi extends StatefulWidget {
 
   /// Ayrı ses başka kopyadansa: görüntüdeki saniye = sesteki saniye + kayma
   final double sesKayma;
+
+  /// Ayrı ses dosyasındaki kaçıncı ses çalacak (iki dilli dosyada ilki çoğu kez İngilizcedir)
+  final int sesIz;
   final String baslik;
   final List<(String, String)> altyazilar;
 
@@ -469,6 +476,7 @@ class OynaticiSayfasi extends StatefulWidget {
     required this.baslik,
     this.sesUrl,
     this.sesKayma = 0,
+    this.sesIz = 0,
     this.altyazilar = const [],
     this.gecAltyazi,
     this.atlamalar = const [],
@@ -802,6 +810,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     await _p.open(Media(widget.url));
     if (widget.sesUrl != null) {
       await _p.setAudioTrack(AudioTrack.uri(widget.sesUrl!, title: 'Ses', language: 'tr'));
+      if (widget.sesIz > 0) await _ayriSesIzi(widget.sesIz);
     }
     final gec = widget.gecAltyazi;
     if (gec != null) {
@@ -814,11 +823,27 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     }
   }
 
+  /// Eklenen ses dosyasının içinden istenen ses seçilir; oynatıcı kendiliğinden ilkini çalar.
+  Future<void> _ayriSesIzi(int sira) async {
+    try {
+      final p = _p.platform as dynamic;
+      Future<String> oku(String ad) async => '${await p.getProperty(ad)}';
+      final ayri = <String>[];
+      final n = int.tryParse(await oku('track-list/count')) ?? 0;
+      for (var i = 0; i < n; i++) {
+        if (await oku('track-list/$i/type') == 'audio' && await oku('track-list/$i/external') == 'yes') {
+          ayri.add(await oku('track-list/$i/id'));
+        }
+      }
+      if (sira < ayri.length) await _ozellik('aid', ayri[sira]);
+    } catch (_) {}
+  }
+
   String? get _sesDili => widget.kayit?.sesDili;
   bool get _dublaj => !widget.turkce && _sesDili == 'tr';
 
   void _esitlemeBaslat() {
-    if (widget.sesUrl == null && widget.indirme == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
+    if ((widget.sesUrl == null || widget.gecAltyazi != null) && widget.indirme == null && _altyazilar.isNotEmpty && !widget.turkce) _esitlemeDongusu();
   }
 
   /// Film altyazıların inmesini beklemez: gelince eklenir ve uygun olanı seçilir.
@@ -1100,6 +1125,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   /// Dublajla izleniyor ve videoda gerçekten Türkçe ses var mı
   bool _turkceSesVar(Tracks t) {
     if (!_dublaj) return false;
+    if (widget.sesUrl != null) return true; // Türkçe ses ayrı dosyadan ekleniyor
     // dil etiketi olmayan sesde kopyanın adına güvenilir
     final sesler = t.audio.where((s) => s.id != 'auto' && s.id != 'no').map((s) => (s.language ?? '').toLowerCase());
     return sesler.any((l) => ['', 'und', 'tr', 'tur', 'tr-tr'].contains(l));
@@ -1507,7 +1533,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
               style: const TextStyle(fontWeight: FontWeight.w700)),
         ),
       if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.audiotrack), onPressed: _sesMenusu),
-      if (widget.sesUrl == null) MaterialCustomButton(icon: const Icon(Icons.subtitles), onPressed: _altyaziMenusu),
+      if (widget.sesUrl == null || widget.gecAltyazi != null)
+        MaterialCustomButton(icon: const Icon(Icons.subtitles), onPressed: _altyaziMenusu),
     ];
     final alt = [
       const MaterialPlayOrPauseButton(),

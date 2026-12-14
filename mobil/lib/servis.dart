@@ -141,9 +141,9 @@ Kaynakli? goruntuKopyasi(List<Kaynakli> l, Kaynakli ses) {
 }
 
 /// Dublaj yalnız düşük kalitede varken: görüntü daha iyi kopyadan, Türkçe ses dublajlı kopyadan.
-/// Sunucu iki sesin farkını ölçer (ilk sefer 5-15 sn, sonra saklanır). Olmazsa null: dublajlı
-/// kopya kendi görüntüsüyle oynar.
-Future<({Hazirlik hz, Kaynakli kaynak, double kayma})?> dublajaGoruntu(
+/// Sunucu iki sesin farkını ölçer (ilk sefer uzun sürebilir, sonra saklanır). Olmazsa null:
+/// dublajlı kopya kendi görüntüsüyle oynar. iz: ses kopyasında Türkçenin kaçıncı ses olduğu.
+Future<({Hazirlik hz, Kaynakli kaynak, double kayma, int iz})?> dublajaGoruntu(
     Hedef h, Kaynakli ses, String sesUrl, void Function(String) durum, Iptal iptal) async {
   if (!h.dublaj) return null;
   try {
@@ -153,7 +153,7 @@ Future<({Hazirlik hz, Kaynakli kaynak, double kayma})?> dublajaGoruntu(
     final hz = await izlemeyeHazirla(h, g, (_) {}, iptal, altyaziBekle: false);
     final r = await _api.post('/api/ses/birlestir', {'url': hz.url, 'ses_url': sesUrl, 'dil': ['tur', 'tr', 'tr-TR']},
         sure: const Duration(seconds: 12));
-    return (hz: hz, kaynak: g, kayma: ((r as Map)['kayma'] as num).toDouble());
+    return (hz: hz, kaynak: g, kayma: ((r as Map)['kayma'] as num).toDouble(), iz: _i(r['iz'] ?? 0));
   } catch (_) {
     return null;
   }

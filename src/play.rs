@@ -275,6 +275,8 @@ fn watch_bir(
             emit(Event::Status(format!("Görüntü {} kopyadan, Türkçe ses dublajlı kopyadan", b.kalite)));
             extra.push(format!("--audio-files-append={}", b.ses_url));
             extra.push(format!("--audio-delay={:.3}", b.kayma));
+            // menüden görüntünün kendi sesine geçilirse kaydırma kalkar (torbank-osc.lua)
+            extra.push(format!("--script-opts-append=torbank-seskayma={:.3}", b.kayma));
             extra.push("--alang=tr,tur,tr-TR".into());
             // çözünürlük değiştirilirse ayrı ses kopmasın; Türkçe ses zaten var
             (b.url, b.filename, b.hash, PlayOptions { kopya: None, ses_sart: false, ..opts })
