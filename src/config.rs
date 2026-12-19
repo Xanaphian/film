@@ -39,6 +39,8 @@ pub struct Config {
     pub auto_sync: bool,
     /// Yabancı yapımlarda Türkçe altyazıyı yapay zekâyla otomatik hazırla
     pub ai_subs: bool,
+    /// Sol üstte uygulama adının yerine yazan başlık (boşsa uygulama adı)
+    pub baslik: String,
 }
 
 /// Deneme sürümü ("deneme" özelliği) asıl uygulamadan ayrı durur: adı, klasörü ayrıdır,
@@ -98,11 +100,18 @@ impl Default for Config {
             tmdb_key: String::new(),
             auto_sync: true,
             ai_subs: true,
+            baslik: String::new(),
         }
     }
 }
 
 impl Config {
+    /// Sol üstte gösterilecek başlık: kullanıcının yazdığı, boşsa uygulamanın adı.
+    pub fn baslik(&self) -> &str {
+        let b = self.baslik.trim();
+        if b.is_empty() { UYGULAMA } else { b }
+    }
+
     /// Kullanılacak TorBox anahtarı: kullanıcınınki. Boşsa TorBox işleri
     /// Watch Naphian sunucusundaki ortak hesapla yapılır (anahtar uygulamada yok).
     pub fn effective_key(&self) -> String {

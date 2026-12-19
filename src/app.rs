@@ -1839,6 +1839,7 @@ impl App {
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(PAD - 8.0);
+            let baslik = self.cfg.baslik().to_string();
             let brand = ui
                 .scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -1846,7 +1847,7 @@ impl App {
                         if let Some(logo) = &self.logo {
                             ui.add(egui::Image::new((logo.id(), Vec2::splat(36.0))));
                         }
-                        ui.label(RichText::new(crate::config::UYGULAMA).font(t::fd(21.0)).color(t::TEXT));
+                        ui.label(RichText::new(baslik).font(t::fd(21.0)).color(t::TEXT));
                     })
                     .response
                 })
@@ -2015,8 +2016,23 @@ impl App {
             ui.add_space(10.0);
         }
 
-        // --- Altyazı
         let cfg = &mut self.cfg;
+
+        // --- Görünüm
+        card(ui, "Görünüm", "", &mut |ui| {
+            row(ui, "Sol üstteki yazı", "Boş bırakırsan uygulamanın adı yazar.", |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut cfg.baslik)
+                        .hint_text(crate::config::UYGULAMA)
+                        .char_limit(40)
+                        .margin(Vec2::new(12.0, 8.0))
+                        .desired_width(260.0),
+                );
+                changed |= r.changed();
+            });
+        });
+
+        // --- Altyazı
         card(ui, "Altyazı", "Yalnız Türkçe altyazı gösterilir; kendiliğinden bulunur ve açılır.", &mut |ui| {
             row(ui, "Altyazıyı otomatik aç", "Kapalıysa altyazı indirilir ama sen açana kadar görünmez.", |ui| {
                 changed |= t::toggle(ui, &mut cfg.sub_auto).changed();
