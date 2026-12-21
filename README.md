@@ -5,7 +5,7 @@ TorBox hesabınızla film, dizi ve anime arayıp **mevcut en yüksek kalitede** 
 ## Nasıl çalışır?
 
 1. **Katalog**: Filmler ve diziler [Cinemeta](https://v3-cinemeta.strem.io)'dan, animeler [Kitsu](https://anime-kitsu.strem.fun)'dan gelir (anahtar gerekmez). Popüler listeler ve arama var.
-2. **Kaynaklar**: Seçtiğiniz film/bölüm için TorBox'un kendi arama API'si ve yedek olarak Torrentio taranır. Her kaynağın TorBox önbelleğinde olup olmadığı kontrol edilir.
+2. **Kaynaklar**: Seçtiğiniz film/bölüm için Torrentio ve TorrentsDB aynı anda taranır (TorBox'un kendi arama API'si 2026'da kapandı). Her kaynağın TorBox önbelleğinde olup olmadığı kontrol edilir.
 3. **Kalite sıralaması**: Önce *anında açılan* (TorBox önbelleğindeki) kaynaklar, sonra kalite puanı: 4K > 1080p > 720p, REMUX > BluRay > WEB-DL, IMAX / Dolby Vision / HDR / Atmos / TrueHD bonusu; CAM/TS kayıtları en alta atılır.
 4. **İzle**: Kaynak TorBox hesabınıza eklenir, hazır olunca doğru dosya (bölüm eşleştirmesiyle) seçilir, TorBox akış linki alınır ve **mpv** ile *uygulama penceresinin içinde* oynatılır (ayrı pencere açılmaz; Ayarlar'dan kapatılabilir). ESC / q ile kapatıp uygulamaya dönersiniz.
 5. **Altyazı**: Yalnız Türkçe altyazı gösterilir: videonun içindeki ya da OpenSubtitles'taki Türkçe açılır, yoksa İngilizcesi yapay zekâyla parça parça Türkçeye çevrilir. Çevrilmemiş satır boş kalır, yabancı dilde satır çıkmaz. Bozuk Türkçe karakterler (Ã¼, ÅŸ…) ve eski Windows-1254 kodlamalı dosyalar otomatik düzeltilir. Sunucu videonun sesini baştan sona dinler (Silero VAD) ve altyazıyı **parça parça** konuşmalara oturtur; videonun içinde tam bir metin altyazı varsa (her dilde) ses yerine onun zamanlamasını örnek alır: başka kopyadan gelen altyazılardaki reklam arası/kesim farkları ve kare hızı farkı satır düzeyinde düzeltilir; videoya ait olmayan altyazı tespit edilip aynı dildeki uyan altyazıya geçilir. Sonuç video başına saklanır, sonra açanlara baştan düzgün gelir. Oynatma ne altyazının inmesini ne eşitlemeyi bekler: film hemen açılır, altyazı gelince eklenir, önce izlenen yerin çevresi dinlenir ve düzeltme oynarken uygulanır. Altyazı boyutu ve konumu Ayarlar'dan ve oynatırken altyazı menüsünden (bilgisayar ve telefon) ayarlanır.
@@ -64,7 +64,7 @@ Kullanıcı *Ayarlar*'dan kendi TorBox ya da TMDB anahtarını girerse o işler 
 
 ## Notlar
 
-- TorBox arama API'si ücretli plan ister; çalışmazsa Torrentio sonuçları yine listelenir.
+- Kaynak eklentilerinden biri çalışmazsa öbürünün sonuçları yine listelenir.
 - Önbellekte olmayan bir kaynak seçerseniz TorBox önce indirir; durum çubuğunda ilerleme görünür, *İptal* ile vazgeçebilirsiniz.
 - Ayarlar'daki "Sadece anında açılan kaynakları göster" seçeneği beklemeden izlemek içindir.
 
