@@ -62,10 +62,12 @@ def _adlar(*ad: str) -> list[str]:
 
 def kanal_uygun(kanal: str, adlar: list[str], dizi: bool) -> bool:
     k = sade(kanal)
-    if k in (DIZI_KANALI if dizi else FILM_KANALI):
+    # 'tabii resmi', 'TRT 1 Official' gibi ekli kanal adları da hak sahibidir
+    yalin = re.sub(r" (dizi|dizisi|resmi|official|tv|film)$", "", k)
+    if k in (DIZI_KANALI if dizi else FILM_KANALI) or yalin in (DIZI_KANALI if dizi else FILM_KANALI):
         return True
-    k = re.sub(r" (dizi|dizisi|resmi|official|tv|film)$", "", k).replace(" ", "")
-    return any(k == a.replace(" ", "") for a in adlar)
+    yalin = yalin.replace(" ", "")
+    return any(yalin == a.replace(" ", "") for a in adlar)
 
 
 def bolum_mu(baslik: str, adlar: list[str], bolum: int, sezon: int | None, sira: int | None) -> bool:
