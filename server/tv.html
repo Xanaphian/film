@@ -2,6 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1">
 <title>Watch Naphian</title>
 <!--
   Televizyon sayfası (film.xanaphian.com/tv).
@@ -15,7 +16,7 @@
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#0b0b0f;color:#fff;font-family:"Segoe UI",Roboto,Arial,sans-serif;overflow:hidden;width:100%;height:100%}
-#kok{position:absolute;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;overflow:hidden}
+#kok{position:fixed;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;overflow:hidden}
 .ekran{position:absolute;left:0;top:0;width:1280px;height:720px;display:none}
 .ekran.acik{display:block}
 .dug{display:inline-block;vertical-align:top;height:54px;line-height:50px;padding:0 24px;margin:0 10px 10px 0;border:2px solid transparent;border-radius:10px;background:rgba(255,255,255,.14);color:#fff;font-size:20px;font-weight:600;white-space:nowrap;cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .12s,background-color .12s,color .12s}
@@ -325,12 +326,30 @@ if (!TV) document.documentElement.className = 'serbest';
 else document.documentElement.className = 'tv';
 var fareyle = false;
 var olcek = 1;
-// Ekranı 1280x720 tasarımdan televizyonun gerçek boyutuna ölçekle
+// Ekranı 1280x720 tasarımdan televizyonun gerçek boyutuna ölçekle.
+// innerWidth'e tek başına güvenilmez: Android tabanlı televizyon tarayıcılarında içeriğin
+// kendi boyuna göre değişir, sayfa ekrandan büyük kalır ve imleç kenara gelince kayar.
+var kokX = 0, kokY = 0;
 function olcekle() {
-  olcek = Math.min(window.innerWidth / 1280, window.innerHeight / 720) || 1;
-  $('kok').style.transform = olcek === 1 ? 'none' : 'scale(' + olcek + ')';
+  var d = document.documentElement, g = window.visualViewport;
+  var en = Math.min(d.clientWidth || Infinity, window.innerWidth || Infinity);
+  var boy = Math.min(d.clientHeight || Infinity, window.innerHeight || Infinity);
+  kokX = kokY = 0;
+  // Tarayıcı sayfayı yakınlaştırmışsa yalnız görünen parçaya sığdır (telefonda iki parmakla büyütmeye karışma)
+  if (g && g.scale > 1.01 && !(navigator.maxTouchPoints > 1)) {
+    en = Math.min(en, g.width); boy = Math.min(boy, g.height);
+    kokX = g.offsetLeft; kokY = g.offsetTop;
+  }
+  olcek = Math.min(en / 1280, boy / 720);
+  if (!(olcek > 0 && olcek < Infinity)) olcek = 1;
+  $('kok').style.transform = olcek === 1 && !kokX && !kokY ? 'none' : 'translate(' + kokX + 'px,' + kokY + 'px) scale(' + olcek + ')';
 }
 window.addEventListener('resize', olcekle);
+window.addEventListener('load', olcekle);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', olcekle);
+  window.visualViewport.addEventListener('scroll', olcekle);
+}
 olcekle();
 
 // ---------------------------------------------------------------- sunucu
@@ -3101,7 +3120,7 @@ function okGuncelle(ac) {
   var yaz = function (id, g) { var s = g ? 'block' : 'none'; if ($(id).style.display !== s) $(id).style.display = s; };
   yaz('okYukari', dikey && dikey.scrollTop > 0);
   yaz('okAsagi', dikey && dikey.scrollTop + dikey.clientHeight < dikey.scrollHeight - 5);
-  var r = yatay && yatay.getBoundingClientRect(), ust = r ? Math.round((r.top + r.height / 2) / olcek - 42) : 0;
+  var r = yatay && yatay.getBoundingClientRect(), ust = r ? Math.round((r.top - kokY + r.height / 2) / olcek - 42) : 0;
   if (r && (ust < 60 || ust > 640)) yatay = null;
   yaz('okSol', yatay && yatay.scrollLeft > 0);
   yaz('okSag', yatay && yatay.scrollLeft + yatay.clientWidth < yatay.scrollWidth - 5);
@@ -3115,7 +3134,7 @@ if (TV) (function () {
   document.addEventListener('mousemove', function (e) {
     if (e.clientX === sx && e.clientY === sy) return;   // ekran değişince de gelir, oynamamıştır
     sx = e.clientX; sy = e.clientY;
-    el.style.transform = 'translate(' + (sx / olcek - 3) + 'px,' + (sy / olcek - 2) + 'px)';
+    el.style.transform = 'translate(' + ((sx - kokX) / olcek - 3) + 'px,' + ((sy - kokY) / olcek - 2) + 'px)';
     el.style.display = 'block';
     document.documentElement.classList.add('imlecli');
     clearTimeout(zaman);
