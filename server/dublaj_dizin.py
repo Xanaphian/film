@@ -652,3 +652,23 @@ SIRASI_FARKLI = {
 
 # başlığında adı ayrı yazılmadığı için tanınamayan özel bölümler: video → film
 OZEL = {"Z_AbPoYzU1Q": "tt12816348", "bbKFZACl5WE": "tt12816634", "ty_OvJZNyOY": "tt29259099"}
+
+
+class ElleFilm(NamedTuple):
+    kimlik: str               # IMDb
+    ad: str
+    ozgun: str
+    yil: int
+
+
+# KANALLAR'daki film kanallarında başlığından dublajlı olduğu ya da adı anlaşılamayan filmler: video → film.
+# Türkçe asıl sesi, süresi ve künyesi tek tek doğrulandı (12.2026).
+FILMLER = {
+    "lR6LUSsGkOo": ElleFilm("tt0163818", "Kiralık Katil", "Hitman", 1998),
+    "4T726OAFonM": ElleFilm("tt14670094", "Acımasız", "Ruthless", 2023),
+    "Ntbio9Q7v1s": ElleFilm("tt3165632", "5. Yolcu", "5th Passenger", 2017),
+    "g7vi8s5SFQY": ElleFilm("tt0067824", "Büyük Patron", "The Big Boss", 1971),
+    "9W_jy4umhE4": ElleFilm("tt2545692", "Tehlikeyle Burun Buruna", "Brush with Danger", 2014),
+    "rrY7PIdzWbI": ElleFilm("tt20414228", "Manta, Manta: Legacy", "Manta Manta - Zwoter Teil", 2023),
+    "OJA0oIElsow": ElleFilm("tt2905674", "Jurassic City", "Jurassic City", 2015),
+}

@@ -37,7 +37,7 @@ from typing import Callable
 from fastapi import APIRouter, Depends
 
 import dublaj_esle
-from dublaj_dizin import AFISSIZ, ASYA, KANALLAR, OZEL, SIRASI_AYNI, SIRASI_FARKLI, SURUMLU, YAPIMLAR, Yapim
+from dublaj_dizin import AFISSIZ, ASYA, FILMLER, KANALLAR, OZEL, SIRASI_AYNI, SIRASI_FARKLI, SURUMLU, YAPIMLAR, Yapim
 
 log = logging.getLogger("naphian.dublaj")
 
@@ -377,7 +377,8 @@ class Dizin:
         # film → katalog kimliği (Film sınıfı arka planda bulur)
         self.kimlikli: dict[str, dict] = {}
         for f in self.filmler:
-            if (b := (filmler or {}).get(f["video"]["id"])) and b.get("id"):
+            e = FILMLER.get(f["video"]["id"])
+            if (b := {"id": e.kimlik, "yil": e.yil} if e else (filmler or {}).get(f["video"]["id"])) and b.get("id"):
                 f["katalog"] = b
                 self.kimlikli.setdefault(b["id"], f)
         # aynı film başka kanalda yalnız Türkçe adıyla da olabiliyor
@@ -510,6 +511,9 @@ _FILM_SUS = re.compile(
 def _film(kanal: str, vid: str, sure: int, baslik: str) -> dict | None:
     """'Suç Zinciri (Electric Slide) | 2014 | Türkçe Dublajlı Film', 'Beyaz Kuş - White Bird | Türkçe Dublaj…'"""
     k, t = KANALLAR[kanal], sade(baslik)
+    if k.film and (e := FILMLER.get(vid)):
+        return {"ad": e.ad, "ham": [e.ad, e.ozgun], "adlar": list(dict.fromkeys((sade(e.ad), sade(e.ozgun)))), "yil": e.yil,
+                "video": {"id": vid, "ad": e.ad, "kanal": k.ad, "sure": sure, "sezon": None, "bolum": None, "uzun": False}}
     if not k.film or sure > 4 * 3600 or not DUBLAJ.search(t) or ASLA.search(t) or re.search(r"\b(derleme\w*|marat\w+|\d+ ?sezon|\d+ ?bolum|bolum \d+|part ?\d)\b", t):
         return None
     baslik = re.sub(r"#\S+", " ", baslik)
@@ -699,6 +703,8 @@ class Liste:
         simdi, yapilan, yeni = time.time(), 0, 0
         for f in self.dizin.filmler:
             vid = f["video"]["id"]
+            if vid in FILMLER:
+                continue
             b = self.filmler.get(vid)
             if b and (b.get("id") or simdi - b["bakildi"] < 30 * 86400):
                 continue
