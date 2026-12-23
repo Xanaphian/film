@@ -121,7 +121,8 @@ def _yalin(p: str) -> str:
 # numarasından başka söz bulunmayan video bölümdür; numaralar ancak aynı kesimin içinde ardışıktır.
 _SURUM_SUS = frozenset(
     "hint endonezya pakistan dizi dizisi dizileri turkce dublaj bolum sezon sezonu kanal kanal7 kanal7hintdiziler k ultra hd uhd versiyon versiyonu final tek parca full tam yeni "
-    "ocak subat mart nisan mayis haziran temmuz agustos eylul ekim kasim aralik".split()
+    "ocak subat mart nisan mayis haziran temmuz agustos eylul ekim kasim aralik "
+    "pazartesi sali carsamba persembe cuma cumartesi pazar".split()
 )
 _SURUM_TURU = frozenset("kisa uzun tv yeniden izliyoruz ozel ramazan genisletilmis".split())
 _SURUM_EN_KISA = 11 * 60
@@ -233,7 +234,8 @@ def _ayikla(kanal: str, sure: int, baslik: str) -> tuple[Yapim, bool, list[str],
         return None
     parca = _parcala(baslik)
     dk = sure / 60
-    adaylar = [y for a in _yapim_adlari(parca) for y in _AD[a] if y.kimlik not in SURUMLU]
+    # aynı adı taşıyanlardan (eski ve yeni Vikingler Viki) kanalın kendi yapımı önce gelir
+    adaylar = [y for a in _yapim_adlari(parca) for y in sorted(_AD[a], key=lambda y: y.kimlik != k.asil) if y.kimlik not in SURUMLU]
     if kanal == "UCOTtx7aofPmgcwMp8cLQKHw" and dk < 15 and _SIRINLER_YENI.search(baslik):
         adaylar = [_KIMLIK["tt14670820"]]
     if not adaylar:
@@ -279,7 +281,7 @@ def _video(kanal: str, vid: str, sure: int, baslik: str, parca: list[str], t: st
             if len(soz) > n and sade(" ".join(soz[:n])) == a and not soz[n][0].islower():
                 isim = " ".join(soz[n:]).strip(" -–:.,")
         # "Yeni Sezon", "Bölüm 5" gibi yalnız numaradan ibaretse
-        if re.fullmatch(r"(yeni|tam|tum|ozel|final|full|izle|anime|minika|go|hd|cizgi film|sezon|bolum\w*|s\d+ ?e\d+|\d+| )*", sade(isim)):
+        if re.fullmatch(r"(yeni|tam|tum|ozel|final|full|izle|anime|minika|go|hd|cizgi film|sezon|bolum\w*|s\d+ ?e\d+|ep ?\d+|klasik|\d+| )*", sade(isim)):
             isim = ""
         if isim:
             break
