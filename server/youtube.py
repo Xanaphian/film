@@ -34,6 +34,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from dublaj_dizin import KANALLAR
+
 log = logging.getLogger("naphian.youtube")
 
 ARAMA_ONBELLEK_SN = 3600
@@ -236,6 +238,19 @@ def _coz_hls(info: dict) -> dict:
             "duration": info.get("duration") or 0, "height": secilen[0]["height"], "bitis": int(bitis)}
 
 
+def _turkce_ses(info: dict) -> None:
+    """Çok dilli resmî kanalın Türkçe dublajlı videosunda yalnız Türkçe sesi bırakır. İstenen
+    biçimde Türkçesi yoksa video açılmaz; istemci sıradaki yola (YouTube oynatıcısı) geçer."""
+    k = KANALLAR.get(info.get("channel_id") or "")
+    formatlar = info.get("formats") or []
+
+    def turkce(f: dict) -> bool:
+        return str(f.get("language") or "").split("-")[0] == "tr"
+
+    if k and k.cok_dilli and any(map(turkce, formatlar)):
+        info["formats"] = [f for f in formatlar if f.get("acodec") == "none" or turkce(f)]
+
+
 def _coz(video_id: str, tek: int = 0) -> dict:
     from yt_dlp import YoutubeDL
 
@@ -243,6 +258,7 @@ def _coz(video_id: str, tek: int = 0) -> dict:
         info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False) or {}
     if info.get("is_live") or info.get("live_status") == "is_live":
         return _coz_canli(info)
+    _turkce_ses(info)
     if tek == 1:
         return _coz_hls(info)
     formatlar = info.get("formats") or []

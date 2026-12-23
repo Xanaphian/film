@@ -271,6 +271,8 @@ def _video(kanal: str, vid: str, sure: int, baslik: str, parca: list[str], t: st
     s, b = sezon_bolum(t)
     if uzun:
         b = None
+    elif b is None and re.search(r"\bpilot bolum\b", t):
+        b = 1
     kalan = [p for p in parca if _yalin(p) and _yalin(p) not in adlar and not ONEMSIZ.match(sade(p))]
     isim = ""
     for p in kalan:
@@ -286,7 +288,12 @@ def _video(kanal: str, vid: str, sure: int, baslik: str, parca: list[str], t: st
         if isim:
             break
     isim = isim or (f"{b}. bölüm" if b is not None else _temiz(baslik))
-    return {"id": vid, "ad": isim, "kanal": KANALLAR[kanal].ad, "sure": sure, "sezon": s, "bolum": b, "uzun": uzun}
+    v = {"id": vid, "ad": isim, "kanal": KANALLAR[kanal].ad, "sure": sure, "sezon": s, "bolum": b, "uzun": uzun}
+    if KANALLAR[kanal].cok_dilli:
+        # "BÖLÜM 2: Şeker Dolu Kaos! Türkçe Dublaj" → "Şeker Dolu Kaos!"
+        isim = re.sub(r"^(bölüm \d+|\d+\. bölüm):\s*|\s*türkçe dublaj$", "", isim.replace("İ", "i"), flags=re.I)
+        v |= {"ad": "Pilot bölüm" if re.search(r"\bpilot( bolum)?$", sade(isim)) else isim[:1].upper().replace("I", "İ" if isim[0] == "i" else "I") + isim[1:], "cok_dilli": True}
+    return v
 
 
 def _tekle(videolar: list[dict]) -> list[dict]:
@@ -351,10 +358,12 @@ class Dizin:
                 bilinen[y.kimlik].append({"id": vid, "ad": y.ad, "kanal": k.ad, "sure": sure, "sezon": None, "bolum": None, "uzun": False})
             if y := _ayikla(kanal, sure, baslik):
                 yapim, uzun, parca, t = y
+                if k.cok_dilli and uzun:    # derlemelerin Türkçe sesi yok
+                    continue
                 if not uzun and k.kesit and sure < 18 * 60 and not TAM.search(t) and sezon_bolum(t)[1] is None:
                     continue
                 bilinen[yapim.kimlik].append(_video(kanal, vid, sure, baslik, parca, t, _BOLUM_ADLARI[yapim.kimlik], uzun))
-            elif 9 * 60 <= sure <= 130 * 60 and not k.asil:
+            elif 9 * 60 <= sure <= 130 * 60 and not k.asil and not k.cok_dilli:
                 t = sade(baslik)
                 if ASLA.search(t) or DERLEME.search(t) or (k.kesit and sure < 18 * 60 and not TAM.search(t) and sezon_bolum(t)[1] is None):
                     continue
@@ -583,12 +592,21 @@ def _kanal_al(kanal: str, en_cok: int | None) -> list[list]:
             "extractor_args": {"youtube": {"lang": ["tr"]}}}
     with YoutubeDL(ayar) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/channel/{kanal}/videos", download=False) or {}
+        videolar = [e for e in info.get("entries") or [] if e and e.get("id")]
+        # YouTube bu sayfayı arada bir yarım veriyor (60 video yerine 8): az gelirse yüklemeler listesine de bakılır
+        if not en_cok and len(videolar) < 100:
+            try:
+                ek = ydl.extract_info(f"https://www.youtube.com/playlist?list=UU{kanal[2:]}", download=False) or {}
+                var = {e["id"] for e in videolar}
+                videolar += [e for e in ek.get("entries") or [] if e and e.get("id") and e["id"] not in var]
+            except Exception as h:  # yt-dlp hataları çok çeşitli; eldekiyle yetinilir
+                log.warning("yüklemeler alınamadı %s: %s", KANALLAR[kanal].ad, h)
     en_kisa = 40 * 60 if KANALLAR[kanal].film else EN_KISA
     if KANALLAR[kanal].surum:       # binlerce sahnesi saklanmaz
-        return [[kanal, e["id"], int(e["duration"]), e["title"]] for e in info.get("entries") or []
-                if e and e.get("id") and (e.get("duration") or 0) >= _SURUM_EN_KISA and _surum_bolumu(e.get("title") or "")]
-    return [[kanal, e["id"], int(e.get("duration") or 0), e.get("title") or ""] for e in info.get("entries") or []
-            if e and e.get("id") and (e.get("duration") or 0) >= en_kisa]
+        return [[kanal, e["id"], int(e["duration"]), e["title"]] for e in videolar
+                if (e.get("duration") or 0) >= _SURUM_EN_KISA and _surum_bolumu(e.get("title") or "")]
+    return [[kanal, e["id"], int(e.get("duration") or 0), e.get("title") or ""] for e in videolar
+            if (e.get("duration") or 0) >= en_kisa]
 
 
 class Liste:

@@ -17,6 +17,7 @@ class Kanal(NamedTuple):
     kesit: bool = False       # kısa sahneleri ayrı video yapar: "tam bölüm"/numara aranır
     film: bool = False        # yalnız filmleri alınır
     surum: bool = False       # sahneleri, kısa ve uzun kesimleri de ayrı ayrı yayınlar: bkz. dublaj._surumler
+    cok_dilli: bool = False   # dünya kanalı: videoları çok sesli, Türkçesi de var (youtube.py Türkçe sesi seçer)
     haric: str = ""           # başlığında bu geçenler alınmaz (Türkçe olduğu doğrulanamayan videolar)
 
 
@@ -24,6 +25,8 @@ class Kanal(NamedTuple):
 # bunların YouTube sayfasında öne çıkardığı kanallara bakmak). Hak sahibi olduğu
 # anlaşılamayan kanallar (Tiwi, MovieBox, Movie Time, Atlantik Medya, Aqua Film…) bilerek yok.
 KANALLAR: dict[str, Kanal] = {
+    # Türkçede adı "GLITCH TÜRKÇE", başlıkları da Türkçe gelir
+    "UCn_FAXem2-e3HQvmK-mOH4g": Kanal("GLITCH Türkçe", cok_dilli=True),
     # çizgi film kanalları
     "UCehmwSZGPod7JFbHJspmxzQ": Kanal("Cartoon Network Türkiye", kesit=True),
     "UCai9a-7GjCkWiaV7cCkIMJg": Kanal("Cartoonito Türkiye", kesit=True),
@@ -214,6 +217,8 @@ tt1884856 | Maşa ile Koca Ayı | Masha and the Bear | 2007 | masa ile koca ayi;
 tt0081933 | Şirinler | The Smurfs | 1981 | sirinler; smurfs | 9-31
 tt0421482 | Winx Club | Winx Club | 2004 | winx club; winx | 18-30
 tt0760437 | Ben 10 | Ben 10 | 2005 | ben 10; ben 10 klasik | 18-30
+tt27610198 | İnanılmaz Dijital Sirk | The Amazing Digital Circus | 2023 | inanilmaz dijital sirk; the amazing digital circus | 15-65
+tt15599734 | Murder Drones | Murder Drones | 2021 | murder drones | 8-35
 tt1710308 | Sürekli Dizi | Regular Show | 2010 | surekli dizi; regular show | 9-25
 tt1305826 | Macera Zamanı | Adventure Time | 2010 | macera zamani; adventure time; adventure time with finn and jake | 9-25
 tt0280277 | Mr. Bean (çizgi dizi) | Mr. Bean: The Animated Series | 2002 | mr bean; bay bean; bay fasulye | 18-35
@@ -542,6 +547,9 @@ tt12987396 | Küçük Tren Titipo | Titipo Titipo | 2019 | kucuk tren titipo; ti
 tt3496230 | ALVINNN!!! ve Sincaplar | Alvinnn!!! and the Chipmunks | 2015 | alvinnn ve sincaplar | 20-46
 tt3968668 | Pororo | Pororo the Little Penguin | 2003 | pororo; pororo turkce; pororo turkish | 4-7
 tt8673042 | Polly Pocket | Polly Pocket | 2018 | polly pocket; polly pocket turkce; polly pocket turkiye | 18-26
+tt35459966 | Guinevere'in Şövalyeleri | Knights of Guinevere | 2025 | guinevere in sovalyeleri; knights of guinevere | 15-45
+tt31558071 | Puslu Bölge | The Gaslight District | 2025 | puslu bolge; the gaslight district | 15-45
+tt39392013 | Gameoverse | Gameoverse | 2026 | gameoverse | 15-45
 tt0417311 | Code Lyoko | Code Lyoko | 2003 | code lyoko | 18-30
 tt0367324 | Funky Cops | Funky Cops | 2003 | funky cops | 18-30
 tt0278855 | Vikingler Viki (Klasik) | Vicky the Viking | 1974 | vikingler viki | 18-30
@@ -668,7 +676,7 @@ AFISSIZ = frozenset(
 # Öbürlerinin bölümleri yine "Türkçe bölümler" listesinde.
 SIRASI_AYNI = frozenset(
     "tt0421482 tt4648640 tt3364206 tt6979430 tt23839344 tt1659175 tt3604232 tt4481920 tt0142055 tt0487849 tt17060886 tt32317692 tt31519390 "
-    "tt3469050 tt6142940 tt21034492 tt13990474".split()
+    "tt3469050 tt6142940 tt21034492 tt13990474 tt27610198 tt15599734 tt35459966 tt31558071 tt39392013".split()
 )
 # Sırası farklı ama bölümleri adlarından eşlenmiş olanlar: yapım → sezon → kanaldaki
 # 1., 2., … bölümün katalogdaki numarası (0: karşılığı bilinmiyor ya da yok)

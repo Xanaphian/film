@@ -2296,7 +2296,8 @@ function gomuluOynat(id, kaynak) {
     v.pause();
     iz.s = { url: '', dosya: {}, kaynak: kaynak };
     iz.gom = { t: 0, d: 0 };
-    $('gomAd').textContent = iz.etiket;
+    // çok sesli videoda dili YouTube seçer, dışarıdan seçilemiyor
+    $('gomAd').textContent = iz.etiket + (iz.resmi && iz.resmi.dt._resmi[iz.resmi.i].cok_dilli ? ' · Ses Türkçe değilse: ⚙ → Ses parçası → Türkçe' : '');
     $('gomKap').innerHTML = '<div id="gomYer"></div>';
     goster('gomulu');
     bolumDugmesi();
