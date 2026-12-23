@@ -20,7 +20,8 @@ class Kanal(NamedTuple):
     haric: str = ""           # başlığında bu geçenler alınmaz (Türkçe olduğu doğrulanamayan videolar)
 
 
-# Yalnız yapımcı, yayıncı ve dağıtımcıların kendi kanalları. Hak sahibi olduğu
+# Yalnız yapımcı, yayıncı ve dağıtımcıların kendi kanalları (yeni kanal bulmanın en iyi yolu
+# bunların YouTube sayfasında öne çıkardığı kanallara bakmak). Hak sahibi olduğu
 # anlaşılamayan kanallar (Tiwi, MovieBox, Movie Time, Atlantik Medya, Aqua Film…) bilerek yok.
 KANALLAR: dict[str, Kanal] = {
     # çizgi film kanalları
@@ -98,6 +99,14 @@ KANALLAR: dict[str, Kanal] = {
     "UCLqQc7ZGWTO3Z9g3t-xNIzg": Kanal("ALVINNN!!! ve Sincaplar", "tt3496230"),
     "UCDelGnRykb2fCejdPlN_D_A": Kanal("Pororo Küçük Penguen", "tt3968668"),
     "UCgYnpskp4xCde1wxQUh5Z9g": Kanal("Polly Pocket Türkiye", "tt8673042"),
+    "UC-nRp970pH2mwSK0HoZUUJw": Kanal("Code Lyoko Resmî Türk", "tt0417311"),
+    "UCXWjlOmA39R_mJ27SOGHF4w": Kanal("Funky Cops Resmî Türk", "tt0367324"),
+    "UCzvRtrE6ISAIqLDKWgRwyMA": Kanal("Vikingler Viki Türkçe", "tt0278855"),
+    "UChEz3rvtdlwB572gnQ5FQzw": Kanal("Arı Maya", "tt2724814"),
+    "UCwWGxzqBjVgAPxGa8w7INmQ": Kanal("Daniel Tiger Türkçe", "tt2014553"),
+    "UCb7pmGUJGYa3ox3i2yg4hBQ": Kanal("Robot ARPO Türkçe", "tt15816306"),
+    "UC-ym3QVC-K2dnK5np31WfeQ": Kanal("Sevimli Ufaklıklar", "tt4196322"),
+    "UChQmItYgwNdZ_bmj5Kl8Mlg": Kanal("AnimaCars Türkçe"),
     # belgesel, yaşam ve dizi
     "UCuEgo07zsZr_FTcNTETRS5Q": Kanal("DMAX Türkiye"),
     "UCFRlf6tcfcWl1R1yQvR1IrA": Kanal("TLC Türkiye"),
@@ -162,6 +171,15 @@ KANALLAR: dict[str, Kanal] = {
     "UCgTcWtOn006b1br76DDbOKg": Kanal("Aşkın Cazibesi", surum=True),
     "UCS16oW9lkVwdgJlU1c9MMcA": Kanal("En İyi Hint Dizileri", surum=True),
     "UCi275wheNKiJeqx5f2vNrqw": Kanal("Efsane Hint Dizileri", surum=True),
+    "UCKQn6WoTpXi0CrPbxJkBT8w": Kanal("Sözüm Var Sevdaya", surum=True),
+    "UCuYoz2TqbombBQ2AZr_pHgA": Kanal("Seninle Yeniden", surum=True),
+    "UCCBHk7eyDPWT4nkPHxTuQIw": Kanal("Aşka Tutsak", surum=True),
+    "UC6seFp_7XJqy6zcgSHBpkKQ": Kanal("Aşk Yakar", surum=True),
+    "UCR0yFbf9w4K6Nk6kTcokXqQ": Kanal("İki Kız Kardeş", surum=True),
+    "UCrpTETMsDeEeRv4Wpe95row": Kanal("Bir Gönül Hikâyesi", surum=True),
+    "UCws6xOad0Pqd-pTeDez5x-Q": Kanal("Unutmayacağım", surum=True),
+    "UCu9Ok04w2h0C7Dxwfag8big": Kanal("Hayat Arkadaşım", surum=True),
+    "UCyLXfCOoBx8pfkQn0Twgwcg": Kanal("Kız Kardeşler", surum=True),
     # film dağıtımcıları
     "UCYCHeTWq8auCOnmnhnQLq-w": Kanal("Bir Film", isaret=True, film=True),
     "UCCrixbm-VmNrQkJ5bkieKsA": Kanal("Sinemood", isaret=True, film=True),
@@ -524,6 +542,12 @@ tt12987396 | Küçük Tren Titipo | Titipo Titipo | 2019 | kucuk tren titipo; ti
 tt3496230 | ALVINNN!!! ve Sincaplar | Alvinnn!!! and the Chipmunks | 2015 | alvinnn ve sincaplar | 20-46
 tt3968668 | Pororo | Pororo the Little Penguin | 2003 | pororo; pororo turkce; pororo turkish | 4-7
 tt8673042 | Polly Pocket | Polly Pocket | 2018 | polly pocket; polly pocket turkce; polly pocket turkiye | 18-26
+tt0417311 | Code Lyoko | Code Lyoko | 2003 | code lyoko | 18-30
+tt0367324 | Funky Cops | Funky Cops | 2003 | funky cops | 18-30
+tt0278855 | Vikingler Viki (Klasik) | Vicky the Viking | 1974 | vikingler viki | 18-30
+tt15816306 | Robot ARPO | ARPO: Robot Babysitter | 2021 | robot arpo; robot arpo turkce | 4-35
+tt4196322 | Sevimli Ufaklıklar | Little People | 2016 | sevimli ufakliklar; little people; little people sevimli ufakliklar | 4-15
+tt10051414 | AnimaCars | AnimaCars | 2018 | animacars; animaarabalar | 4-35
 """
 
 # Yalnız `surum` kanallarında yayınlananlar. Adları ("Masum", "Kafes") başka kanallarda
@@ -596,6 +620,14 @@ tt16218258 | Acil Durum Aşk | Dhadkan Zindaggi Kii | 2021 | acil durum ask; dha
 tt1934806 | Sasural Simar Ka | Sasural Simar Ka | 2011 | sasural simar ka | 11-140
 tt14046022 | Düş Peşinde | Udaariyaan | 2021 | dus pesinde; udaariyaan | 11-140
 tt8805994 | Kız Kardeşler | Shastri Sisters | 2014 | kiz kardesler; shastri sisters | 11-140
+tt13085534 | Sözüm Var Sevdaya | Ghum Hai Kisikey Pyaar Meiin | 2020 | sozum var sevdaya; ghum hai kisikey pyaar meiin | 11-140
+tt13937912 | Seninle Yeniden | Mehndi Hai Rachne Waali | 2021 | seninle yeniden; mehndi hai rachne waali | 11-140
+tt6856948 | Aşk Yakar | Zindagi Ki Mehek | 2016 | ask yakar; zindagi ki mehek | 11-140
+tt14302350 | İki Kız Kardeş | Sasural Simar Ka 2 | 2021 | iki kiz kardes; sasural simar ka 2 | 11-140
+tt7383658 | Bir Gönül Hikâyesi | Yeh Un Dinon Ki Baat Hai | 2017 | bir gonul hikayesi; yeh un dinon ki baat hai | 11-140
+tt4165798 | Hayat Arkadaşım | Humsafars | 2014 | hayat arkadasim; humsafars | 11-140
+tt3437690 | Unutmayacağım | Main Naa Bhoolungi | 2013 | unutmayacagim; main naa bhoolungi | 11-140
+tt11591580 | Aşka Tutsak | Barrister Babu | 2020 | aska tutsak; askin kanunu; barrister babu | 11-140
 """
 
 # Dizinin kanalında tek video olarak yayınlanan özel bölüm ve filmler
