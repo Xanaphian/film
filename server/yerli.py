@@ -39,6 +39,14 @@ FILM_KANALI = {
 # YouTube'da kısa adıyla yayınlananlar
 KISA = {"behzat c bir ankara polisiyesi": "behzat c"}
 
+# Resmî kanalda birkaç sürümü olan filmlerde kesilmemiş olanı (IMDb → video).
+# Salako: "FULL HD" sürümünde (lSu7Wc5lgXc) 8:30 dolayındaki 90 saniyelik sahne yok.
+KESILMEMIS = {
+    "tt0253623": {"id": "_ngiW8VDcx0", "ad": "Salako | Restorasyonlu 4K", "kanal": "ARZU FİLM", "sure": 5205},
+}
+# yt-dlp'nin video gerçekten yoksa söyledikleri (sunucunun bot sanılması bunlardan değil)
+KALKMIS = re.compile(r"video (is )?(unavailable|not available|private)|private video|has been removed|no longer available|account .*terminated", re.I)
+
 KOTU = re.compile(
     r"\b(fragman\w*|trailer|teaser|kamera arkasi|tanitim\w*|ozet\w*|sahne\w*|klip\w*|shorts|reaction|tepki\w*|kisa versiyon|tum bolumler\w*|"
     r"en sevilen|en iyi\w*|kolaj\w*|derleme\w*|neler oldu|canli|muzik\w*|english|subtitles?|with|epizoda|capitulo|episodio|episode)\b"
@@ -188,6 +196,21 @@ def bul(ad: str, ad2: str = "", dizi: bool = True, bolum: int = 0, sezon: int | 
     return None
 
 
+def kesilmemis(imdb: str, al: Callable[[str], tuple[str, bool]] = _kanal) -> dict | None:
+    """Elle seçilmiş kesilmemiş sürüm. Video kalkmışsa None döner, her zamanki arama yapılır.
+    YouTube sunucuyu bot sanıp yanıt vermezse de bu sürüm verilir: sayfa gömülü oynatıcıyla açar."""
+    v = KESILMEMIS.get(imdb)
+    if not v:
+        return None
+    try:
+        al(v["id"])
+    except Exception as h:  # yt-dlp hataları çok çeşitli
+        log.warning("kesilmemiş sürüm %s: %s", imdb, h)
+        if KALKMIS.search(str(h)):
+            return None
+    return dict(v)
+
+
 def numara(bolumler: list[dict], sezon: int, bolum: int) -> int:
     """Bölümün dizinin başından beri kaçıncı olduğu. Sezonda kaldığı yerden süren
     numaralarla (27, 28…) ya da 1'den başlayanlarla aynı sonucu verir."""
@@ -224,7 +247,7 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
         turk = ek.get("original_language") == "tr" or (not ek and "turkey" in (m.get("country") or "").lower())
         on = m.get("preview") or {}
         v = {
-            "ad": ek.get("original_title") or on.get("name") or ad, "ad2": ad,
+            "imdb": m.get("imdb_id") or id, "ad": ek.get("original_title") or on.get("name") or ad, "ad2": ad,
             "yil": int((re.findall(r"^\d{4}", on.get("year") or "") or ["0"])[0]),
             "sure": int((re.findall(r"\d+", m.get("runtime") or "") or ["0"])[0]),
             "bolumler": m.get("episodes") or [],
@@ -248,7 +271,8 @@ def make_router(current_account: Callable[..., int], cekirdek: Callable[[str, di
             if not y:
                 return {"video": None}
             n = numara(y["bolumler"], sezon or 0, bolum or 0) if kind == "Series" else 0
-            v = ara(y["ad"], y["ad2"], kind == "Series", n, sezon, bolum, y["yil"], y["sure"])
+            v = kesilmemis(y["imdb"]) if kind == "Movie" else None
+            v = v or ara(y["ad"], y["ad2"], kind == "Series", n, sezon, bolum, y["yil"], y["sure"])
         except Exception as h:  # yt-dlp hataları çok çeşitli; kullanıcı öbür kaynaktan izler
             log.warning("yerli arama %s %s: %s", id, bolum, h)
             return {"video": None}
