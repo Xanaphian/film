@@ -158,7 +158,18 @@ main{padding-top:64px;min-height:100vh}
 #gomulu{position:fixed;inset:0;background:#000;z-index:30}
 #gomUst{height:52px;display:flex;align-items:center;gap:12px;padding:0 18px;font-weight:600}
 #gomUst .geri{font-size:30px;cursor:pointer;padding:0 8px}
-#gomKap{position:absolute;left:0;right:0;top:52px;bottom:0}
+#gomKap{position:absolute;left:0;right:0;top:52px;bottom:92px}
+#gomBar{position:absolute;left:0;right:0;bottom:0;height:92px;box-sizing:border-box;padding:14px 28px 0;background:#000}
+#gomCubuk{position:relative;flex:1;height:5px;background:rgba(255,255,255,.25);border-radius:3px;cursor:pointer}
+#gomCubuk:hover{height:7px}
+#gomDolu{position:absolute;left:0;top:0;bottom:0;width:0;background:#fff;border-radius:3px}
+#gomZaman{font-size:13px;color:#ddd;font-variant-numeric:tabular-nums;white-space:nowrap}
+#gomSesCubuk{width:90px;accent-color:#fff}
+#gomDuzen.sec{background:rgba(255,255,255,.2)}
+/* tam ekranda fare durunca çubuklar çekilir; altta kalan ince şeride gelince döner */
+#gomulu.gizli #gomUst,#gomulu.gizli #gomBar>div{display:none}
+#gomulu.gizli #gomKap{top:0;bottom:6px}
+#gomulu.gizli #gomBar{height:6px;padding:0}
 #hazir{position:fixed;inset:0;background:#000;z-index:30}
 #hazir .icer{position:absolute;left:0;right:0;top:40%;text-align:center}
 #hazir .donen{margin:0 auto}
@@ -255,6 +266,19 @@ main{padding-top:64px;min-height:100vh}
 <div class="ekran" id="gomulu">
   <div id="gomUst"><span class="geri" id="gomGeri" title="Geri (Esc)">‹</span><span id="gomAd"></span><span style="flex:1"></span><button class="odug" id="gomKopya">Başka kopya</button><button class="odug" id="gomSonraki">Sonraki bölüm ▸</button></div>
   <div id="gomKap"></div>
+  <div id="gomBar">
+    <div class="cubukSatir"><div id="gomCubuk"><div id="gomDolu"></div></div><div id="gomZaman">0:00 / 0:00</div></div>
+    <div class="dugSatir">
+      <button class="odug buyuk" id="gomDur" title="Oynat / durdur (boşluk)">❚❚</button>
+      <button class="odug" id="gomGeri10" title="10 sn geri (←)">↺ 10</button>
+      <button class="odug" id="gomIleri10" title="10 sn ileri (→)">10 ↻</button>
+      <button class="odug" id="gomSesBtn" title="Sesi kapat (M)">🔊</button><input type="range" id="gomSesCubuk" min="0" max="100" step="5" value="100">
+      <span class="bosluk"></span>
+      <button class="odug" id="gomAltBtn" title="Altyazı (C)">Altyazı: Kapalı</button>
+      <button class="odug" id="gomDuzen" title="YouTube'un ⚙ menüsü: görüntü kalitesi ve ses dili">Kalite / dil</button>
+      <button class="odug" id="gomTamBtn" title="Tam ekran (F)">⛶</button>
+    </div>
+  </div>
 </div>
 
 <div class="ekran" id="oynat">
@@ -324,7 +348,7 @@ function goster(ad, yiginla) {
   simdiki = ad;
   document.body.style.overflow = ad === 'oynat' || ad === 'gomulu' || ad === 'hazir' ? 'hidden' : '';
   if ((ad === 'ana' || ad === 'detay') && onceki !== ad) window.scrollTo(0, kaydirma[ad] || 0);
-  if (ad !== 'oynat' && document.fullscreenElement) { try { document.exitFullscreen(); } catch (x) {} }
+  if (ad !== 'oynat' && ad !== 'gomulu' && document.fullscreenElement) { try { document.exitFullscreen(); } catch (x) {} }
 }
 function geriGit() {
   if (simdiki === 'oynat' || simdiki === 'gomulu') { gomOku(); oynaticiKapat(); return; }
@@ -1508,6 +1532,66 @@ function gomBirak() {
   try { g.o.destroy(); } catch (e) {}
   $('gomKap').innerHTML = '';
 }
+// YouTube'un düğmeleri kapalı açılır, denetim sayfanın kendi çubuğundadır. Videonun üstüne
+// bir şey konmaz: YouTube oynatıcının örtülmesine izin vermiyor, "Reklamı geç" de tıklanabilmeli.
+// "Kalite / dil" YouTube'un ⚙ menüsü için aynı yerden düğmeli oynatıcıyı açar.
+var gomAltAcik = false;
+function gomKur(g, id, bas, olmadi) {
+  $('gomKap').innerHTML = '<div id="gomYer"></div>';
+  g.altIlk = false;
+  clearTimeout(g.sinir);
+  g.sinir = setTimeout(olmadi, 20000);
+  var o = g.o = new YT.Player('gomYer', { width: '100%', height: '100%', videoId: id,
+    playerVars: { autoplay: 1, start: bas, hl: 'tr', rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, controls: g.duzen ? 1 : 0, disablekb: g.duzen ? 0 : 1 },
+    events: {
+      onReady: function () { if (gom !== g || g.o !== o) return; clearTimeout(g.sinir); gomSesUygula(); gomAltyazi(); try { o.playVideo(); } catch (e) {} },
+      onError: function () { if (g.o === o) olmadi(); },
+      onApiChange: function () { if (gom === g && g.o === o) gomAltyazi(); },
+      onStateChange: function (e) {
+        if (gom !== g || g.o !== o) return;
+        gomAltyazi();
+        if (e.data === 1) g.altIlk = true;
+        gomCiz();
+        if (e.data === 0) { gomOku(); kaydet(true); if (iz.sonrakiBolum) sonrakiBolumAc(); }
+        if (e.data === 2) { gomOku(); kaydet(true); }
+      }
+    } });
+}
+// Altyazı izleyenin YouTube tercihine göre kendiliğinden açılabiliyor; boş parça seçmek kapatır.
+// (unloadModule yetmiyor, video sürünce altyazı geri geliyor.) YouTube'un kendi düğmeleri
+// açıkken video başladıktan sonra karışılmaz.
+function gomAltyazi(elle) {
+  if (!gom || (gomAltAcik && !elle) || (gom.duzen && gom.altIlk && !elle)) return;
+  try {
+    var o = gom.o;
+    if (!gomAltAcik) { o.setOption('captions', 'track', {}); return; }
+    var l = o.getOption('captions', 'tracklist', { includeAsr: true }) || [], p = null;
+    for (var i = 0; i < l.length; i++) if (l[i].languageCode === 'tr') { p = l[i]; break; }
+    p = p || l[0] || o.getOption('captions', 'track');
+    o.loadModule('captions');
+    o.setOption('captions', 'track', { languageCode: (p && p.languageCode) || 'tr' });
+  } catch (e) {}
+}
+function gomAltDegis() { gomAltAcik = !gomAltAcik; gomAltyazi(true); gomCiz(); }
+function gomDuzenDegis() {
+  if (!gom || !gom.o) return;
+  gomOku();
+  var g = gom;
+  g.duzen = !g.duzen;
+  try { g.o.destroy(); } catch (e) {}
+  gomKur(g, g.id, Math.floor(iz.gom.t), g.olmadi);
+  gomCiz();
+}
+function gomDurOynat() { try { if (gom.o.getPlayerState() === 1) gom.o.pauseVideo(); else gom.o.playVideo(); } catch (e) {} }
+function gomSar(sn) { try { gomGit(gom.o.getCurrentTime() + sn); } catch (e) {} }
+function gomGit(t) {
+  try { t = Math.max(0, Math.min((gom.o.getDuration() || t + 2) - 2, t)); gom.o.seekTo(t, true); iz.gom.t = t; gomCiz(); } catch (e) {}
+}
+function gomCubukTikla(e) {
+  if (!gom || !iz || !iz.gom.d) return;
+  var r = $('gomCubuk').getBoundingClientRect();
+  gomGit((e.clientX - r.left) / r.width * iz.gom.d);
+}
 function gomuluOynat(id, kaynak) {
   var no = iz.no, g = null;
   var olmadi = function () {
@@ -1525,27 +1609,17 @@ function gomuluOynat(id, kaynak) {
     iz.s = { url: '', dosya: {}, kaynak: kaynak };
     iz.gom = { t: 0, d: 0 };
     // çok sesli videoda dili YouTube seçer, dışarıdan seçilemiyor
-    $('gomAd').textContent = iz.etiket + (iz.resmi && iz.resmi.dt._resmi[iz.resmi.i].cok_dilli ? ' · Ses Türkçe değilse: ⚙ → Ses parçası → Türkçe' : '');
-    $('gomKap').innerHTML = '<div id="gomYer"></div>';
+    $('gomAd').textContent = iz.etiket + (iz.resmi && iz.resmi.dt._resmi[iz.resmi.i].cok_dilli ? ' · Ses Türkçe değilse: Kalite / dil → ⚙ → Ses parçası → Türkçe' : '');
     goster('gomulu');
     bolumDugmesi();
     $('gomSonraki').style.display = iz.sonrakiBolum ? 'inline-block' : 'none';
     $('gomKopya').style.display = iz.resmi ? 'none' : 'inline-block';
-    g = gom = { o: null };
+    g = gom = { o: null, duzen: false };
     var bas = iz.o.baslangic > 5 ? Math.floor(iz.o.baslangic - 5) : 0;
-    g.sinir = setTimeout(olmadi, 20000);
-    g.o = new YT.Player('gomYer', { width: '100%', height: '100%', videoId: id,
-      playerVars: { autoplay: 1, start: bas, hl: 'tr', rel: 0, playsinline: 1 },
-      events: {
-        onReady: function () { if (gom === g) { clearTimeout(g.sinir); try { g.o.playVideo(); } catch (e) {} } },
-        onError: olmadi,
-        onStateChange: function (e) {
-          if (gom !== g) return;
-          if (e.data === 0) { gomOku(); kaydet(true); if (iz.sonrakiBolum) sonrakiBolumAc(); }
-          if (e.data === 2) { gomOku(); kaydet(true); }
-        }
-      } });
-    g.saat = setInterval(function () { if (gom !== g) return; gomOku(); if (Date.now() - iz.sonKayit > 15000) kaydet(); }, 1000);
+    g.id = id; g.olmadi = olmadi;
+    gomKur(g, id, bas, olmadi);
+    gomCiz();
+    g.saat = setInterval(function () { if (gom !== g) return; gomOku(); gomCiz(); if (Date.now() - iz.sonKayit > 15000) kaydet(); }, 1000);
   }, olmadi);
 }
 function gomOku() {
@@ -1554,15 +1628,72 @@ function gomOku() {
 function gomTus(k) {
   if (!gom) return false;
   try {
-    var o = gom.o, sn = { 37: -10, 52: -10, 412: -10, 227: -10, 39: 10, 54: 10, 417: 10, 228: 10, 55: -60, 57: 60, 49: -300, 51: 300 }[k];
-    if (sn) o.seekTo(Math.max(0, o.getCurrentTime() + sn), true);
-    else if (k === 13 || k === 53 || k === 32 || k === 19 || k === 415 || k === 10252 || k === 463 || k === 179) { if (o.getPlayerState() === 1) o.pauseVideo(); else o.playVideo(); }
-    else if (k === 425 && iz && iz.sonrakiBolum) sonrakiBolumAc();
+    var sn = { 37: -10, 52: -10, 412: -10, 227: -10, 39: 10, 54: 10, 417: 10, 228: 10, 55: -60, 57: 60, 49: -300, 51: 300 }[k];
+    if (sn) gomSar(sn);
+    else if (k === 13 || k === 53 || k === 32 || k === 19 || k === 415 || k === 10252 || k === 463 || k === 179) gomDurOynat();
+    else if (k === 38 || k === 40) gomSes(gomSesi.duzey + (k === 38 ? 10 : -10));
+    else if (k === 67) gomAltDegis();
+    else if (k === 70) gomTam();
+    else if (k === 77) gomSes(gomSesi.duzey, !gomSesi.kapali);
+    else if ((k === 78 || k === 425) && iz && iz.sonrakiBolum) sonrakiBolumAc();
     else return false;
+    gomBarGoster();
   } catch (e) {}
   return true;
 }
 $('gomGeri').onclick = geriYap;
+// çubuk, süre ve düğme yazıları
+function gomCiz() {
+  if (!gom || !iz || !iz.gom) return;
+  var t = iz.gom.t, d = iz.gom.d, durum = -1;
+  try { durum = gom.o.getPlayerState(); } catch (e) {}
+  $('gomDolu').style.width = (d ? Math.min(100, t / d * 100) : 0) + '%';
+  $('gomZaman').textContent = sureYaz(t) + ' / ' + sureYaz(d);
+  $('gomDur').textContent = durum === 2 || durum === 0 || durum === 5 ? '▶' : '❚❚';
+  $('gomAltBtn').textContent = 'Altyazı: ' + (gomAltAcik ? 'Açık' : 'Kapalı');
+  $('gomDuzen').className = 'odug' + (gom.duzen ? ' sec' : '');
+  if (durum === 2) gomBarGoster();
+}
+var gomSesi = { duzey: 100, kapali: false };
+function gomSes(duzey, kapali) {
+  gomSesi.duzey = Math.max(0, Math.min(100, duzey));
+  gomSesi.kapali = !!kapali;
+  gomSesUygula();
+}
+function gomSesUygula() {
+  try { gom.o.setVolume(gomSesi.duzey); if (gomSesi.kapali) gom.o.mute(); else gom.o.unMute(); } catch (e) {}
+  $('gomSesCubuk').value = gomSesi.kapali ? 0 : gomSesi.duzey;
+  $('gomSesBtn').textContent = gomSesi.kapali || !gomSesi.duzey ? '🔇' : '🔊';
+}
+function gomTam() {
+  try { if (document.fullscreenElement) document.exitFullscreen(); else $('gomulu').requestFullscreen(); } catch (e) {}
+}
+var gomBarAn = 0;
+function gomBarGoster() { gomBarAn = Date.now(); $('gomulu').classList.remove('gizli'); }
+document.addEventListener('mousemove', function () { if (simdiki === 'gomulu') gomBarGoster(); });
+document.addEventListener('fullscreenchange', gomBarGoster);
+setInterval(function () {
+  if (simdiki === 'gomulu' && gom && !gom.duzen && document.fullscreenElement && !$('gomBar').matches(':hover') && Date.now() - gomBarAn > 3000) $('gomulu').classList.add('gizli');
+}, 500);
+// videoya tıklanınca klavye YouTube'a geçer; kısayollar çalışsın diye sayfaya geri alınır
+window.addEventListener('blur', function () {
+  setTimeout(function () {
+    var a = document.activeElement;
+    if (gom && !gom.duzen && a && a.tagName === 'IFRAME') { a.blur(); window.focus(); }
+  }, 0);
+});
+$('gomCubuk').onclick = gomCubukTikla;
+$('gomDur').onclick = gomDurOynat;
+$('gomGeri10').onclick = function () { gomSar(-10); };
+$('gomIleri10').onclick = function () { gomSar(10); };
+$('gomSesBtn').onclick = function () { gomSes(gomSesi.duzey, !gomSesi.kapali); };
+$('gomSesCubuk').oninput = function () { gomSes(+this.value); };
+$('gomTamBtn').onclick = gomTam;
+// boşluk tuşu, en son basılan düğmeye değil oynat/durdur'a gitsin
+$('gomulu').addEventListener('click', function (e) { var b = e.target.closest && e.target.closest('button'); if (b) b.blur(); });
+$('gomSesCubuk').onchange = function () { this.blur(); };
+$('gomAltBtn').onclick = gomAltDegis;
+$('gomDuzen').onclick = gomDuzenDegis;
 $('gomSonraki').onclick = function () { sonrakiBolumAc(); };
 $('gomKopya').onclick = function () { gomOku(); kaydet(true); iz.o.baslangic = iz.gom.t; iz.basa = false; iz.zorla = false; gomBirak(); sonrakiKaynak('Başka kopya deneniyor…'); };
 
@@ -2041,8 +2172,8 @@ document.addEventListener('keydown', function (e) {
     if (bitti) { e.preventDefault(); kontrolGoster(v.paused); }
     return;
   }
-  if (e.key === 'Escape' && (simdiki === 'detay' || simdiki === 'resmi' || simdiki === 'gomulu' || simdiki === 'hazir')) { e.preventDefault(); geriYap(); }
-  else if (simdiki === 'gomulu' && (e.keyCode === 32 || e.keyCode === 37 || e.keyCode === 39) && gomTus(e.keyCode)) e.preventDefault();
+  if (e.key === 'Escape' && !document.fullscreenElement && (simdiki === 'detay' || simdiki === 'resmi' || simdiki === 'gomulu' || simdiki === 'hazir')) { e.preventDefault(); geriYap(); }
+  else if (simdiki === 'gomulu' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.keyCode === 32 && hedef === 'BUTTON') && [32, 37, 38, 39, 40, 67, 70, 77, 78].indexOf(e.keyCode) >= 0 && gomTus(e.keyCode)) e.preventDefault();
   if (e.key === '/' && simdiki === 'ana') { e.preventDefault(); $('araKutu').focus(); }
 });
 
