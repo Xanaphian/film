@@ -28,15 +28,15 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import anthropic
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from PIL import Image
-from pydantic import BaseModel, Field
+from PIL import Image, ImageOps
+from pydantic import BaseModel, Field, StringConstraints
 
 log = logging.getLogger("naphian")
 logging.basicConfig(level=logging.INFO)
@@ -209,6 +209,7 @@ def _hash_token(tok: str) -> str:
 def new_session(account_id: int) -> str:
     tok = secrets.token_urlsafe(32)
     with db() as c:
+        c.execute("DELETE FROM sessions WHERE expires<?", (now(),))
         c.execute(
             "INSERT INTO sessions VALUES (?,?,?,?)",
             (_hash_token(tok), account_id, now(), now() + SESSION_DAYS * 86400),
@@ -280,7 +281,8 @@ def claude() -> anthropic.Anthropic:
 
 
 def _record_spend(model: str, usage: Any) -> None:
-    pin, pout = PRICES.get(model, (4.0, 20.0))
+    # yanıttaki ad tarihli olabilir (claude-haiku-5-5-20261001)
+    pin, pout = next((f for ad, f in PRICES.items() if model.startswith(ad)), (4.0, 20.0))
     inp = (getattr(usage, "input_tokens", 0) or 0) + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
     usd = inp * pin / 1e6 + (getattr(usage, "output_tokens", 0) or 0) * pout / 1e6
     with db() as c:
@@ -436,6 +438,9 @@ def login(body: Creds):
     if not ok:
         fails.append(time.time())
         _login_fail[key] = fails
+        if len(_login_fail) > 5000:
+            for k in [k for k, t in list(_login_fail.items()) if t[-1] < time.time() - 600]:
+                _login_fail.pop(k, None)
         raise HTTPException(401, "Kullanıcı adı ya da şifre yanlış")
     _login_fail.pop(key, None)
     if ph.check_needs_rehash(row["pw_hash"]):
@@ -458,7 +463,7 @@ class ChangePw(BaseModel):
 
 
 @app.post("/api/password")
-def change_password(body: ChangePw, acc: int = Depends(current_account)):
+def change_password(body: ChangePw, acc: int = Depends(current_account), authorization: str = Header(default="")):
     with db() as c:
         row = c.execute("SELECT pw_hash FROM accounts WHERE id=?", (acc,)).fetchone()
     try:
@@ -467,6 +472,8 @@ def change_password(body: ChangePw, acc: int = Depends(current_account)):
         raise HTTPException(403, "Eski şifre yanlış")
     with db() as c:
         c.execute("UPDATE accounts SET pw_hash=? WHERE id=?", (ph.hash(body.new_password), acc))
+        # şifreyi bilen başka biri varsa onun oturumu da kapansın; bu cihazınki sürer
+        c.execute("DELETE FROM sessions WHERE account_id=? AND token_hash<>?", (acc, _hash_token(authorization[7:].strip())))
     return {"ok": True}
 
 
@@ -482,13 +489,13 @@ def me(acc: int = Depends(current_account)):
 
 
 class ProfileIn(BaseModel):
-    name: str = Field(min_length=1, max_length=20)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
     color: int = 0
     is_kid: bool = False
 
 
 class ProfilePatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=20)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)] | None = None
     color: int | None = None
     is_kid: bool | None = None
 
@@ -501,7 +508,7 @@ def create_profile(body: ProfileIn, acc: int = Depends(current_account)):
             raise HTTPException(400, f"Bir hesapta en fazla {MAX_PROFILES} profil olabilir")
         cur = c.execute(
             "INSERT INTO profiles (account_id, name, color, is_kid, created) VALUES (?,?,?,?,?)",
-            (acc, body.name.strip(), body.color % 8, int(body.is_kid), now()),
+            (acc, body.name, body.color % 8, int(body.is_kid), now()),
         )
         row = c.execute("SELECT * FROM profiles WHERE id=?", (cur.lastrowid,)).fetchone()
     return profile_out(row)
@@ -512,7 +519,7 @@ def patch_profile(pid: int, body: ProfilePatch, acc: int = Depends(current_accou
     own_profile(acc, pid)
     with db() as c:
         if body.name is not None:
-            c.execute("UPDATE profiles SET name=? WHERE id=?", (body.name.strip(), pid))
+            c.execute("UPDATE profiles SET name=? WHERE id=?", (body.name, pid))
         if body.color is not None:
             c.execute("UPDATE profiles SET color=? WHERE id=?", (body.color % 8, pid))
         if body.is_kid is not None:
@@ -535,13 +542,17 @@ def delete_profile(pid: int, acc: int = Depends(current_account)):
 
 
 @app.post("/api/profiles/{pid}/avatar")
-async def upload_avatar(pid: int, file: UploadFile = File(...), acc: int = Depends(current_account)):
+def upload_avatar(pid: int, file: UploadFile = File(...), acc: int = Depends(current_account)):
     p = own_profile(acc, pid)
-    raw = await file.read(8 * 1024 * 1024 + 1)
+    raw = file.file.read(8 * 1024 * 1024 + 1)
     if len(raw) > 8 * 1024 * 1024:
         raise HTTPException(413, "Resim 8 MB'tan büyük olamaz")
     try:
-        img = Image.open(io.BytesIO(raw))
+        # telefon fotoğrafı yan kaydedilir, dik duruşu EXIF'te yazar
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
+        if img.has_transparency_data:   # saydam yer siyah çıkmasın
+            img = img.convert("RGBA")
+            img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img)
         img = img.convert("RGB")
     except Exception:
         raise HTTPException(400, "Resim okunamadı (PNG, JPG ya da WEBP olmalı)")
@@ -743,7 +754,7 @@ def title_social(title_id: str, profile: int = 0, acc: int = Depends(current_acc
 
 class CommentIn(BaseModel):
     profile_id: int
-    text: str = Field(min_length=1, max_length=1000)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 def _comments(title_id: str) -> list[dict]:
@@ -786,7 +797,7 @@ def post_comment(title_id: str, body: CommentIn, acc: int = Depends(current_acco
             raise HTTPException(429, "Biraz yavaş, bir dakika bekle")
         c.execute(
             "INSERT INTO comments (title_id, profile_id, text, created) VALUES (?,?,?,?)",
-            (title_id[:64], body.profile_id, body.text.strip(), now()),
+            (title_id[:64], body.profile_id, body.text, now()),
         )
     return _comments(title_id)
 
@@ -809,7 +820,7 @@ def delete_comment(cid: int, acc: int = Depends(current_account)):
 
 class ChatIn(BaseModel):
     profile_id: int
-    text: str = Field(min_length=1, max_length=1000)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     room: str = Field(default="genel", max_length=32)
 
 
@@ -856,7 +867,7 @@ def post_chat(body: ChatIn, acc: int = Depends(current_account)):
             raise HTTPException(429, "Çok hızlı yazıyorsun, birkaç saniye bekle")
         cur = c.execute(
             "INSERT INTO chat (room, profile_id, text, created) VALUES (?,?,?,?)",
-            (body.room, body.profile_id, body.text.strip(), now()),
+            (body.room, body.profile_id, body.text, now()),
         )
     return {"id": cur.lastrowid}
 
@@ -1359,9 +1370,9 @@ async def cekirdek(yol: str, request: Request, acc: int = Depends(current_accoun
     if altyazi and isinstance(veri.get("sonuc"), list):
         try:
             video = _video_anahtari(json.loads(govde or b"{}").get("hint") or {})
-        except ValueError:
+        except (ValueError, AttributeError):
             video = ""
-        sonuc = [_kayma_uygula(video, ad, metin) for ad, metin in veri["sonuc"]]
+        sonuc = await run_in_threadpool(lambda: [_kayma_uygula(video, ad, metin) for ad, metin in veri["sonuc"]])
         # bu videoya uymadığı (başka kesim/bölüm) bilinen altyazılar sona: uygulamalar
         # her dilde listedeki ilk altyazıyı açar
         sonuc.sort(key=lambda x: x[2])
@@ -1556,8 +1567,11 @@ def _tv_resim_yaz(yol: Path, veri: bytes) -> None:
 
 @app.get("/tv/resim")
 def tv_resim(u: str, g: int = 0):
-    p = urlparse(u)
-    host = (p.hostname or "").lower()
+    try:
+        p = urlparse(u)
+        host = (p.hostname or "").lower()
+    except ValueError:
+        raise HTTPException(404)
     if p.scheme not in ("http", "https") or not any(host == k or host.endswith("." + k) for k in TV_RESIM_KOKLER):
         raise HTTPException(404)
     basliklar = {"Cache-Control": "public, max-age=604800"}
@@ -1570,7 +1584,7 @@ def tv_resim(u: str, g: int = 0):
             pass
     try:
         r = _tv_http.get(u)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL):
         raise HTTPException(502)
     tur = r.headers.get("content-type", "")
     if r.status_code != 200 or not tur.startswith("image/") or len(r.content) > 8_000_000:

@@ -655,7 +655,7 @@ class Liste:
             dosya, simdi = self.klasor / f"{kanal}.json", time.time()
             e = self._oku(dosya)
             tam = not e or simdi - e["tam"] > TAM_YENILE
-            if not tam and simdi - e["bakildi"] < YENI_BAK:
+            if e and simdi - e["bakildi"] < YENI_BAK:
                 continue
             try:
                 yeni = al(kanal, None if tam else 60)
@@ -666,6 +666,7 @@ class Liste:
                 # geçici kesinti listeyi boşaltmasın
                 if e and len(yeni) < len(e["videolar"]) // 2:
                     log.warning("kanal eksik geldi %s: %d", KANALLAR[kanal].ad, len(yeni))
+                    self._yaz(dosya, {**e, "bakildi": simdi})   # yarım saatte bir baştan alınmasın
                     continue
                 degisti += not e or yeni != e["videolar"]
                 self._yaz(dosya, {"tam": simdi, "bakildi": simdi, "videolar": yeni})
