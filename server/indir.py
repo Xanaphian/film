@@ -76,7 +76,7 @@ def _probe(url: str, diller: tuple[str, ...]) -> tuple[float, int | None]:
     if not sesler:
         return sure, None
     for dil in diller:
-        i = next((i for i, s in enumerate(sesler) if (s.get("tags") or {}).get("language") == dil), None)
+        i = next((i for i, s in enumerate(sesler) if str((s.get("tags") or {}).get("language") or "").lower() == dil), None)
         if i is not None:
             return sure, i
     return sure, 0

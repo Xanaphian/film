@@ -417,7 +417,12 @@ function geriGit() {
 }
 
 // ---------------------------------------------------------------- giriş
-function girisGoster() { goster('giris'); $('hata').textContent = ''; }
+function girisGoster() {
+  if (simdiki === 'giris') return;   // art arda gelen yanıtlar yazılanı bölmesin
+  if (iz) oynatmaBirak();            // oturum film sırasında kapandı: arkada oynamayı sürdürmesin
+  geriYigini = [];
+  goster('giris'); $('hata').textContent = '';
+}
 $('girBtn').onclick = function () {
   var k = $('kAdi').value.trim(), s = $('kSifre').value;
   if (!k || !s) { $('hata').textContent = 'Kullanıcı adı ve şifreyi yaz'; return; }
@@ -2408,6 +2413,11 @@ $('gomKopya').onclick = function () { gomOku(); kaydet(true); iz.o.baslangic = i
 function oynaticiKapat() {
   kaydet(true);
   oynatmaOlcumu();
+  oynatmaBirak();
+  if (geriYigini.length) { goster(geriYigini.pop()); if (simdiki === 'detay' && detayVeri) detayDugmeleri(); }
+  else anaGoster('ev');
+}
+function oynatmaBirak() {
   hazirlikNo++;
   sarmaBirak();
   v.pause();
@@ -2416,8 +2426,6 @@ function oynaticiKapat() {
   $('alt').innerHTML = '';
   kutuKapat();
   iz = null;
-  if (geriYigini.length) { goster(geriYigini.pop()); if (simdiki === 'detay' && detayVeri) detayDugmeleri(); }
-  else anaGoster('ev');
 }
 
 function durDugmesi() { $('durBtn').innerHTML = ikon(v.paused ? 'oynat' : 'dur'); $('tuslar').style.display = v.paused && $('kontrol').className === 'acik' ? 'block' : 'none'; }
@@ -2456,6 +2464,8 @@ function sarUygula() {
   if (!h || simdiki !== 'oynat' || !iz || !iz.s) { sarma = null; return; }
   iz.koru = 0;
   iz.sonYer = { s: iz.s, t: h.t };
+  // bittikten sonra geri sarıldı: "izlendi" yazılmaz, sonunda sıradaki bölüm yine sorulur
+  if (iz.bitti && h.t < v.duration - 10) { iz.bitti = false; iz.bitis = 0; }
   h.n++; h.son = iz.sarAn = Date.now(); h.c0 = v.currentTime;
   var surdur = h.n === 3 && !v.paused;   // bazı televizyonlar yalnız durmuşken sarıyor
   if (surdur) v.pause();

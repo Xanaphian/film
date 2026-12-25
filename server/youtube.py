@@ -272,8 +272,6 @@ def _coz(video_id: str, tek: int = 0) -> dict:
     bitis = time.time() + 5 * 3600
     with _kilit:
         _akis[anahtar] = {"v": _kaynak(v), "a": _kaynak(a) if a else None, "bitis": bitis}
-        for k in [k for k, x in _akis.items() if x["bitis"] < time.time()]:
-            del _akis[k]
     kok = f"/api/youtube/akis/{anahtar}"
     return {
         "video": f"{kok}/v",
@@ -345,6 +343,10 @@ def make_router(current_account: Callable[..., int]) -> APIRouter:
                 raise HTTPException(503, "YouTube şu an sunucuya video vermiyor")
             raise HTTPException(502, "YouTube videosu açılamadı")
         with _kilit:
+            for k in [k for k, x in _akis.items() if x["bitis"] < time.time()]:
+                del _akis[k]
+            for k in [k for k, x in _hazir.items() if x[0] < time.time()]:
+                del _hazir[k]
             # aynı video kısa süre içinde tekrar açılırsa aynı akış kullanılır
             # (canlı yayın bitebilir: o kısa süre saklanır)
             _hazir[f"{video_id}/{tek}"] = (time.time() + (600 if yanit.get("canli") else 3 * 3600), yanit)
