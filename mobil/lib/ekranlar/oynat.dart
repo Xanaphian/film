@@ -244,6 +244,10 @@ Future<void> kaldigiYerdenIzle(BuildContext context, GecmisKaydi e) async {
     e = l.firstWhere((x) => x.anahtar == e.anahtar, orElse: () => e);
   } catch (_) {}
   if (!context.mounted) return;
+  if (e.resmi != null) {
+    final bolum = e.sezon != null && e.bolum != null ? ' · S${e.sezon} B${e.bolum}' : '';
+    return youtubeOynat(context, e.resmi!, '${e.baslik}$bolum', kayit: e);
+  }
   await izle(context, e.hedef, e.kaynak, null, onceki: e);
 }
 
@@ -277,9 +281,11 @@ Future<void> indirileniOynat(BuildContext context, Indirme d) async {
   ));
 }
 
-Future<void> youtubeOynat(BuildContext context, String id, String baslik) async {
+/// `kayit` verilirse (resmî Türkçe bölüm) kaldığı yer tutulur ve oradan başlar.
+Future<void> youtubeOynat(BuildContext context, String id, String baslik, {GecmisKaydi? kayit}) async {
+  final bas = kayit != null && !kayit.bitti && kayit.konum > 5 ? kayit.konum : null;
   await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
-    builder: (_) => _HazirlaSayfasi.youtube(youtubeId: id, baslik: baslik),
+    builder: (_) => _HazirlaSayfasi.youtube(youtubeId: id, baslik: baslik, kayit: kayit, bas: bas),
   ));
 }
 
@@ -295,11 +301,9 @@ class _HazirlaSayfasi extends StatefulWidget {
       : youtubeId = null,
         baslik = hedef.etiket;
 
-  const _HazirlaSayfasi.youtube({required String this.youtubeId, required this.baslik})
+  const _HazirlaSayfasi.youtube({required String this.youtubeId, required this.baslik, this.kayit, this.bas})
       : hedef = null,
-        kaynak = null,
-        kayit = null,
-        bas = null;
+        kaynak = null;
 
   @override
   State<_HazirlaSayfasi> createState() => _HazirlaSayfasiState();
@@ -332,7 +336,7 @@ class _HazirlaSayfasiState extends State<_HazirlaSayfasi> {
       if (widget.youtubeId != null) {
         setState(() => _durum = 'YouTube hazırlanıyor…');
         final (video, ses) = await youtubeHazirla(widget.youtubeId!);
-        oynatici = OynaticiSayfasi(url: video, sesUrl: ses, baslik: widget.baslik);
+        oynatici = OynaticiSayfasi(url: video, sesUrl: ses, baslik: widget.baslik, turkce: widget.kayit != null, kayit: widget.kayit, bas: widget.bas);
       } else {
         final h = widget.hedef!;
         var ilk = widget.kaynak!;
@@ -547,6 +551,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   bool _geciliyor = false;
   String? _asilSes; // dosyada seçili ses izi
   SubtitleTrack? _asilAltyazi; // dosyada seçili gömülü altyazı
+  String? _sonSes; // dosyada en son seçilen izler
+  SubtitleTrack? _sonAltyazi;
 
   static String _boyAdi(int b) => b == 2160 ? '4K' : '${b}P';
 
@@ -598,18 +604,22 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     }
   }
 
-  Future<void> _asilaDon() async {
+  Future<void> _asilaDon({bool oynat = false}) async {
     unawaited(goruntuKapat(_cihaz));
-    await _adresDegis(widget.url, 0);
+    await _adresDegis(widget.url, 0, oynat: oynat);
   }
 
   int _gecisNo = 0;
   Duration? _gecisYeri; // geçiş sürerken gidilecek dakika
   /// Aynı film başka adresten, aynı dakikadan. Dönen: açıldı mı
-  Future<bool> _adresDegis(String adres, int boy) async {
+  Future<bool> _adresDegis(String adres, int boy, {bool oynat = false}) async {
     final yer = _gecisYeri ?? _p.state.position;
-    final oynuyor = _geciliyor || _p.state.playing;
-    if (_boy == 0 && boy != 0 && !_geciliyor) {
+    final oynuyor = oynat || _geciliyor || _p.state.playing;
+    if (_boy == 0 && boy == 0 && !_geciliyor) {
+      // kopan bağlantı, aynı dosya yeniden açılıyor (oynatıcı biterken seçili izleri unutur)
+      _asilSes = _sonSes;
+      _asilAltyazi = _seciliHarici == null ? _sonAltyazi : null;
+    } else if (_boy == 0 && !_geciliyor) {
       _asilAltyazi = _seciliHarici == null && _p.state.track.subtitle.id != 'no' ? _p.state.track.subtitle : null;
     }
     final altyaziVardi = _asilAltyazi != null;
@@ -789,6 +799,11 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     _abonelikler.add(_p.stream.tracks.listen((t) {
       if (_boy == 0) _altyaziSec(t);
     }));
+    _abonelikler.add(_p.stream.track.listen((t) {
+      if (_boy != 0 || _geciliyor) return;
+      if (t.audio.id != 'auto') _sonSes = t.audio.id;
+      if (t.subtitle.id != 'auto') _sonAltyazi = t.subtitle.id == 'no' ? null : t.subtitle;
+    }));
     _abonelikler.add(_p.stream.error.listen((e) {
       if (!mounted || e.isEmpty) return;
       // ses biçimi çözülemedi (ör. Dolby TrueHD): dosyadaki başka ses izine geç
@@ -801,7 +816,21 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       if (_boy != 0 && _p.state.position < _p.state.duration - const Duration(seconds: 30)) {
         bildir(context, 'Küçük görüntü koptu, filmin kendisi açılıyor');
         _boyNo++;
-        _asilaDon();
+        _asilaDon(oynat: true);
+        return;
+      }
+      // dosya bitmeden kesildiyse (bağlantı koptu) bölüm bitmiş sayılmaz, aynı yerden yeniden açılır
+      final kalan = _p.state.duration - _p.state.position;
+      final ilerledi = (_p.state.position - _kopmaYeri).inSeconds.abs() > 5; // hep aynı yerde bitiyorsa dosya oraya kadardır
+      if (_boy == 0 && widget.indirme == null && kalan > const Duration(minutes: 1) && ilerledi) {
+        _kopmaYeri = _p.state.position;
+        _kaydet();
+        if (widget.sesUrl == null) {
+          bildir(context, 'Bağlantı koptu, kaldığı yerden açılıyor');
+          unawaited(_adresDegis(widget.url, 0, oynat: true));
+        } else {
+          bildir(context, 'Bağlantı koptu. Geri dönüp yeniden aç, kaldığın yerden sürer.', hata: true);
+        }
         return;
       }
       _kaydet();
@@ -809,7 +838,8 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       final nx = _sonraki;
       if (nx != null && !_sayacIptal && !_gecildi) _bolumeGec(nx);
     }));
-    if (widget.kayit?.bolum != null) {
+    // resmî Türkçe bölümün sonrakisi dizinin asıl bölümü değildir: kendiliğinden geçilmez
+    if (widget.kayit?.bolum != null && widget.kayit?.resmi == null) {
       _bolumleriYukle();
       _abonelikler.add(_p.stream.position.listen(_jenerikKontrol));
     }
@@ -885,6 +915,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
   Timer? _sayac;
   bool _sayacIptal = false;
   bool _gecildi = false;
+  Duration _kopmaYeri = Duration.zero;
   double? _sonKonusmaOnbellek;
   bool _sonKonusmaGecerli = false;
 
@@ -948,12 +979,12 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
       if (s < js - 5) _sayacIptal = false;
       return;
     }
-    if (_sayacIptal || _geriSayim != null || !_p.state.playing) return;
+    if (_sayacIptal || _geriSayim != null || !_p.state.playing || !_enUstte) return;
     setState(() => _geriSayim = 3);
     _sayac?.cancel();
     _sayac = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted || _geriSayim == null) return t.cancel();
-      if (!_p.state.playing) return; // duraklatılınca bekler
+      if (!_p.state.playing || !_enUstte) return; // duraklatılınca ve menü açıkken bekler
       final kalan = _geriSayim! - 1;
       if (kalan <= 0) {
         t.cancel();
@@ -962,6 +993,17 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
         setState(() => _geriSayim = kalan);
       }
     });
+  }
+
+  /// Üstünde açık menü ya da pencere yok
+  bool get _enUstte => ModalRoute.of(context)?.isCurrent ?? true;
+
+  /// Oynatıcı kapanır; üstünde açık kalmış menü varsa o da (yoksa yalnız menü kapanır, oynatıcı altta kalırdı).
+  NavigatorState _kapat() {
+    final nav = Navigator.of(context, rootNavigator: true);
+    final rota = ModalRoute.of(context);
+    nav.popUntil((r) => r == rota || r.isFirst);
+    return nav..pop();
   }
 
   void _sayaciIptal() {
@@ -983,8 +1025,7 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (!mounted) return;
     final yerel = Indirmeler.i.bul(b.hedef.anahtar);
     if (yerel != null && yerel.bitti) {
-      final nav = Navigator.of(context, rootNavigator: true);
-      nav.pop();
+      final nav = _kapat();
       await indirileniOynat(nav.context, yerel);
       return;
     }
@@ -1002,11 +1043,11 @@ class _OynaticiSayfasiState extends State<OynaticiSayfasi> {
     if (!mounted) return;
     if (iptal.iptal) {
       _gecildi = false;
-      _p.play();
+      _sayacIptal = true; // vazgeçildi: sayaç hemen yeniden başlamasın
+      if (!_p.state.completed) _p.play();
       return;
     }
-    final nav = Navigator.of(context, rootNavigator: true);
-    nav.pop();
+    final nav = _kapat();
     if (k != null) {
       await izle(nav.context, h, k, on);
     } else {

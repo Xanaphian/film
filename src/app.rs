@@ -267,6 +267,8 @@ pub struct App {
     update: Option<Release>,
     update_msg: Option<String>,
     updating: bool,
+    /// Güncelleme kuruldu ama video açık: kapanınca yeniden başlanır
+    guncel_exe: Option<std::path::PathBuf>,
     started: bool,
     req_counter: u64,
     sports: crate::sports::Sports,
@@ -552,6 +554,7 @@ impl App {
             update: None,
             update_msg: None,
             updating: false,
+            guncel_exe: None,
             started: false,
             req_counter: 0,
             sports: Default::default(),
@@ -1105,6 +1108,7 @@ impl App {
             source_title: source.title.clone(),
             filename: source.filename.clone(),
             ses_dili: target.ses_dili.clone(),
+            resmi: None,
             position: prev.map(|p| p.position).unwrap_or(0.0),
             duration: prev.map(|p| p.duration).unwrap_or(0.0),
             updated: history::now(),
@@ -1593,6 +1597,15 @@ impl App {
                     }
                     if let Some((t, e)) = sonraki {
                         self.sonraki_bolum(t, e, ctx);
+                    } else if let Some(exe) = self.guncel_exe.take() {
+                        // kalınan dakika sunucuya yazılsın diye biraz beklenir
+                        let tx = self.tx.clone();
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            let _ = tx.send(Msg::UpdateInstalled(Ok(exe)));
+                            ctx.request_repaint();
+                        });
                     }
                 }
                 Msg::Library(res) => {
@@ -1638,6 +1651,11 @@ impl App {
                 Msg::UpdateInstalled(res) => {
                     self.updating = false;
                     match res {
+                        Ok(exe) if self.playback.is_some() => {
+                            self.toast(ctx, "Güncelleme hazır, videoyu kapatınca açılacak", false);
+                            self.update = None;
+                            self.guncel_exe = Some(exe);
+                        }
                         Ok(exe) => updater::restart(&exe),
                         Err(e) => self.update_msg = Some(e),
                     }

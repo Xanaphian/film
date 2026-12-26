@@ -49,11 +49,8 @@ pub fn update_session(f: impl FnOnce(&mut Session)) {
     if let Ok(mut s) = SESSION.write() {
         f(&mut s);
         if let Some(p) = session_path() {
-            if let Some(dir) = p.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
             if let Ok(txt) = serde_json::to_string_pretty(&*s) {
-                let _ = std::fs::write(p, txt);
+                let _ = crate::config::kayit_yaz(&p, &txt);
             }
         }
     }

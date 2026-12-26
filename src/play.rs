@@ -231,7 +231,7 @@ fn watch_bir(
             if cancel.load(Ordering::Relaxed) {
                 return Err("İptal edildi".into());
             }
-            let t = tb.torrent(id)?;
+            let t = durum_sor(tb, id, &cancel)?;
             if t.ready() && !t.files.is_empty() {
                 break t;
             }
@@ -1257,6 +1257,20 @@ pub fn play_file(
     run_player(cfg, &url, &name, &[], opts, cancel, &emit, String::new(), Some(name.clone()), vec![], false, None)
 }
 
+/// TorBox hazırlarken durum sorulur; kısa bir kopukluk bekleyen filmi düşürmesin diye yeniden denenir.
+fn durum_sor(tb: &TorBox, id: i64, cancel: &AtomicBool) -> Result<crate::torbox::TbTorrent, String> {
+    let mut kalan = 5;
+    loop {
+        match tb.torrent(id) {
+            Err(_) if kalan > 0 && !cancel.load(Ordering::Relaxed) => {
+                kalan -= 1;
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// İndirme için: kaynağı TorBox'a ekler, hazır olmasını bekler ve dosyanın
 /// doğrudan linkini döndürür (link, dosya adı, boyut).
 pub fn resolve_link(
@@ -1273,7 +1287,7 @@ pub fn resolve_link(
         if cancel.load(Ordering::Relaxed) {
             return Err("İptal edildi".into());
         }
-        let t = tb.torrent(id)?;
+        let t = durum_sor(tb, id, cancel)?;
         if t.ready() && !t.files.is_empty() {
             break t;
         }

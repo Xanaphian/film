@@ -150,11 +150,8 @@ impl Downloads {
 
     fn save(items: &[Item]) {
         if let Some(p) = store_path() {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
             if let Ok(s) = serde_json::to_string_pretty(items) {
-                let _ = std::fs::write(p, s);
+                let _ = crate::config::kayit_yaz(&p, &s);
             }
         }
     }
@@ -177,8 +174,8 @@ impl Downloads {
     }
 
     /// Kaydı listeden siler; `delete_file` ise dosyayı da siler.
+    /// Önce listeden çıkar, sonra durdurur: süren indirme listede olmadığını görüp yarım dosyasını siler.
     pub fn remove(&self, key: &str, delete_file: bool) {
-        self.cancel(key);
         if let Ok(mut l) = self.items.lock() {
             if let Some(it) = l.iter().find(|i| i.key == key) {
                 if delete_file {
@@ -198,6 +195,7 @@ impl Downloads {
             l.retain(|i| i.key != key);
             Self::save(&l);
         }
+        self.cancel(key);
     }
 
     /// İndirmeyi başlatır. `source` yoksa en mantıklı sürüm bulunur.
@@ -217,6 +215,13 @@ impl Downloads {
             if let Some(p) = prev {
                 // tekrar denemede yarım dosya ve sürüm korunur
                 item.path = item.path.or(p.path);
+                // başka kopya seçildiyse yarım dosya onun devamı değildir: üstüne yazılsa video bozulur
+                let yeni = source.as_ref().map(|s| s.hash.as_str()).unwrap_or(&item.hash);
+                if item.baglanti.is_none() && !yeni.is_empty() && !yeni.eq_ignore_ascii_case(&p.hash) {
+                    if let Some(y) = &item.path {
+                        let _ = std::fs::remove_file(y.with_extension("part"));
+                    }
+                }
                 item.tb_id = item.tb_id.or(p.tb_id);
                 if item.hash.is_empty() {
                     item.hash = p.hash;
@@ -301,7 +306,7 @@ impl Downloads {
         let ext = Path::new(&filename).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "mkv".into());
         let dir = folder();
         std::fs::create_dir_all(&dir).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-        let dest = item.path.clone().unwrap_or_else(|| dir.join(format!("{}.{ext}", safe_name(&item.label()))));
+        let dest = item.path.clone().unwrap_or_else(|| self.film_yolu(&dir, &item.label(), &ext, &key));
         self.update(&key, |i| {
             i.path = Some(dest.clone());
             i.total = size;
@@ -353,17 +358,30 @@ impl Downloads {
     /// `(onceki, toplam)`: aynı kayıttaki daha önce inmiş dosyalar ve hepsinin boyutu.
     #[allow(clippy::too_many_arguments)]
     fn dosya_indir(&self, key: &str, url: &str, dest: &Path, part: &Path, (onceki, toplam): (u64, u64), cancel: &AtomicBool, repaint: &dyn Fn()) -> Result<u64, String> {
-        let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+        let mut have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(20))
             .timeout(None::<Duration>)
             .build()
             .map_err(|e| e.to_string())?;
-        let mut req = client.get(url);
-        if have > 0 {
-            req = req.header("Range", format!("bytes={have}-"));
+        let iste = |have: u64| {
+            let mut req = client.get(url);
+            if have > 0 {
+                req = req.header("Range", format!("bytes={have}-"));
+            }
+            req.send().map_err(|e| format!("İndirme başlatılamadı: {e}"))
+        };
+        let mut resp = iste(have)?;
+        if have > 0 && resp.status().as_u16() == 416 {
+            // istenecek bayt kalmamış: dosya tamamsa yalnız adı düzeltilir, değilse baştan iner
+            let boy = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('/').next()).and_then(|v| v.parse::<u64>().ok());
+            if boy == Some(have) {
+                return yerine_koy(part, dest).map(|_| have);
+            }
+            have = 0;
+            resp = iste(0)?;
         }
-        let mut resp = req.send().and_then(|r| r.error_for_status()).map_err(|e| format!("İndirme başlatılamadı: {e}"))?;
+        let mut resp = resp.error_for_status().map_err(|e| format!("İndirme başlatılamadı: {e}"))?;
         let resumed = have > 0 && resp.status().as_u16() == 206;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -386,6 +404,10 @@ impl Downloads {
         let mut since = 0u64;
         loop {
             if cancel.load(Ordering::Relaxed) {
+                if self.get(key).is_none() {
+                    drop(file);
+                    let _ = std::fs::remove_file(part); // listeden silindi
+                }
                 return Err("İptal edildi".into());
             }
             let n = resp.read(&mut buf).map_err(|e| format!("Bağlantı koptu: {e} · tekrar dene ile devam eder"))?;
@@ -409,11 +431,26 @@ impl Downloads {
         }
         file.flush().map_err(|e| e.to_string())?;
         drop(file);
-        if dest.exists() {
-            let _ = std::fs::remove_file(dest);
+        if done < total {
+            return Err("Bağlantı koptu · tekrar dene ile devam eder".into());
         }
-        std::fs::rename(part, dest).map_err(|e| format!("Dosya taşınamadı: {e}"))?;
+        yerine_koy(part, dest)?;
         Ok(done)
+    }
+
+    /// Filmin dosya adı. Aynı adlı başka film (ör. yeniden çevrimi) inmişse ya da iniyorsa
+    /// üstüne yazılmaz, sonuna sayı konur.
+    fn film_yolu(&self, dir: &Path, ad: &str, uzanti: &str, key: &str) -> PathBuf {
+        let l = self.snapshot();
+        let ad = safe_name(ad);
+        (1..)
+            .map(|n| dir.join(if n == 1 { format!("{ad}.{uzanti}") } else { format!("{ad} ({n}).{uzanti}") }))
+            .find(|y| {
+                // yarım dosya ve altyazılar uzantısız ada göre adlanır: karşılaştırma da öyle
+                let govde = y.with_extension("");
+                !y.exists() && !l.iter().any(|i| i.key != key && i.path.as_ref().is_some_and(|p| p.with_extension("") == govde))
+            })
+            .unwrap()
     }
 
     /// Yapıştırılan bağlantıyı (http ya da magnet) TorBox üzerinden indirmeye başlar.
@@ -557,6 +594,13 @@ impl Downloads {
     }
 }
 
+fn yerine_koy(part: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    std::fs::rename(part, dest).map_err(|e| format!("Dosya taşınamadı: {e}"))
+}
+
 /// "film.zip" → "film.zip.part"
 fn parca_yolu(p: &Path) -> PathBuf {
     let mut s = p.as_os_str().to_os_string();
@@ -649,6 +693,62 @@ mod baglanti_testleri {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Aralık isteyebilen küçük dosya sunucusu
+    fn sunucu(veri: &'static [u8]) -> String {
+        let s = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let adres = format!("http://{}/f", s.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in s.incoming() {
+                let mut c = c.unwrap();
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap();
+                let istek = String::from_utf8_lossy(&b[..n]).to_lowercase();
+                let bas = istek.split("range: bytes=").nth(1).and_then(|x| x.split('-').next()).and_then(|x| x.parse::<usize>().ok());
+                let (durum, ek, govde) = match bas {
+                    Some(b) if b >= veri.len() => ("416 Range Not Satisfiable", format!("Content-Range: bytes */{}\r\n", veri.len()), &veri[..0]),
+                    Some(b) => ("206 Partial Content", String::new(), &veri[b..]),
+                    None => ("200 OK", String::new(), veri),
+                };
+                let _ = write!(c, "HTTP/1.1 {durum}\r\n{ek}Content-Length: {}\r\nConnection: close\r\n\r\n", govde.len());
+                let _ = c.write_all(govde);
+            }
+        });
+        adres
+    }
+
+    fn bos(items: Vec<Item>) -> Downloads {
+        Downloads { items: Arc::new(Mutex::new(items)), cancels: Default::default() }
+    }
+
+    #[test]
+    fn yarim_dosya_surer_tamami_inmis_olan_takilmaz() {
+        let dir = std::env::temp_dir().join(format!("torbank-indir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let adres = sunucu(b"0123456789");
+        let (dest, part) = (dir.join("a.mkv"), dir.join("a.part"));
+        let d = bos(vec![]);
+        // (yarım dosyadaki, sonuç): yok, yarım, tamamı inmiş ama adı düzeltilmemiş, fazlası var
+        for yarim in ["", "0123", "0123456789", "0123456789xx"] {
+            std::fs::write(&part, yarim).unwrap();
+            let n = d.dosya_indir("yok", &adres, &dest, &part, (0, 10), &AtomicBool::new(false), &|| {}).unwrap();
+            assert_eq!((n, std::fs::read(&dest).unwrap().as_slice()), (10, &b"0123456789"[..]), "{yarim}");
+            assert!(!part.exists());
+        }
+        // listeden silinen indirme yarım dosya bırakmaz
+        std::fs::write(&part, "01").unwrap();
+        assert!(d.dosya_indir("yok", &adres, &dest, &part, (0, 10), &AtomicBool::new(true), &|| {}).is_err());
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ayni_adli_film_ustune_yazilmaz() {
+        let dir = Path::new("/olmayan-klasor");
+        let d = bos(vec![Item { key: "tt1".into(), path: Some(dir.join("Dune.mkv")), ..Default::default() }]);
+        assert_eq!(d.film_yolu(dir, "Dune", "mp4", "tt2"), dir.join("Dune (2).mp4"));
+        assert_eq!(d.film_yolu(dir, "Dune", "mkv", "tt1"), dir.join("Dune.mkv"));
+    }
 
     #[test]
     fn names_are_safe_for_windows() {

@@ -174,4 +174,16 @@ void main() {
     // dublaj zaten 1080p ise telefonda daha iyisi yok
     expect(goruntuKopyasi(l, k('d2', 'Film.1080p.TR', ['1080p'], tr: true)), isNull);
   });
+
+  test('resmî Türkçe bölümün kaydı siteyle aynı anahtarda durur ve korunur', () {
+    Onizleme p(Tur t) => Onizleme(id: 'tt1', tur: t, stype: 'series', ad: 'Dizi');
+    ResmiVideo v(Object? kart) => ResmiVideo.oku({'id': 'abc', 'ad': '2. bölüm', 'kanal': 'K', 'sezon': 1, 'bolum': 2, 'kart': kart});
+    final k = resmiKayit(p(Tur.series), v([1, 3]), imdbId: 'tt1', tek: false);
+    expect((k.anahtar, k.sezon, k.bolum, k.hash, k.resmi), ('tt1:1:3', 1, 3, 'yt:abc', 'abc'));
+    expect(resmiKayit(p(Tur.series), v(null), imdbId: 'tt1', tek: true).anahtar, 'yt:abc');
+    expect(resmiKayit(p(Tur.movie), v(null), imdbId: 'tt9', tek: true).anahtar, 'tt9');
+    expect(resmiKayit(p(Tur.movie), v(null), imdbId: 'tt9', tek: false).anahtar, 'yt:abc');
+    expect(GecmisKaydi.oku(k.json).resmi, 'abc');
+    expect(GecmisKaydi.oku({'key': 'a'}).json.containsKey('resmi'), isFalse);
+  });
 }

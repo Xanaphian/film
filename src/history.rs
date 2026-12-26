@@ -25,6 +25,10 @@ pub struct Entry {
     /// Seçilen ses dili ("tr" dublaj, başka kod orijinal); devam ederken aynı ses açılsın
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ses_dili: Option<String>,
+    /// Resmî kanaldaki Türkçe bölümün YouTube kimliği (bilgisayar ve televizyon sayfası yazar);
+    /// buradan sürdürülünce kaybolmasın
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resmi: Option<String>,
     pub position: f64,
     pub duration: f64,
     /// UNIX zaman damgası (saniye)
@@ -85,11 +89,8 @@ pub fn load() -> Vec<Entry> {
 
 pub fn save(list: &[Entry]) {
     if let Some(p) = path() {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         if let Ok(s) = serde_json::to_string_pretty(list) {
-            let _ = std::fs::write(p, s);
+            let _ = crate::config::kayit_yaz(&p, &s);
         }
     }
 }
@@ -134,6 +135,14 @@ mod tests {
         let al = |k: &str| l.iter().find(|x| x.key == k).map(|x| x.position);
         assert_eq!((al("a"), al("b"), al("yeni"), al("silinmis")), (Some(40.0), Some(50.0), Some(5.0), None));
         assert_eq!(l[0].key, "yeni");
+    }
+
+    #[test]
+    fn resmi_kayit_korunur() {
+        let v = serde_json::json!({"key": "yt:abc", "hash": "yt:abc", "resmi": "abc", "position": 60.0, "duration": 1300.0});
+        let e: Entry = serde_json::from_value(v).unwrap();
+        assert_eq!(serde_json::to_value(&e).unwrap()["resmi"], "abc");
+        assert!(serde_json::to_value(Entry::default()).unwrap().get("resmi").is_none());
     }
 
     #[test]

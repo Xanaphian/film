@@ -10,7 +10,10 @@ import '../tema.dart';
 
 class Giris extends StatefulWidget {
   final VoidCallback tamam;
-  const Giris({super.key, required this.tamam});
+
+  /// Profil değiştirmek için açıldı: tek profil varken de sorulur (yoksa yenisi eklenemezdi)
+  final bool profilSec;
+  const Giris({super.key, required this.tamam, this.profilSec = false});
   @override
   State<Giris> createState() => _GirisState();
 }
@@ -54,7 +57,7 @@ class _GirisState extends State<Giris> {
         _azami = (v['max_profiles'] as num? ?? 5).toInt();
         _o.kullanici = (v['username'] ?? _o.kullanici) as String;
         // Tek profil varsa doğrudan onunla gir
-        if (_profiller!.length == 1) await _profilSec(_profiller!.first);
+        if (_profiller!.length == 1 && !widget.profilSec) await _profilSec(_profiller!.first);
       });
 
   Future<void> _profilSec(Profil p) async {

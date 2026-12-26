@@ -46,13 +46,22 @@ class _SporSayfasiState extends State<SporSayfasi> {
       final m = await maclar(idx);
       if (!mounted || idx != _takim) return;
       setState(() => _maclar = m);
-      _canliYenile?.cancel();
-      if (m.any((x) => x.canli)) {
-        _canliYenile = Timer(const Duration(seconds: 30), () => _yukle(sessiz: true));
-      }
+      _sonraYenile(m);
     } catch (e) {
-      if (mounted && !sessiz) setState(() => _hata = e.toString());
+      if (!mounted || idx != _takim) return;
+      if (!sessiz) setState(() => _hata = e.toString());
+      // bir kez alınamadı diye canlı skor donup kalmasın
+      _sonraYenile(_maclar ?? const []);
     }
+  }
+
+  /// Canlı maç varken 30 sn'de, başlamak üzereyken dakikada bir yenilenir
+  void _sonraYenile(List<Mac> m) {
+    _canliYenile?.cancel();
+    final simdi = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final canli = m.any((x) => x.canli);
+    if (!canli && !m.any((x) => !x.bitti && (x.baslangic - simdi).abs() < 15 * 60)) return;
+    _canliYenile = Timer(Duration(seconds: canli ? 30 : 60), () => _yukle(sessiz: true));
   }
 
   static const _gunler = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];

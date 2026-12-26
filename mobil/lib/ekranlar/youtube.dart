@@ -18,22 +18,24 @@ class _YoutubeSayfasiState extends State<YoutubeSayfasi> {
   List<YtVideo>? _sonuc;
   bool _yukleniyor = false;
   String? _hata;
+  int _no = 0; // geç gelen eski arama yenisinin yerine geçmesin
 
   Future<void> _ara() async {
     final q = _q.text.trim();
     if (q.isEmpty) return;
     FocusScope.of(context).unfocus();
+    final no = ++_no;
     setState(() {
       _yukleniyor = true;
       _hata = null;
     });
     try {
       final v = await youtubeAra(q);
-      if (mounted) setState(() => _sonuc = v);
+      if (mounted && no == _no) setState(() => _sonuc = v);
     } catch (e) {
-      if (mounted) setState(() => _hata = e.toString());
+      if (mounted && no == _no) setState(() => _hata = e.toString());
     } finally {
-      if (mounted) setState(() => _yukleniyor = false);
+      if (mounted && no == _no) setState(() => _yukleniyor = false);
     }
   }
 

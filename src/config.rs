@@ -73,6 +73,24 @@ pub fn deneme_hazirla() {
     }
 }
 
+/// Kayıt dosyasını yarım bırakmadan yazar: önce yanına, sonra yerine. Yazarken uygulama ya da
+/// bilgisayar kapanırsa eski kayıt durur (geçmiş, indirme listesi, oturum silinmesin).
+pub fn kayit_yaz(yol: &std::path::Path, icerik: &str) -> std::io::Result<()> {
+    if let Some(d) = yol.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut yeni = yol.as_os_str().to_os_string();
+    yeni.push(".yeni");
+    let yeni = PathBuf::from(yeni);
+    std::fs::write(&yeni, icerik)?;
+    // virüs programı dosyayı o an tutuyorsa yerine konamaz: doğrudan yazılır
+    std::fs::rename(&yeni, yol).or_else(|_| {
+        let r = std::fs::write(yol, icerik);
+        let _ = std::fs::remove_file(&yeni);
+        r
+    })
+}
+
 pub const DEFAULT_BACKEND: &str = "https://film.xanaphian.com";
 
 pub const SUB_SCALES: [f32; 4] = [0.8, 1.0, 1.25, 1.55];
@@ -214,11 +232,8 @@ impl Config {
 
     pub fn save(&self) -> Result<PathBuf, String> {
         let path = Self::path().ok_or("Ayar klasörü bulunamadı")?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
         let s = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&path, s).map_err(|e| e.to_string())?;
+        kayit_yaz(&path, &s).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

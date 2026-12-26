@@ -39,6 +39,7 @@ class Uygulama extends StatefulWidget {
 class _UygulamaState extends State<Uygulama> {
   final _gezgin = GlobalKey<NavigatorState>();
   StreamSubscription<void>? _dinle;
+  bool _profilSec = false; // "Profil değiştir"e basıldı: tek profil de olsa seçim ekranı açılır
 
   @override
   void initState() {
@@ -67,13 +68,13 @@ class _UygulamaState extends State<Uygulama> {
       navigatorKey: _gezgin,
       home: _hazir
           ? Kabuk(key: ValueKey(Api.i.oturum.profil), profilDegistir: _profilDegistir)
-          : Giris(tamam: () => setState(() {})),
+          : Giris(profilSec: _profilSec, tamam: () => setState(() => _profilSec = false)),
     );
   }
 
   Future<void> _profilDegistir() async {
     Api.i.oturum.profil = 0;
     await Api.i.oturum.kaydet();
-    setState(() {});
+    setState(() => _profilSec = Api.i.oturum.jeton.isNotEmpty);
   }
 }
