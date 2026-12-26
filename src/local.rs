@@ -29,11 +29,8 @@ impl Local {
 
     pub fn save(&self) {
         if let Some(p) = path() {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
             if let Ok(s) = serde_json::to_string(self) {
-                let _ = std::fs::write(p, s);
+                let _ = crate::config::kayit_yaz(&p, &s);
             }
         }
     }

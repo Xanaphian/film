@@ -204,12 +204,21 @@ class Indirmeler extends ChangeNotifier {
   /// Telefonda kapladığı toplam yer (bayt)
   int get toplamBoyut => liste.fold(0, (t, d) => t + d.boyut);
 
-  Future<void> _kaydet() async {
-    final k = _klasor;
-    if (k == null) return;
-    final f = File('${k.path}/liste.json');
-    await f.writeAsString(jsonEncode(liste.map((d) => d.json).toList()));
-  }
+  Future<void> _yazma = Future.value();
+
+  /// Yazmalar sıraya girer ve dosya bütün olarak yer değiştirir: iki kayıt üst üste binince ya da
+  /// uygulama o an kapanınca liste bozulup bütün indirmeler kaybolmasın.
+  Future<void> _kaydet() => _yazma = _yazma.then((_) async {
+        final k = _klasor;
+        if (k == null) return;
+        try {
+          final yeni = File('${k.path}/liste.json.yeni');
+          await yeni.writeAsString(jsonEncode(liste.map((d) => d.json).toList()), flush: true);
+          await yeni.rename('${k.path}/liste.json');
+        } catch (e) {
+          debugPrint('indirme listesi: $e');
+        }
+      });
 
   /// İndirme sırasına ekler. Zaten varsa (hata verdiyse) yeniden dener.
   void ekle(Hedef h, Onizleme p, {String bolumAdi = '', String? kalite}) {
@@ -398,7 +407,8 @@ class Indirmeler extends ChangeNotifier {
         var sonBildirim = DateTime.now();
         var sonSoru = DateTime.now();
         try {
-          await for (final p in yanit.stream) {
+          // bağlantı sessizce ölürse sıradaki indirmeler sonsuza dek beklemesin
+          await for (final p in yanit.stream.timeout(const Duration(minutes: 3))) {
             cikis.add(p);
             d.boyut += p.length;
             final simdi = DateTime.now();
@@ -470,6 +480,7 @@ class Indirmeler extends ChangeNotifier {
     } else {
       yabanci.forEach(metinler.remove);
     }
+    denetle(); // bu arada silindiyse geride altyazı dosyası kalmasın
     final alt = <IndirilenAltyazi>[];
     var n = 0;
     for (final e in metinler.entries) {

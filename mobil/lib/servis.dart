@@ -224,6 +224,18 @@ class Iptal {
   bool iptal = false;
 }
 
+/// Hazırlanırken durum sorusu: kısa kopukluk bekleyen filmi ya da indirmeyi düşürmesin.
+Future<TbTorrent> _torrentDurumu(int id, Iptal iptal) async {
+  for (var kalan = 5;; kalan--) {
+    try {
+      return TbTorrent.oku(await _api.cekirdek('torbox/torrent', {'id': id}) as Map<String, dynamic>);
+    } catch (e) {
+      if (kalan == 0 || iptal.iptal || (e is ApiHata && e.kod == 401)) rethrow;
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
+  }
+}
+
 /// Kaynak → TorBox'a ekle → hazır olmasını bekle → dosya seç → akış linki →
 /// altyazılar. `durum` her adımda arayüze bilgi verir.
 Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) durum, Iptal iptal,
@@ -234,7 +246,7 @@ Future<Hazirlik> izlemeyeHazirla(Hedef h, Kaynakli k, void Function(String) duru
   TbTorrent t;
   while (true) {
     if (iptal.iptal) throw ApiHata('İptal edildi');
-    t = TbTorrent.oku(await _api.cekirdek('torbox/torrent', {'id': id}) as Map<String, dynamic>);
+    t = await _torrentDurumu(id, iptal);
     if (t.hazir && t.dosyalar.isNotEmpty) break;
     final yuzde = t.ilerleme <= 1 ? t.ilerleme * 100 : t.ilerleme;
     durum('TorBox hazırlıyor · %${yuzde.toStringAsFixed(0)} · ${insanBoyut(t.hiz)}/s\n'
@@ -613,6 +625,33 @@ Future<bool> gecmiseYaz(GecmisKaydi e) async {
 Future<void> gecmistenSil(String anahtar) async {
   final pid = _api.oturum.profil;
   await _api.delete('/api/profiles/$pid/history/${Uri.encodeComponent(anahtar)}');
+}
+
+/// Resmî kanaldaki Türkçe bölümün geçmiş kaydı. Anahtarı siteyle aynıdır (resmiAnahtar):
+/// katalogdaki karşılığı belliyse o bölümün, tek videolu filmde filmin, değilse videonun kendisinin.
+GecmisKaydi resmiKayit(Onizleme p, ResmiVideo v, {required String? imdbId, required bool tek}) {
+  final kart = v.kart;
+  final anahtar = kart != null
+      ? '${p.id}:${kart.$1}:${kart.$2}'
+      : p.tur == Tur.movie && tek
+          ? imdbId ?? p.id
+          : 'yt:${v.id}';
+  return GecmisKaydi(
+    anahtar: anahtar,
+    metaId: p.id,
+    tur: p.tur.anahtar,
+    stype: p.stype,
+    baslik: p.ad,
+    poster: p.poster,
+    arkaplan: p.arkaplan,
+    imdb: kart != null || anahtar == p.id ? p.id : null,
+    sezon: kart?.$1 ?? v.sezon,
+    bolum: kart?.$2 ?? v.bolum,
+    hash: 'yt:${v.id}',
+    kaynakBaslik: v.ad,
+    sesDili: 'tr',
+    resmi: v.id,
+  );
 }
 
 // ----------------------------------------------------------------- YouTube

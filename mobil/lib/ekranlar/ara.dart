@@ -69,6 +69,7 @@ class _AraSayfasiState extends State<AraSayfasi> {
   }
 
   void _ara(String q) {
+    _gecikme?.cancel(); // silinen ya da zaten aranan yazı yeniden aranmasın
     setState(() {
       _sorgu = q;
       _sonuc = {for (final t in Tur.values) t: null};
@@ -86,18 +87,21 @@ class _AraSayfasiState extends State<AraSayfasi> {
 
   Kaynak get _kaynak => _secTur == null ? Kaynak.top : (_secTur == 'tr' ? Kaynak.dil('tr') : Kaynak.tur(_secTur!));
 
+  int _gozatNo = 0;
   Future<void> _gozat({bool sifirla = false}) async {
     if (sifirla) {
+      _gozatNo++; // önceki türün süren isteği yenisini engellemesin
+      _yukleniyor = false;
       _liste = [];
       _bitti = false;
       _listeHata = null;
     }
     if (_yukleniyor || _bitti) return;
     setState(() => _yukleniyor = true);
-    final tur = _tur, sec = _secTur;
+    final no = _gozatNo;
     try {
-      final v = await akis(tur, _kaynak, atla: _liste.length);
-      if (!mounted || tur != _tur || sec != _secTur) return;
+      final v = await akis(_tur, _kaynak, atla: _liste.length);
+      if (!mounted || no != _gozatNo) return;
       setState(() {
         final once = _liste.map((e) => e.id).toSet();
         final yeni = v.where((e) => !once.contains(e.id)).toList();
@@ -105,9 +109,9 @@ class _AraSayfasiState extends State<AraSayfasi> {
         if (yeni.isEmpty) _bitti = true;
       });
     } catch (e) {
-      if (mounted) setState(() => _listeHata = e.toString());
+      if (mounted && no == _gozatNo) setState(() => _listeHata = e.toString());
     } finally {
-      if (mounted) setState(() => _yukleniyor = false);
+      if (mounted && no == _gozatNo) setState(() => _yukleniyor = false);
     }
   }
 

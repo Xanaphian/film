@@ -422,6 +422,9 @@ class GecmisKaydi {
 
   /// Seçilen ses dili; devam ederken aynı ses açılsın ([Hedef.sesDili])
   String? sesDili;
+
+  /// Resmî kanaldaki Türkçe bölümse YouTube kimliği (site ve televizyonla aynı alan)
+  String? resmi;
   double konum, sure;
   int guncellendi;
 
@@ -442,6 +445,7 @@ class GecmisKaydi {
     required this.kaynakBaslik,
     this.dosyaAdi,
     this.sesDili,
+    this.resmi,
     this.konum = 0,
     this.sure = 0,
     this.guncellendi = 0,
@@ -466,6 +470,7 @@ class GecmisKaydi {
       kaynakBaslik: (j['source_title'] ?? '') as String,
       dosyaAdi: _s(j['filename']),
       sesDili: _s(j['ses_dili']),
+      resmi: _s(j['resmi']),
       konum: _d(j['position']),
       sure: _d(j['duration']),
       guncellendi: _i(j['updated']) ?? 0,
@@ -488,6 +493,7 @@ class GecmisKaydi {
         'source_title': kaynakBaslik,
         'filename': dosyaAdi,
         if (sesDili != null) 'ses_dili': sesDili,
+        if (resmi != null) 'resmi': resmi,
         'position': konum,
         'duration': sure,
         'updated': guncellendi,

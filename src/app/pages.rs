@@ -304,6 +304,7 @@ impl App {
             position: prev.as_ref().map(|p| p.position).unwrap_or(0.0),
             duration: prev.as_ref().map(|p| p.duration).unwrap_or(0.0),
             ses_dili: it.ses_dili.clone(),
+            resmi: None,
             updated: history::now(),
         };
         let start = (self.cfg.resume && !entry.finished() && entry.position > 0.0).then_some(entry.position);

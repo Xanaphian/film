@@ -30,7 +30,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
   Map<String, GecmisKaydi> _gecmis = {};
 
   /// Yabancı yapımın Türkçe dublajlı kopyası bulundu mu, kullanıcı hangisini seçti
-  bool _dublajVar = false, _dublajBakildi = false;
+  bool _dublajVar = false, _dublajBakildi = false, _dublajBakilamadi = false;
   bool? _dublajSecim;
 
   /// Resmî YouTube kanallarındaki Türkçe dublajlı bölümler
@@ -85,7 +85,9 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
           _dublajBakildi = true;
         });
       }
-    } catch (_) {}
+    } catch (_) {
+      if (mounted) setState(() => _dublajBakilamadi = true);
+    }
   }
 
   Future<void> _resmiBak() async {
@@ -113,7 +115,14 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     if (mounted) setState(() => _eslesti = true);
   }
 
-  void _resmiOynat(ResmiVideo v) => youtubeOynat(context, v.id, '${_p.ad} · ${v.etiket}');
+  /// Türkçe bölüm: yarım kaldıysa kaldığı yerden
+  Future<void> _resmiOynat(ResmiVideo v) async {
+    final k = resmiKayit(_p, v, imdbId: _d?.imdbId, tek: _resmi.length == 1);
+    final eski = _gecmis[k.anahtar];
+    if (eski != null && eski.hash == k.hash && !eski.bitti) k.konum = eski.konum;
+    await youtubeOynat(context, v.id, '${_p.ad} · ${v.etiket}', kayit: k);
+    _gecmisYukle();
+  }
 
   void _resmiTikla() {
     final sezonlar = _resmi.map((v) => v.kart?.$1).whereType<int>().toSet();
@@ -126,7 +135,10 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
   }
 
   void _resmiAc() {
-    if (_resmi.length == 1) return _resmiOynat(_resmi.first);
+    if (_resmi.length == 1) {
+      _resmiOynat(_resmi.first);
+      return;
+    }
     // bölmeler: sezonlar ve (varsa) birkaç bölümün arka arkaya olduğu uzun videolar (-1)
     final bolmeler = _resmi.where((v) => !v.uzun).map((v) => v.sezon).whereType<int>().toSet().toList()..sort();
     if (_resmi.any((v) => v.uzun) && _resmi.any((v) => !v.uzun)) bolmeler.add(-1);
@@ -209,7 +221,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
     GecmisKaydi? son;
     for (final a in [d.filmHedefi.anahtar, for (final b in d.bolumler) b.hedef.anahtar]) {
       final g = _gecmis[a];
-      if (g != null && (son == null || g.guncellendi > son.guncellendi)) son = g;
+      if (g != null && g.resmi == null && (son == null || g.guncellendi > son.guncellendi)) son = g;
     }
     return son?.sesDili == 'tr';
   }
@@ -241,7 +253,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
 
   /// Kaldığı yerden; ses seçimi değiştiyse aynı yerden ama öteki sesli kopyayla.
   Future<void> _devam(GecmisKaydi g) async {
-    if (_dublajSecim != null && _dublajSecim != (g.sesDili == 'tr')) {
+    if (_dublajSecim != null && _dublajSecim != (g.sesDili == 'tr' || g.resmi != null)) {
       final h = g.hedef
         ..turkce = _turkce
         ..sesDili = _sesDili;
@@ -363,7 +375,7 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
               ),
             if (_resmi.isNotEmpty)
               _resmiDugme()
-            else if (!_dublajVar && !_dublaj)
+            else if (!_dublajVar && !_dublaj && !_dublajBakilamadi)
               Text(_dublajBakildi ? 'Türkçe dublajı yok' : 'Türkçe dublaj aranıyor…',
                   style: const TextStyle(color: R.silik, fontSize: 12.5)),
           ]),
@@ -394,11 +406,19 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
               label: const Text('İzle'),
             ),
           if (ilkBolum != null)
-            FilledButton.icon(
-              onPressed: () => _izle(ilkBolum.hedef),
-              icon: const Icon(Icons.play_arrow),
-              label: Text('S${ilkBolum.sezon} B${ilkBolum.no} izle'),
-            ),
+            // yarım kalan bölüm baştan başlayıp kaldığı yeri silmesin
+            if (_yarim(ilkBolum) case final g?)
+              FilledButton.icon(
+                onPressed: () => _devam(g),
+                icon: const Icon(Icons.play_arrow),
+                label: Text('Devam et · ${g.kalanEtiket}'),
+              )
+            else
+              FilledButton.icon(
+                onPressed: () => _izle(ilkBolum.hedef),
+                icon: const Icon(Icons.play_arrow),
+                label: Text('S${ilkBolum.sezon} B${ilkBolum.no} izle'),
+              ),
           OutlinedButton.icon(
             onPressed: () => _izle(dizi ? (ilkBolum ?? d.bolumler.first).hedef : d.filmHedefi, liste: true),
             icon: const Icon(Icons.format_list_bulleted),
@@ -457,6 +477,11 @@ class _DetaySayfasiState extends State<DetaySayfasi> {
             ])
           : sutun,
     );
+  }
+
+  GecmisKaydi? _yarim(Bolum b) {
+    final g = _gecmis[b.hedef.anahtar];
+    return g != null && !g.bitti && g.konum > 5 ? g : null;
   }
 
   /// İzlenen son bölüm bitmişse bir sonraki, yoksa o bölüm; hiç izlenmediyse ilk bölüm.
