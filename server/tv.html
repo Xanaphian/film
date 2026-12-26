@@ -512,6 +512,7 @@ var SATIRLAR = {
     { ad: 'Çok izlenen diziler', kind: 'Series', src: 'Top' },
     { ad: 'Türkçe dublajlı diziler ve çizgi filmler', kind: 'Series', src: 'Dublaj' },
     { ad: 'Türkçe dublajlı Hint ve Asya dizileri', kind: 'Series', src: 'DublajAsya' },
+    { ad: 'Türkçe altyazılı Çin dizileri', kind: 'Series', src: 'AltyaziAsya' },
     { ad: 'Türkçe dublajlı filmler', kind: 'Movie', src: 'Dublaj' },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
     { ad: 'Türk filmleri', kind: 'Movie', src: { Lang: 'tr' } },
@@ -548,6 +549,7 @@ var SATIRLAR = {
     { ad: 'Çok izlenen diziler', kind: 'Series', src: 'Top' },
     { ad: 'Türkçe dublajlı diziler ve çizgi filmler', kind: 'Series', src: 'Dublaj' },
     { ad: 'Türkçe dublajlı Hint ve Asya dizileri', kind: 'Series', src: 'DublajAsya' },
+    { ad: 'Türkçe altyazılı Çin dizileri', kind: 'Series', src: 'AltyaziAsya' },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
     { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
     { ad: 'Suç', kind: 'Series', src: { Genre: 'Crime' } },
@@ -569,6 +571,7 @@ var TURLER = {
   ev: [
     { ad: 'Türkçe dublajlı diziler', kind: 'Series', src: 'Dublaj' },
     { ad: 'Hint ve Asya (dublajlı)', kind: 'Series', src: 'DublajAsya' },
+    { ad: 'Çin dizileri (altyazılı)', kind: 'Series', src: 'AltyaziAsya' },
     { ad: 'Türkçe dublajlı filmler', kind: 'Movie', src: 'Dublaj' },
     { ad: 'Kore dizileri', kind: 'Series', src: { Lang: 'ko' } },
     { ad: 'Türk dizileri', kind: 'Series', src: { Lang: 'tr' } },
@@ -599,6 +602,7 @@ var TURLER = {
   Series: [
     { ad: 'Türkçe dublajlı', src: 'Dublaj' },
     { ad: 'Hint ve Asya (dublajlı)', src: 'DublajAsya' },
+    { ad: 'Çin dizileri (altyazılı)', src: 'AltyaziAsya' },
     { ad: 'Kore dizileri', src: { Lang: 'ko' } }, { ad: 'Türk dizileri', src: { Lang: 'tr' } },
     { ad: 'Japon dizileri', src: { Lang: 'ja' } }, { ad: 'İspanyol dizileri', src: { Lang: 'es' } },
     { ad: 'Suç', src: { Genre: 'Crime' } }, { ad: 'Dram', src: { Genre: 'Drama' } },
@@ -1156,9 +1160,11 @@ function neredeYaz() {
   return l && l.length && !turkUlke(detayVeri) ? "Türkiye'de: " + l.join(', ') : '';
 }
 function resmiAd(x) { return (x.sezon && x.bolum ? x.sezon + '. sezon ' + x.bolum + '. bölüm' + (/^\d+\. bölüm$/.test(x.ad) ? '' : ' · ' + x.ad) : x.ad); }
+// altyazılı Çin dizilerinde ses özgündür: "Türkçe altyazılı bölümler"
+function resmiTur(dt) { return dt._resmi.length && dt._resmi[0].altyazili ? 'Türkçe altyazılı' : 'Türkçe'; }
 function resmiDugme(dt) {
   var n = (dt._resmi || []).length;
-  return n ? '<span class="dug kucuk' + (dt._resmiAcik ? ' sec' : '') + '" id="resmiBtn">' + ikon('oynat') + (n > 1 ? 'Türkçe bölümler (' + n + ')' : 'Türkçe izle') + ' · YouTube</span>' : '';
+  return n ? '<span class="dug kucuk' + (dt._resmiAcik ? ' sec' : '') + '" id="resmiBtn">' + ikon('oynat') + (n > 1 ? resmiTur(dt) + ' bölümler (' + n + ')' : resmiTur(dt) + ' izle') + ' · YouTube</span>' : '';
 }
 // bölmeler: sezonlar ve birkaç bölümün arka arkaya olduğu uzun videolar
 function resmiBolmeler(l) {
@@ -1327,7 +1333,7 @@ function detayDugmeleri() {
         tusHaritasi.push(function () { if (x) resmiSec_(dt, r); });
         g2 += '<div class="bolum' + (x ? '" data-r="' + r + '"' : ' yok"') + '>' +
           (b.thumbnail ? '<img src="' + esc(resim(b.thumbnail)) + '" onerror="this.style.visibility=\'hidden\'">' : '<div class="bos"></div>') +
-          (x || !dt._eslesti ? '' : '<b>Dublaj yok</b>') +
+          (x || !dt._eslesti ? '' : '<b>' + (dt._resmi[0].altyazili ? 'Bölüm yok' : 'Dublaj yok') + '</b>') +
           '<div class="ad">' + b.episode + '. ' + esc(x && !/^\d+\. bölüm$/.test(x.ad) ? x.ad : b.title || 'Bölüm') + '</div></div>';
         return;
       }
@@ -2260,7 +2266,7 @@ function kaydet(hemen) {
     title: on.name, poster: on.poster, background: on.background, imdb: h.imdb, season: h.season, episode: h.episode, kitsu: h.kitsu,
     hash: as.kaynak.hash, source_title: as.kaynak.title || '', filename: temelAd(as.dosya), ses_dili: o.dublaj ? 'tr' : null, position: konum, duration: sure };
   if (x) {
-    k.key = resmiAnahtar(iz.resmi.dt, x); k.hash = 'yt:' + x.id; k.resmi = x.id; k.source_title = x.ad; k.filename = null; k.ses_dili = 'tr';
+    k.key = resmiAnahtar(iz.resmi.dt, x); k.hash = 'yt:' + x.id; k.resmi = x.id; k.source_title = x.ad; k.filename = null; k.ses_dili = x.altyazili ? null : 'tr';
     k.season = x.kart ? x.kart[0] : x.sezon; k.episode = x.kart ? x.kart[1] : x.bolum;
     k.imdb = x.kart || k.key === on.id ? on.id : null;
   }

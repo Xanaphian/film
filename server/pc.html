@@ -557,6 +557,7 @@ function evCiz(ic) {
   feedSatiri(ic, 'Çok izlenen diziler', 'Series', 'Top', tumu('Series'));
   feedSatiri(ic, 'Türkçe dublajlı diziler ve çizgi filmler', 'Series', 'Dublaj', function () { gozatCiz2('Series', 'Dublaj'); });
   feedSatiri(ic, 'Türkçe dublajlı Hint ve Asya dizileri', 'Series', 'DublajAsya', function () { gozatCiz2('Series', 'DublajAsya'); });
+  feedSatiri(ic, 'Türkçe altyazılı Çin dizileri', 'Series', 'AltyaziAsya', function () { gozatCiz2('Series', 'AltyaziAsya'); });
   feedSatiri(ic, 'Türkçe dublajlı filmler', 'Movie', 'Dublaj', function () { gozatCiz2('Movie', 'Dublaj'); });
   feedSatiri(ic, 'Türk dizileri', 'Series', { Lang: 'tr' });
   feedSatiri(ic, 'Şu an trend animeler', 'Anime', 'Trending', tumu('Anime'));
@@ -608,14 +609,14 @@ var gozat = null;
 function gozatCiz(ic, kind, src) {
   var h = '<div class="sayfaBas"><h1>' + (kind === 'Movie' ? 'Filmler' : kind === 'Series' ? 'Diziler' : 'Anime') + '</h1><div id="cipler">';
   h += '<span class="cip" data-c="top">Çok izlenen</span>';
-  if (kind !== 'Anime') h += '<span class="cip" data-c="Dublaj">Türkçe dublajlı</span>' + (kind === 'Series' ? '<span class="cip" data-c="DublajAsya">Hint ve Asya (dublajlı)</span>' : '') + '<span class="cip" data-c="lang:tr">Türk yapımları</span><span class="cip" data-c="lang:ko">Kore yapımları</span>';
+  if (kind !== 'Anime') h += '<span class="cip" data-c="Dublaj">Türkçe dublajlı</span>' + (kind === 'Series' ? '<span class="cip" data-c="DublajAsya">Hint ve Asya (dublajlı)</span><span class="cip" data-c="AltyaziAsya">Çin dizileri (altyazılı)</span>' : '') + '<span class="cip" data-c="lang:tr">Türk yapımları</span><span class="cip" data-c="lang:ko">Kore yapımları</span>';
   (TURLER[kind] || []).forEach(function (g) { h += '<span class="cip" data-c="' + esc(g[0]) + '">' + esc(g[1]) + '</span>'; });
   h += '</div></div><div class="izgara" id="izgara"></div><div id="izgaraSon" class="yukleniyor"></div>';
   ic.innerHTML = h;
   var c = ic.querySelectorAll('[data-c]');
   for (var i = 0; i < c.length; i++) c[i].onclick = function () {
     var x = this.getAttribute('data-c');
-    gozatSec(x === 'top' ? 'Top' : x.indexOf('Dublaj') === 0 ? x : x.indexOf('lang:') === 0 ? { Lang: x.slice(5) } : { Genre: x });
+    gozatSec(x === 'top' ? 'Top' : x.indexOf('Dublaj') === 0 || x === 'AltyaziAsya' ? x : x.indexOf('lang:') === 0 ? { Lang: x.slice(5) } : { Genre: x });
   };
   gozat = { kind: kind };
   gozatSec(src || 'Top');
@@ -820,9 +821,11 @@ function neredeYaz() {
   return l && l.length && !turkUlke(detayVeri) ? "Türkiye'de: " + l.join(', ') : '';
 }
 function resmiAd(x) { return (x.sezon && x.bolum ? x.sezon + '. sezon ' + x.bolum + '. bölüm' + (/^\d+\. bölüm$/.test(x.ad) ? '' : ' · ' + x.ad) : x.ad); }
+// altyazılı Çin dizilerinde ses özgündür: "Türkçe altyazılı bölümler"
+function resmiTur(dt) { return dt._resmi.length && dt._resmi[0].altyazili ? 'Türkçe altyazılı' : 'Türkçe'; }
 function resmiDugme(dt) {
   var n = (dt._resmi || []).length;
-  return n ? '<span class="cip' + (dt._resmiAcik ? ' sec' : '') + '" id="resmiBtn">▶ ' + (n > 1 ? 'Türkçe bölümler (' + n + ')' : 'Türkçe izle') + ' · YouTube</span>' : '';
+  return n ? '<span class="cip' + (dt._resmiAcik ? ' sec' : '') + '" id="resmiBtn">▶ ' + (n > 1 ? resmiTur(dt) + ' bölümler (' + n + ')' : resmiTur(dt) + ' izle') + ' · YouTube</span>' : '';
 }
 // bölmeler: sezonlar ve birkaç bölümün arka arkaya olduğu uzun videolar
 function resmiBolmeler(l) {
@@ -958,7 +961,7 @@ function detayDugmeleri() {
     dublajBak(dt, ilk.b.target);
     $('izleBtn').onclick = function () { bolumOynat(ilk.b, ilk.g); };
     var tr = dt._resmiAcik;
-    var h = '<div class="bolumBas"><h2>' + (tr ? 'Türkçe bölümler' : 'Bölümler') + '</h2>' + (tr && !dt._eslesti ? '<span style="opacity:.6;font-size:13px;margin-left:12px">Dublajlı bölümler eşleştiriliyor…</span>' : '') + '</div><div style="padding:0 var(--pad) 8px">';
+    var h = '<div class="bolumBas"><h2>' + (tr ? resmiTur(dt) + ' bölümler' : 'Bölümler') + '</h2>' + (tr && !dt._eslesti ? '<span style="opacity:.6;font-size:13px;margin-left:12px">Dublajlı bölümler eşleştiriliyor…</span>' : '') + '</div><div style="padding:0 var(--pad) 8px">';
     sezonlar.forEach(function (s) { h += '<span class="cip' + (s === sezon ? ' sec' : '') + '" data-s="' + s + '">' + (s === 0 ? 'Özel' : s + '. sezon') + '</span>'; });
     if (tr) h += '<span class="cip" id="resmiTum">Tüm Türkçe videolar (' + dt._resmi.length + ')</span>';
     h += '</div><div class="bolumIzgara">';
@@ -969,7 +972,7 @@ function detayDugmeleri() {
       if (tr) {
         var x = r < 0 ? null : dt._resmi[r];
         h += '<div class="bKart' + (x ? '" data-r="' + r + '"' : ' yok"') + '><div class="res">' + (b.thumbnail ? '<img loading="lazy" src="' + esc(resim(b.thumbnail)) + '" alt="" onerror="this.remove()">' : '') +
-          (x || !dt._eslesti ? '' : '<b>Dublaj yok</b>') + '</div><div class="ad"><span>' + b.episode + '.</span> ' + esc(x && !/^\d+\. bölüm$/.test(x.ad) ? x.ad : b.title || 'Bölüm ' + b.episode) + '</div>' +
+          (x || !dt._eslesti ? '' : '<b>' + (dt._resmi[0].altyazili ? 'Bölüm yok' : 'Dublaj yok') + '</b>') + '</div><div class="ad"><span>' + b.episode + '.</span> ' + esc(x && !/^\d+\. bölüm$/.test(x.ad) ? x.ad : b.title || 'Bölüm ' + b.episode) + '</div>' +
           (x ? '<div class="ac">' + esc(x.kanal) + ' · YouTube</div>' : '') + '</div>';
         return;
       }
@@ -977,7 +980,7 @@ function detayDugmeleri() {
         (yuzde ? '<div class="bar"><i style="width:' + yuzde.toFixed(1) + '%"></i></div>' : '') + '</div>' +
         '<div class="ad"><span>' + b.episode + '.</span> ' + esc(b.title || 'Bölüm ' + b.episode) + '</div>' +
         (g && gecmisBitti(g) ? '<div class="ac">İzlendi</div>' : '') + (r < 0 ? '' :
-          '<div class="ac" data-r="' + r + '" title="' + esc(dt._resmi[r].kanal) + ' · YouTube" style="color:#fff;text-decoration:underline">▶ Türkçe' +
+          '<div class="ac" data-r="' + r + '" title="' + esc(dt._resmi[r].kanal) + ' · YouTube" style="color:#fff;text-decoration:underline">▶ ' + resmiTur(dt) +
           (/^\d+\. bölüm$/.test(dt._resmi[r].ad) ? ' izle' : ': ' + esc(dt._resmi[r].ad)) + '</div>') + '</div>';
     });
     h += '</div>';
@@ -1571,7 +1574,7 @@ function kaydet(hemen) {
     title: on.name, poster: on.poster, background: on.background, imdb: h.imdb, season: h.season, episode: h.episode, kitsu: h.kitsu,
     hash: iz.s.kaynak.hash, source_title: iz.s.kaynak.title || '', filename: temelAd(iz.s.dosya), ses_dili: o.dublaj ? 'tr' : null, position: konum, duration: sure };
   if (x) {
-    k.key = resmiAnahtar(iz.resmi.dt, x); k.hash = 'yt:' + x.id; k.resmi = x.id; k.source_title = x.ad; k.filename = null; k.ses_dili = 'tr';
+    k.key = resmiAnahtar(iz.resmi.dt, x); k.hash = 'yt:' + x.id; k.resmi = x.id; k.source_title = x.ad; k.filename = null; k.ses_dili = x.altyazili ? null : 'tr';
     k.season = x.kart ? x.kart[0] : x.sezon; k.episode = x.kart ? x.kart[1] : x.bolum;
     k.imdb = x.kart || k.key === on.id ? on.id : null;
   }

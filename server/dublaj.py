@@ -13,6 +13,9 @@ kopyalar hiç aranmaz. Kanalların video listesi diskte tutulur, arka planda taz
 yalnız hazır dizin (yapım → videolar) durur. Oynatma youtube.py'nin
 /api/youtube/hazirla ucundan olur.
 
+Türkçe altyazılı Çin dizileri (altyazili.py) de aynı uçlardan gelir; videolarında
+"altyazili" yazar ve kendi satırlarında ("AltyaziAsya") dururlar.
+
 Kataloğa da karışır (app.py): "mucize" gibi Türkçe adla arama ve ana sayfadaki
 "Türkçe dublaj" satırı bu dizinden gelir.
 """
@@ -36,6 +39,7 @@ from typing import Callable
 
 from fastapi import APIRouter, Depends
 
+import altyazili
 import dublaj_esle
 from dublaj_dizin import AFISSIZ, ASYA, FILMLER, KANALLAR, OZEL, SIRASI_AYNI, SIRASI_FARKLI, SURUMLU, YAPIMLAR, Yapim
 
@@ -333,7 +337,7 @@ def _kart(kimlik: str, v: dict, sezonlu: bool) -> list[int] | None:
 class Dizin:
     """Bütün kanal listelerinden çıkarılan hazır sonuç. Kurulduktan sonra değişmez."""
 
-    def __init__(self, satirlar, filmler: dict[str, dict] | None = None):
+    def __init__(self, satirlar, filmler: dict[str, dict] | None = None, kimlikler: dict[str, dict] | None = None):
         bilinen: dict[str, list[dict]] = defaultdict(list)
         genel: dict[str, list[tuple]] = defaultdict(list)
         surumler: dict[str, dict[tuple, list[tuple]]] = defaultdict(lambda: defaultdict(list))
@@ -383,6 +387,13 @@ class Dizin:
                 sezonlu = any(v["sezon"] for v in self.bilinen[k] if not v["uzun"])
                 for v in self.bilinen[k]:
                     v["kart"] = _kart(k, v, sezonlu)
+        # Türkçe altyazılı diziler; dublajlısı da varsa o gösterilir
+        self.altyazili: dict[str, Yapim] = {}
+        for d in altyazili.DIZILER:
+            b = {"id": d["kimlik"], "yil": d["yil"]} if d.get("kimlik") else (kimlikler or {}).get(d["ozgun"]) or {}
+            if (k := b.get("id")) and k not in self.bilinen:
+                self.altyazili[k] = Yapim(k, d["ad"], d["ozgun"], b.get("yil") or 0, (), 0, 0)
+                self.bilinen[k] = altyazili.videolar(d)
         # tek tük geçen sözler dizi adı değildir
         self.genel = {a: v for a, v in genel.items() if len(v) >= 3}
         # film → katalog kimliği (Film sınıfı arka planda bulur)
@@ -405,10 +416,14 @@ class Dizin:
                 if es:
                     f["katalog"] = es["katalog"]
         self._listeler = {d: self._liste(d) for d in (True, False)}
-        self._adlar = {p["id"]: self._arama_adlari(p) for d in self._listeler.values() for p in d}
+        self.altyazi_liste = [_onizleme(k, y.ad, y.yil, True, len(self.bilinen[k])) for k, y in self.altyazili.items()]
+        self._adlar = {p["id"]: self._arama_adlari(p) for d in (*self._listeler.values(), self.altyazi_liste) for p in d}
+
+    def yapim(self, kimlik: str) -> Yapim | None:
+        return self.altyazili.get(kimlik) or _KIMLIK.get(kimlik)
 
     def bul(self, kimlik: str, ad: str, ad_tr: str = "", dizi: bool = True, yil: int = 0) -> list[dict]:
-        if kimlik in self.bilinen and kimlik in _KIMLIK:
+        if kimlik in self.bilinen and self.yapim(kimlik):
             return self.bilinen[kimlik]
         if kimlik in self.kimlikli:
             return [f["video"] for f in self.filmler if f.get("katalog", {}).get("id") == kimlik]
@@ -463,7 +478,7 @@ class Dizin:
         s = sade(q)
         if len(s) < 3:
             return []
-        adaylar = self.liste(dizi)
+        adaylar = self.liste(dizi) + (self.altyazi_liste if dizi else [])
         adlar = self._adlar
         sozler = s.split()
 
@@ -478,7 +493,7 @@ class Dizin:
         return bulunan[:12]
 
     def _arama_adlari(self, p: dict) -> set[str]:
-        if y := _KIMLIK.get(p["id"]):
+        if y := self.yapim(p["id"]):
             return {sade(y.ad), sade(y.ozgun), *y.adlar}
         return set(self.kimlikli[p["id"]]["adlar"]) | {sade(p["name"])}
 
@@ -617,6 +632,8 @@ class Liste:
         self.film_dosya = klasor / "resmi_filmler.json"
         self.klasor.mkdir(parents=True, exist_ok=True)
         self.filmler: dict[str, dict] = self._oku(self.film_dosya) or {}     # video → {id, yil, bakildi}
+        self.altyazi_dosya = klasor / "resmi_altyazili.json"
+        self.altyazi: dict[str, dict] = self._oku(self.altyazi_dosya) or {}     # özgün ad → {id, yil, bakildi}
         self.eski = klasor / "resmi_dublaj.json"
         self.kart_dosya = klasor / "resmi_kartlar.json"
         self.kartlar: dict[str, dict] = self._oku(self.kart_dosya) or {}     # dizi → {"kart": {video: [sezon, bölüm] | null}, "yeniden": an | 0}
@@ -646,7 +663,7 @@ class Liste:
             yield from (e or {}).get("videolar", [])
 
     def kur(self) -> None:
-        self.dizin = Dizin(self._satirlar(), self.filmler)
+        self.dizin = Dizin(self._satirlar(), self.filmler, self.altyazi)
 
     def tazele(self, al: Callable[[str, int | None], list[list]] = _kanal_al) -> bool:
         """Zamanı gelen kanalları alır; değişen olduysa dizini yeniden kurar."""
@@ -746,6 +763,29 @@ class Liste:
             self.kur()
 
 
+    def altyazi_coz(self, sor: Callable[[str], dict] = _cinemeta, ara_ver: float = 0.5) -> None:
+        """Kimliği yazılmamış altyazılı dizilerin katalog kimliği; bulunamayana ayda bir yeniden bakılır."""
+        simdi, yapilan, yeni = time.time(), 0, 0
+        for d in altyazili.DIZILER:
+            b = self.altyazi.get(d["ozgun"])
+            if d.get("kimlik") or (b and (b.get("id") or simdi - b["bakildi"] < 30 * 86400)):
+                continue
+            try:
+                s = altyazili.kimlik_bul(d, sor, sade)
+            except Exception as h:
+                log.warning("dizi aranamadı %s: %s", d["ozgun"], h)
+                break
+            yapilan += 1
+            self.altyazi[d["ozgun"]] = {**s, "bakildi": int(simdi)}
+            yeni += bool(s)
+            time.sleep(ara_ver)
+        if yapilan:
+            self._yaz(self.altyazi_dosya, self.altyazi)
+            log.info("altyazılı diziler: %d bakıldı, %d bulundu", yapilan, yeni)
+        if yeni:
+            self.kur()
+
+
 _liste: Liste | None = None
 
 
@@ -767,13 +807,13 @@ def yedek_detay(govde: dict) -> dict | None:
     """Katalogda hiç olmayan dizinin detayı kanalındaki videolardan yapılır. Bölümün
     hedefinde video kimliği durur ("yt:…"); `kaynak` onu geri çevirir."""
     p = govde.get("preview") if isinstance(govde.get("preview"), dict) else {}
-    y = _KIMLIK.get(str(p.get("id") or ""))
-    v = _liste.dizin.bilinen.get(y.kimlik) if _liste and y and not y.film else None
+    y = _liste.dizin.yapim(str(p.get("id") or "")) if _liste else None
+    v = _liste.dizin.bilinen.get(y.kimlik) if y and not y.film else None
     if not v:
         return None
     on = _onizleme(y.kimlik, y.ad, y.yil, True, len(v), v[0]["id"])
     return {
-        "preview": on, "logo": None, "description": f"{v[0]['kanal']} resmî YouTube kanalından Türkçe dublajlı bölümler.", "rating": None, "genres": [],
+        "preview": on, "logo": None, "description": f"{v[0]['kanal']} resmî YouTube kanalından Türkçe {'altyazılı' if v[0].get('altyazili') else 'dublajlı'} bölümler.", "rating": None, "genres": [],
         "runtime": None, "imdb_id": y.kimlik, "cast": [], "trailer": None, "tmdb_id": None, "country": None,
         "episodes": [{"season": s, "episode": b, "title": x["ad"], "overview": None, "thumbnail": _kapak(x["id"]),
                       "target": {"title": y.ad, "imdb": "yt:" + x["id"], "season": s, "episode": b, "kitsu": None, "turkish": False}}
@@ -796,16 +836,18 @@ def _yedek_kaynak(govde: dict) -> list | None:
 
 
 def katalog(yol: str, govde: dict) -> list | None:
-    """Çekirdeğe hiç gitmeden yanıtlanan istekler: "Türkçe dublaj" satırı, kanaldan
+    """Çekirdeğe hiç gitmeden yanıtlanan istekler: "Türkçe dublaj" ve altyazılı Çin dizileri satırları, kanaldan
     üretilmiş bölümün kaynağı."""
     if yol == "kaynak/bul":
         return _yedek_kaynak(govde)
-    if yol != "katalog/feed" or govde.get("src") not in ("Dublaj", "DublajAsya"):
+    if yol != "katalog/feed" or govde.get("src") not in ("Dublaj", "DublajAsya", "AltyaziAsya"):
         return None
     if not _liste or govde.get("kind") not in ("Series", "Movie"):
         return []
     n = max(int(govde.get("skip") or 0), 0)
     l = _liste.dizin.liste(govde["kind"] == "Series")
+    if govde["src"] == "AltyaziAsya":
+        l = _liste.dizin.altyazi_liste if govde["kind"] == "Series" else []
     if govde["src"] == "DublajAsya":
         l = [p for p in l if p["id"] in ASYA]
     return l[n:n + 50]
@@ -839,6 +881,7 @@ def make_router(current_account: Callable[..., int], klasor: Path, sor: Callable
             try:
                 liste.tazele()
                 liste.film_coz()
+                liste.altyazi_coz()
             except Exception:
                 log.exception("resmî dublaj listesi tazelenemedi")
             time.sleep(1800)
