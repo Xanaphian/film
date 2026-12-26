@@ -1,6 +1,7 @@
 //! Kaynak bulma ve kalite sıralaması.
-//! Önce TorBox'un kendi arama API'si, yedek olarak Torrentio kullanılır;
-//! sonuçlar birleştirilir ve en yüksek kaliteli/anında açılan kaynak en üste çıkar.
+//! Torrentio ve TorrentsDB (ikisi de Stremio eklentisi biçiminde yanıt verir) aynı anda
+//! taranır; sonuçlar birleştirilir ve en yüksek kaliteli/anında açılan kaynak en üste çıkar.
+//! TorBox'un kendi arama API'si (search-api.torbox.app) 2026'da kapandı.
 
 use crate::catalog::Target;
 use crate::http::{get_json, Result};
@@ -11,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-fn torrentio_base() -> String {
-    std::env::var("TORBANK_TORRENTIO").unwrap_or_else(|_| "https://torrentio.strem.fun".to_string())
-}
+/// Taranan eklentiler: (ad, adres ortam değişkeni, varsayılan adres, anime türü)
+/// Torrentio animeyi `anime`, TorrentsDB `series` türüyle ister.
+const EKLENTILER: &[(&str, &str, &str, &str)] = &[
+    ("Torrentio", "TORBANK_TORRENTIO", "https://torrentio.strem.fun", "anime"),
+    ("TorrentsDB", "TORBANK_TORRENTSDB", "https://torrentsdb.com", "series"),
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
@@ -253,10 +257,10 @@ pub fn dublajli(list: &[Source], only_cached: bool) -> Vec<Source> {
 static SEEDERS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"👤\s*(\d+)").unwrap());
 static SIZE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"💾\s*([\d.]+)\s*(GB|MB|TB)").unwrap());
 
-fn torrentio(target: &Target) -> Result<Vec<Source>> {
-    let base = torrentio_base();
+fn eklenti(ad: &str, base: &str, anime_turu: &str, target: &Target) -> Result<Vec<Source>> {
+    let base = base.trim_end_matches('/');
     let url = if let Some((kid, ep)) = &target.kitsu {
-        format!("{base}/stream/anime/kitsu:{kid}:{ep}.json")
+        format!("{base}/stream/{anime_turu}/kitsu:{kid}:{ep}.json")
     } else if let (Some(imdb), Some(s), Some(e)) = (&target.imdb, target.season, target.episode)
     {
         format!("{base}/stream/series/{imdb}:{s}:{e}.json")
@@ -288,7 +292,7 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
             .pointer("/behaviorHints/filename")
             .and_then(Value::as_str)
             .map(String::from);
-        // Torrentio isim satırında çözünürlüğü verir ("Torrentio\n4k") — puana katılsın
+        // eklenti isim satırında çözünürlüğü verir ("Torrentio\n4k") — puana katılsın
         let full = format!("{title} {}", name.replace('\n', " "));
         let (score, tags) = score_title(&full);
         let audio_tr = audio_turkish(&title, &format!("{desc} {name}"), target.turkish);
@@ -299,7 +303,7 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
             size,
             seeders,
             cached: false,
-            origin: "Torrentio".into(),
+            origin: ad.into(),
             filename,
             score,
             tags,
@@ -308,34 +312,6 @@ fn torrentio(target: &Target) -> Result<Vec<Source>> {
         });
     }
     Ok(out)
-}
-
-fn torbox_search(tb: &TorBox, target: &Target) -> Result<Vec<Source>> {
-    let Some(imdb) = &target.imdb else { return Ok(vec![]) };
-    let list = tb.search_imdb(imdb, target.season, target.episode)?;
-    Ok(list
-        .into_iter()
-        .filter(|t| !t.hash.is_empty())
-        .map(|t| {
-            let title = if t.raw_title.is_empty() { t.title.clone() } else { t.raw_title.clone() };
-            let (score, tags) = score_title(&title);
-            let audio_tr = audio_turkish(&title, "", target.turkish);
-            let sesler = sesler(&title, "");
-            Source {
-                hash: t.hash.to_lowercase(),
-                title,
-                size: t.size.filter(|s| *s > 0),
-                seeders: t.last_known_seeders,
-                cached: t.cached.unwrap_or(false),
-                origin: t.tracker.unwrap_or_else(|| "TorBox".into()),
-                filename: None,
-                score,
-                tags,
-                audio_tr,
-                sesler,
-            }
-        })
-        .collect())
 }
 
 /// Tüm kaynakları bul, birleştir, sırala. Hatalar uyarı olarak döner.
@@ -348,14 +324,19 @@ pub fn find(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
         };
     }
     let mut warnings = Vec::new();
-    let (a, b) = std::thread::scope(|sc| {
-        let h1 = sc.spawn(|| torbox_search(tb, target));
-        let h2 = sc.spawn(|| torrentio(target));
-        (h1.join().unwrap_or_else(|_| Err("panik".into())), h2.join().unwrap_or_else(|_| Err("panik".into())))
+    let sonuclar: Vec<(Result<Vec<Source>>, &str)> = std::thread::scope(|sc| {
+        let isler: Vec<_> = EKLENTILER
+            .iter()
+            .map(|(ad, degisken, varsayilan, anime)| {
+                let base = std::env::var(degisken).unwrap_or_else(|_| varsayilan.to_string());
+                (sc.spawn(move || eklenti(ad, &base, anime, target)), *ad)
+            })
+            .collect();
+        isler.into_iter().map(|(h, ad)| (h.join().unwrap_or_else(|_| Err("panik".into())), ad)).collect()
     });
 
     let mut by_hash: HashMap<String, Source> = HashMap::new();
-    for (res, label) in [(a, "TorBox arama"), (b, "Torrentio")] {
+    for (res, label) in sonuclar {
         match res {
             Ok(list) => {
                 for s in list {
@@ -387,7 +368,7 @@ pub fn find(tb: &TorBox, target: &Target) -> (Vec<Source>, Vec<String>) {
         }
     }
 
-    // Torrentio'dan gelenlerin önbellek durumunu TorBox'a sor
+    // önbellek durumunu TorBox'a sor
     let unknown: Vec<String> = by_hash.values().filter(|s| !s.cached).map(|s| s.hash.clone()).collect();
     if !unknown.is_empty() {
         match tb.check_cached(&unknown) {

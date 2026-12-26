@@ -1,4 +1,4 @@
-//! TorBox API istemcisi (https://api.torbox.app ve https://search-api.torbox.app).
+//! TorBox API istemcisi (https://api.torbox.app).
 
 use crate::http::{Result, CLIENT};
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,6 @@ use serde_json::json;
 use serde_json::Value;
 
 const API: &str = "https://api.torbox.app/v1/api";
-const SEARCH_API: &str = "https://search-api.torbox.app";
 
 #[derive(Clone)]
 pub struct TorBox {
@@ -108,20 +107,6 @@ impl TbTorrent {
     }
 }
 
-/// TorBox arama API'sinin döndürdüğü torrent.
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
-pub struct SearchTorrent {
-    pub hash: String,
-    pub raw_title: String,
-    pub title: String,
-    pub magnet: Option<String>,
-    pub last_known_seeders: Option<i64>,
-    pub size: Option<u64>,
-    pub tracker: Option<String>,
-    pub cached: Option<bool>,
-}
-
 fn unwrap_envelope(v: Value) -> Result<Value> {
     if v.get("success").and_then(Value::as_bool) == Some(false) {
         let detail = v
@@ -170,37 +155,6 @@ impl TorBox {
             return crate::uzak::cagir("torbox/me", json!({}));
         }
         read(CLIENT.get(format!("{API}/user/me")).header("Authorization", self.auth()).send())
-    }
-
-    /// TorBox arama API'si: IMDb kimliğine göre torrent listesi (önbellek bilgisiyle).
-    pub fn search_imdb(
-        &self,
-        imdb: &str,
-        season: Option<u32>,
-        episode: Option<u32>,
-    ) -> Result<Vec<SearchTorrent>> {
-        if self.uzak() {
-            return Err("TorBox araması sunucuda yapılır".into());
-        }
-        let mut q: Vec<(&str, String)> = vec![
-            ("check_cache", "true".into()),
-            ("metadata", "false".into()),
-        ];
-        if let Some(s) = season {
-            q.push(("season", s.to_string()));
-        }
-        if let Some(e) = episode {
-            q.push(("episode", e.to_string()));
-        }
-        let data = read(
-            CLIENT
-                .get(format!("{SEARCH_API}/torrents/imdb:{imdb}"))
-                .header("Authorization", self.auth())
-                .query(&q)
-                .send(),
-        )?;
-        let list = data.get("torrents").cloned().unwrap_or(Value::Array(vec![]));
-        serde_json::from_value(list).map_err(|e| format!("TorBox arama sonucu okunamadı: {e}"))
     }
 
     /// Verilen hash'lerden hangileri TorBox önbelleğinde (anında izlenebilir)?
